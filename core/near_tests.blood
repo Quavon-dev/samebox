@@ -39,7 +39,7 @@ test "a question ends once, by an answer, by time or when it is taken back" {
             let said = settle(mut x, id, over)
             assert x.transfers.get_view(id) is .Some(t) && t.state == ends
             assert (said is .None) == (ends == "asking") && (said ?? false) == (ends == "moving")
-            assert (x.near.asking == 0) == (ends != "asking") && (x.near.quiet > 0) == pause
+            assert (x.near.asking == 0) == (ends != "asking") && (x.near.quiet > 0) == pause && x.near.quiet <= ticks() + SHY
         }
     }
 }
@@ -60,5 +60,17 @@ test "what arrives never replaces a file and cannot pose as Samebox's own folder
         assert !std.sys.Fs.exists("$into/.Samebox")? && !std.sys.Fs.exists("$into/Trip/.samebox")?
         assert !std.sys.Fs.exists("$into/.sameboxignore")? && std.sys.Fs.read_text("$into/_.SameboxIgnore")? == "*" && std.sys.Fs.exists("$into/Trip/src/.sameboxignore")?
         assert std.sys.Fs.read_text("$into/Trip/_.samebox/index")? == "trap"
+    }
+}
+
+test "a clock that is set back does not keep the question from the screen" {
+    provide { std.sys.Host } {
+        let x = world()
+        x.near = State { asking: 1, window: ticks() - WINDOW - 1 }
+        let w = std.sync.Shared.new_mutex<samebox.world.World>(move x)
+        defer std.sync.Shared.release_mutex(move w)
+        assert open(w, 1) && !open(w, 2)
+        w.with_mutex { mut y => y.near.window = ticks() }
+        assert !open(w, 1)
     }
 }

@@ -308,7 +308,7 @@ priv fn nearby(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, path: st
     if value != "" && value != "on" && value != "off" { fail No { why: "say on or off" } }
     let into = if value == "on" { landing(w, path)? } else { "" }
     w.with_mutex { mut x =>
-        if value.is_empty() { x.near.until = wall() + NEARBY } else {
+        if value.is_empty() { x.near.until = samebox.near.ticks() + NEARBY } else {
             x.config.near = into.clone()
             x.near.quiet = 0
             x.near.refused = 0
@@ -316,7 +316,7 @@ priv fn nearby(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, path: st
             if into.is_empty() { if x.transfers.lookup(x.near.asking) is .Some(t) { t.state = "cancelled"; x.transfers.insert(t.id, t) } }
         }
         r.near = x.config.near.clone()
-        r.nearby = samebox.near.shown(x.near, wall())
+        r.nearby = samebox.near.shown(x.near, samebox.near.ticks())
         r.transfers = x.transfers.values()
     }
 }
@@ -618,7 +618,7 @@ priv fn obey(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, errands: s
             let boxes = w.with_mutex { mut x => x.config.boxes.clone() }
             r.notes.insert(a.path.clone(), note(boxes, a.path))
             r.notes.insert(r.near.clone(), beside(boxes, r.near, true))
-            if a.value == "window" { w.with_mutex { mut x => x.near.window = wall() } }
+            if a.value == "window" { w.with_mutex { mut x => x.near.window = samebox.near.ticks() } }
             r.autostart = samebox.system.starts_itself(unit)
             return
         }
