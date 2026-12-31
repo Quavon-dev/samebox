@@ -29,4 +29,4 @@ It needs clang 19 or newer, the development packages of Wayland, xkbcommon, XCB,
 
 ## The pictures
 
-`assets/samebox.fig` holds the drawings and opens in [OpenPencil](https://openpencil.dev). The animation is a program: `film/main.blood`.
+`assets/samebox.fig` holds the drawings of the README (`ways`, `tiles`, `numbers`) and opens in [OpenPencil](https://openpencil.dev). The icon comes from `assets/icon.svg`. The animation is a program: `blood run samebox.film.main -- film/layers FRAMES 25` moves the pictures in `film/layers` and writes one picture per frame into the empty folder `FRAMES`.

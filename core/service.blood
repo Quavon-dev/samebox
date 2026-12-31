@@ -430,7 +430,7 @@ priv fn obey(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, a: samebox
         "doctor" => { r.value = doctor(w); return }
         "quit" => { w.with_mutex { mut x => x.closing = true }; return }
         "computer" => { w.with_mutex { mut x => x.config.name = samebox.config.plain(a.value); x.dirty = true }; return }
-        "autostart" => { samebox.system.start_itself(unit, a.value == "on")?; r.autostart = samebox.system.starts_itself(unit); return }
+        "autostart" => { if a.value != "on" && a.value != "off" { fail No { why: "say on or off" } }; samebox.system.start_itself(unit, a.value == "on")?; r.autostart = samebox.system.starts_itself(unit); return }
         "updates" => { if a.value != "on" && a.value != "off" { fail No { why: "say on or off" } }; w.with_mutex { mut x => x.config.updates = a.value == "on"; if !x.config.updates { x.update = ""; let _ = x.trouble.remove("updates") }; x.dirty = true }; return }
         "create" => {
             let root = place(w, a.path)?
@@ -636,7 +636,7 @@ pub fn run(home: str)
     let state = samebox.world.World.new(facts, config, std.enc.hex_str(std.sys.Random.bytes(8)?))
     state.dirty = true
     state.events = old_events(home)
-    if !state.events.is_empty() { state.last = state.events[state.events.len() - 1].id }
+    state.last = std.num.max<u64>(if state.events.is_empty() { 0 } else { state.events[state.events.len() - 1].id }, (std.sys.Clock.wall().ns / 1_000_000).to_u64())
     let releases = std.sys.Env.var("SAMEBOX_RELEASES") ?? RELEASES
     let door = open_door(number("SAMEBOX_PORT", samebox.config.PORT))?
     defer std.sys.Net.close_quiet(move door)
@@ -669,6 +669,8 @@ pub fn run(home: str)
         helpers.push_linear(fork { manage(w, starts, calls) })
         while !(w.with_mutex { mut x => x.closing }) {
             let _: Option<()> = try look(w, bell, watched(w))
+            let rung = try { std.sys.Signals.try_recv(bell)? is .Some(_) } catch { _ => false }
+            if rung { w.with_mutex { mut x => x.closing = true } }
             std.sys.Clock.sleep(std.time.millis(20))
         }
         starts.close()

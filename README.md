@@ -1,11 +1,10 @@
-<a href="#install">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/samebox-dark.gif">
-  <img alt="Samebox. Same files, every computer. A file saved on the laptop appears on the desktop. With the network unplugged both keep working, and once it is back they are the same again." src="assets/samebox-light.gif" width="100%">
-</picture>
-</a>
+<a href="#install"><img alt="SAMEBOX in dripping red letters. Below it a laptop, an equals sign and a desktop: a folder on the laptop appears on the desktop. Stop paying for Dropbox. Your computers already have the space." src="assets/samebox.gif" width="100%"></a>
 
-<h3 align="center">Stop paying for Dropbox. Your computers already have the space.</h3>
+<p align="center">
+  <a href="https://blood-lang.org"><img alt="Written in Blood" src="assets/badge-blood.svg" height="28"></a>
+  <a href="#install"><img alt="Runs on macOS and Linux" src="assets/badge-platforms.svg" height="28"></a>
+  <a href="LICENSE"><img alt="MIT licence" src="assets/badge-licence.svg" height="28"></a>
+</p>
 
 <p align="center">
   <a href="#install">Install</a> ·
@@ -88,7 +87,7 @@ The computers find each other by themselves. The code works once and expires aft
 </tr>
 <tr>
 <td><picture><source media="(prefers-color-scheme: dark)" srcset="assets/window-syncing-dark.png"><img alt="Three files on their way" src="assets/window-syncing-light.png"></picture></td>
-<td><picture><source media="(prefers-color-scheme: dark)" srcset="assets/window-settings-dark.png"><img alt="The settings of a box" src="assets/window-settings-light.png"></picture></td>
+<td><picture><source media="(prefers-color-scheme: dark)" srcset="assets/window-settings-dark.png"><img alt="The settings of a box, with a switch for each folder" src="assets/window-settings-light.png"></picture></td>
 </tr>
 </table>
 
@@ -151,7 +150,7 @@ $ samebox restore Work "Budget 2027.xlsx"
 
 ## Why is it written in Blood?
 
-Because a sync program is mostly things going wrong at the wrong moment, and Blood makes those testable. Files, clocks, networks and randomness are passed in, so the test can swap the disk for one that loses power whenever it likes, and run the same history again from its number. The window, the service, the terminal command, the tests, the benchmark and even the animation at the top are all Blood. [How it works](docs/how-it-works.md) goes through it.
+Because a sync program is mostly things going wrong at the wrong moment, and Blood makes those testable. Files, clocks, networks and randomness are passed in, so the test can swap the disk for one that loses power whenever it likes, and run the same history again from its number. The window, the service, the terminal command, the tests, the benchmark and the program that draws the animation at the top are all Blood. [How it works](docs/how-it-works.md) goes through it.
 
 ## Build it
 

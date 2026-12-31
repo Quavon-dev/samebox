@@ -7,6 +7,7 @@ priv const RULES: str = ".sameboxignore"
 priv const RULES_SIZE: u64 = 65536
 priv const REFUSED: u64 = 10_000
 priv const FRESH: i64 = 120_000_000_000
+priv const RENEW: i64 = 86_400_000_000_000
 priv const LITTER: [str; 3] = [".DS_Store", "Thumbs.db", "desktop.ini"]
 
 @derive(std.Json)
@@ -465,6 +466,14 @@ pub fn stored(root: str) -> Set<str> needs { std.sys.Fs } fails { std.sys.IoErro
     let out: Set<str> = Set.new()
     for e in std.sys.Fs.list(meta(root, "chunks"))? { if samebox.state.is_hash(e.name) { let _ = out.insert(e.name.clone()) } else { std.sys.Fs.remove_tree(meta(root, "chunks/${e.name}"))? } }
     out
+}
+
+pub fn piece_age(root: str, piece: str) -> i64 needs { std.sys.Fs, std.sys.Clock } {
+    try { std.sys.Clock.wall().ns - std.sys.Fs.lstat(meta(root, "chunks/$piece"))?.modified.ns } catch { std.sys.IoError { .. } => 0 }
+}
+
+pub fn renew_piece(root: str, piece: str) needs { std.sys.Fs, std.sys.Clock } {
+    if piece_age(root, piece) > RENEW { let _ = try std.sys.Fs.set_times(meta(root, "chunks/$piece"), .Omit, .At(std.sys.Clock.wall())) }
 }
 
 pub fn drop_piece(root: str, piece: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(meta(root, "chunks/$piece")) }

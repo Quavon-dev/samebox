@@ -576,3 +576,128 @@ test "a power cut right after a save is not taken for a deletion" {
         }
     }
 }
+
+test "a transfer that is cut off carries on where it stopped, also after a restart" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let n = boot(["/a", "/b"])?
+        let parts: Vec<str> = []
+        for i in 0..60 { parts.push("${100 + i}".concat(std.text.join(Vec.filled<str>(samebox.state.CHUNK - 3, "."), ""))) }
+        put("/a", "big.bin", std.text.join(parts, ""))?
+        on(mut n.engines[0], .Changed { scope: samebox.store.Scope.all() })?
+        plug(mut n, 0, 1)?
+        let first: u64 = 0
+        let _ = turn(mut n, mut first)?
+        let _ = turn(mut n, mut first)?
+        cut(mut n, 0, 1)?
+        let ignored: u64 = 0
+        for _ in 0..3 { let _ = turn(mut n, mut ignored)? }
+        assert first > 0 && first < 60 && n.engines[1].stored.len() == first
+        n = boot(["/a", "/b"])?
+        for _ in 0..3 { let _ = turn(mut n, mut ignored)? }
+        assert settle(mut n)? == 60 - first && agree(n.roots)?
+        assert std.sys.Fs.list("/b/.samebox/chunks")?.is_empty()
+    }
+}
+
+test "pieces nobody needs are gone after a week, even in a box that is in use" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let n = boot(["/a"])?
+        let (old, fresh) = (samebox.store.put_chunk("/a", "left over")?, samebox.store.put_chunk("/a", "still fresh")?)
+        std.sys.Fs.set_times("/a/.samebox/chunks/$old", .Omit, .At(std.time.Timestamp { ns: std.sys.Clock.wall().ns - 700_000_000_000_000 }))?
+        n = boot(["/a"])?
+        let _ = tick(mut n.engines[0], n.now)?
+        assert n.engines[0].stored.len() == 2
+        put("/a", "daily.txt", "used")?
+        on(mut n.engines[0], .Changed { scope: samebox.store.Scope.all() })?
+        let _ = tick(mut n.engines[0], n.now + 3_700_000_000_000)?
+        assert n.engines[0].stored.items() == [fresh]
+        assert std.sys.Fs.list("/a/.samebox/chunks")?.len() == 1
+    }
+}
+
+test "a busy computer does not hold up files that another one has" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let n = boot(["/a"])?
+        for conn in [7u64, 8u64] { on(mut n.engines[0], .Joined { conn, device: "d$conn", name: "d$conn" })? }
+        let clock: Vec<samebox.state.Tick> = [samebox.state.Tick { device: "b", count: 1 }]
+        let big = samebox.state.Entry { clock: clock.clone(), chunks: [samebox.store.hash("$i") for i in 0..40], size: 40 * samebox.state.CHUNK, ..hostile("big.bin") }
+        let small = samebox.state.Entry { clock, chunks: [samebox.store.hash("small")], size: 5, ..hostile("small.txt") }
+        on(mut n.engines[0], .Index { conn: 7, entries: [big] })?
+        on(mut n.engines[0], .Index { conn: 8, entries: [small] })?
+        let _ = tick(mut n.engines[0], n.now)?
+        assert n.engines[0].asked.lookup(samebox.store.hash("small")) == .Some(8)
+    }
+}
+
+test "a file that does not fit gives up its pieces and leaves those of others" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let n = boot(["/a"])?
+        on(mut n.engines[0], .Joined { conn: 7, device: "b", name: "b" })?
+        let clock: Vec<samebox.state.Tick> = [samebox.state.Tick { device: "b", count: 1 }]
+        let (mine, other) = (samebox.store.put_chunk("/a", "part of huge")?, samebox.store.put_chunk("/a", "part of other")?)
+        let huge = samebox.state.Entry { clock: clock.clone(), chunks: [mine.clone(), samebox.store.hash("rest")], size: samebox.state.CHUNK + 4, ..hostile("huge.bin") }
+        let small = samebox.state.Entry { clock, chunks: [other.clone(), samebox.store.hash("end")], size: samebox.state.CHUNK + 3, ..hostile("other.bin") }
+        for piece in [mine, other.clone()] { on(mut n.engines[0], .Stored { conn: 7, piece: piece.clone() })? }
+        on(mut n.engines[0], .Index { conn: 7, entries: [huge, small] })?
+        let _ = tick(mut n.engines[0], n.now)?
+        on(mut n.engines[0], .Full { conn: 7, piece: samebox.store.hash("rest") })?
+        let _ = tick(mut n.engines[0], n.now)?
+        on(mut n.engines[0], .Left { conn: 7 })?
+        for _ in 0..3 { let _ = tick(mut n.engines[0], n.now)? }
+        assert n.engines[0].stored.items() == [other]
+    }
+}
+
+test "pieces of a file that is still coming do not grow old, and others make room for it" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let n = boot(["/a"])?
+        let (mine, other) = (samebox.store.put_chunk("/a", "part of huge")?, samebox.store.put_chunk("/a", "left over")?)
+        for piece in [mine.clone(), other] {
+            std.sys.Fs.set_times("/a/.samebox/chunks/$piece", .Omit, .At(std.time.Timestamp { ns: std.sys.Clock.wall().ns - 500_000_000_000_000 }))?
+            on(mut n.engines[0], .Stored { conn: 7, piece: piece.clone() })?
+        }
+        on(mut n.engines[0], .Joined { conn: 7, device: "b", name: "b" })?
+        on(mut n.engines[0], .Index { conn: 7, entries: [samebox.state.Entry { clock: [samebox.state.Tick { device: "b", count: 1 }], chunks: [mine.clone(), samebox.store.hash("rest")], size: samebox.state.CHUNK + 4, ..hostile("huge.bin") }] })?
+        let _ = tick(mut n.engines[0], n.now)?
+        let _ = tick(mut n.engines[0], n.now + 700_000_000_000)?
+        assert n.engines[0].stored.len() == 2 && samebox.store.piece_age("/a", mine) < 1_000_000_000
+        on(mut n.engines[0], .Full { conn: 7, piece: samebox.store.hash("rest") })?
+        assert n.engines[0].stored.items() == [mine] && n.engines[0].folder.refused.is_empty()
+        on(mut n.engines[0], .Full { conn: 7, piece: samebox.store.hash("rest") })?
+        assert n.engines[0].folder.refused.contains("huge.bin")
+    }
+}
+
+test "a folder that arrives while its last file goes stays" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        put("/a", "d/c.txt", "one")?
+        let n = boot(["/a"])?
+        for conn in [7u64, 8u64] { on(mut n.engines[0], .Joined { conn, device: "d$conn", name: "d$conn" })? }
+        let .Some(t) = n.engines[0].folder.files.lookup("d/c.txt") else { assert false; return }
+        let mine = t.entry.clock.clone()
+        let (newer, newest) = (samebox.state.join(mine, [samebox.state.Tick { device: "b", count: 1 }]), samebox.state.join(mine, [samebox.state.Tick { device: "b", count: 2 }]))
+        on(mut n.engines[0], .Index { conn: 7, entries: [samebox.state.Entry { clock: newer, chunks: [samebox.store.hash("two")], size: 3, ..hostile("d/c.txt") }] })?
+        on(mut n.engines[0], .Index { conn: 8, entries: [
+            samebox.state.Entry { clock: newest, chunks: [], size: 0, deleted: true, ..hostile("d/c.txt") },
+            samebox.state.Entry { clock: [samebox.state.Tick { device: "b", count: 1 }], chunks: [], size: 0, folder: true, ..hostile("d") },
+        ] })?
+        for _ in 0..4 { let _ = tick(mut n.engines[0], n.now)?; n.now += 3_000_000_000 }
+        assert !std.sys.Fs.exists("/a/d/c.txt")? && std.sys.Fs.exists("/a/d")?
+    }
+}
+
+test "clearing old pieces gives every file that did not fit another try" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let n = boot(["/a"])?
+        on(mut n.engines[0], .Joined { conn: 7, device: "b", name: "b" })?
+        let entries: Vec<samebox.state.Entry> = []
+        for name in ["one", "two", "three"] { entries.push(samebox.state.Entry { clock: [samebox.state.Tick { device: "b", count: 1 }], chunks: [samebox.store.hash(name)], size: name.len(), ..hostile(name) }) }
+        on(mut n.engines[0], .Index { conn: 7, entries })?
+        on(mut n.engines[0], .Stored { conn: 7, piece: samebox.store.put_chunk("/a", "left over")? })?
+        let _ = tick(mut n.engines[0], n.now)?
+        for name in ["one", "two", "three"] { on(mut n.engines[0], .Full { conn: 7, piece: samebox.store.hash(name) })? }
+        assert n.engines[0].stored.is_empty() && n.engines[0].folder.refused.is_empty()
+        on(mut n.engines[0], .Full { conn: 7, piece: samebox.store.hash("two") })?
+        assert n.engines[0].folder.refused.items() == ["two"]
+    }
+}
