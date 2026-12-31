@@ -11,7 +11,7 @@ fn files(n: u64) -> str { if n == 1 { "1 file" } else { "${grouped(n)} files" } 
 
 fn size(bytes: u64) -> str {
     if bytes < 1000 { return "$bytes B" }
-    let units = ["KB", "MB", "GB", "TB"]
+    let units = ["kB", "MB", "GB", "TB"]
     let unit: u64 = 0
     let step: u64 = 1000
     while unit < 3 && bytes >= step * 1000 {
@@ -124,6 +124,11 @@ fn event_text(e: samebox.control.Event, count: u64) -> str {
     }
 }
 
+fn bundle(e: samebox.control.Event) -> u64 {
+    if e.kind != "sent" || e.size != 0 || !e.path.ends_with(" files") { return 0 }
+    std.num.parse_u64(e.path[0..e.path.len() - 6]) ?? 0
+}
+
 fn same_group(a: samebox.control.Event, b: samebox.control.Event) -> bool {
     a.kind == b.kind && a.from == b.from && std.num.max<i64>(a.at - b.at, b.at - a.at) < 300
 }
@@ -138,12 +143,14 @@ fn lines(events: Vec<samebox.control.Event>, box: str) -> Vec<Line> {
         while from > 0 && same_group(events[mine[from - 1]], last) { from -= 1 }
         let count = i - from
         let names: Vec<str> = []
-        for k in from..i { if !names.contains(leaf(events[mine[k]].path)) { names.push(leaf(events[mine[k]].path)) } }
+        let more: u64 = 0
+        for k in from..i { if bundle(events[mine[k]]) > 0 { more += bundle(events[mine[k]]) } else if !names.contains(leaf(events[mine[k]].path)) { names.push(leaf(events[mine[k]].path)) } }
         let detail = if last.kind == "conflict" && count == 1 { "Both versions are kept." }
+            else if more > 0 { "" }
             else if names.len() <= 1 { folder(last.path) }
             else if names.len() <= 3 { std.text.join(names, ", ") }
             else { "${names[names.len() - 1]}, ${names[names.len() - 2]} and ${names.len() - 2} more" }
-        out.push(Line { kind: last.kind.clone(), text: event_text(last, if names.len() <= 1 { 1 } else { names.len() }), detail, at: last.at })
+        out.push(Line { kind: last.kind.clone(), text: event_text(last, std.num.max(1, names.len() + more)), detail, at: last.at })
         i = from
     }
     out
