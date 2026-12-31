@@ -92,6 +92,10 @@ fn plain(part: str) -> str {
     std.text.ascii_lower_str(out)
 }
 
+fn reserved(name: str) -> bool { plain(name).starts_with(META) }
+
+fn left_out(name: str) -> bool { let n = plain(name); n == META || n == ".ds_store" || (n.starts_with("$META-") && n.ends_with(".partial")) }
+
 pub fn trick_at(text: str, at: u64) -> u64 {
     let b = text.byte(at)
     if b < 32 || b == 127 { return 1 }

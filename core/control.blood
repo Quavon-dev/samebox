@@ -84,6 +84,7 @@ pub struct Reply {
     pub links: Vec<str> = [],
     pub near: str = "",
     pub nearby: Vec<Near> = [],
+    pub notes: Map<str, str> = Map.new(),
 }
 
 pub fn Reply.new() -> Reply {

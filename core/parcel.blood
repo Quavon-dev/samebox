@@ -13,6 +13,8 @@ priv const OFFER: u64 = 67_108_000
 priv const BREATH: u64 = 5_000_000_000
 priv const KEPT: u64 = 50
 priv const DOORSTEP: i64 = 4
+priv const SEATS: u64 = 20
+priv const EACH: u64 = 6
 
 pub struct Stop { pub why: str, pub disk: bool = false, pub theirs: bool = false }
 
@@ -53,7 +55,7 @@ priv fn walk(source: str, path: str, mut load: Load) needs { std.sys.Fs } fails 
     load.sources.push(source.clone())
     if !(st.kind is .Dir) { return }
     for e in std.sys.Fs.list(source)? {
-        if std.text.ascii_lower_str(e.name) == samebox.state.META || e.name == ".DS_Store" { continue }
+        if samebox.state.left_out(e.name) { continue }
         walk("$source/${e.name}", "$path/${e.name}", mut load)?
     }
 }
@@ -297,8 +299,18 @@ fn give_up(mut x: samebox.world.World, id: u64, turn: u64, why: str) {
     if x.transfers.lookup(id) is .Some(t) { if !t.over() { t.state = "failed"; t.why = why.clone(); x.transfers.insert(id, t) } }
 }
 
+priv fn seated(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64) -> bool {
+    w.with_mutex { mut x =>
+        if x.serving.len() >= SEATS || x.serving.count({ s => s == id }) >= EACH { return false }
+        x.serving.push(id)
+        true
+    }
+}
+
 pub fn serve(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std.os.Fd, move keys: samebox.session.Keys, id: u64)
     needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    if !seated(w, id) { return }
+    defer { w.with_mutex { mut x => for i in 0..x.serving.len() { if x.serving[i] == id { let _ = try x.serving.remove(i); break } } } }
     let hello: Option<(samebox.node.Hello, samebox.session.Keys)> = try greet(w, fd, keys)
     let .Some((h, k)) = hello else { return }
     let p = claim(w, id, h) catch { Aside { why } => { let _: Option<()> = try say(fd, mut k, 'X', why); return } }
@@ -385,7 +397,8 @@ fn numbered(name: str, turn: u64) -> str {
     "${name[0..name.floor_char_boundary(std.num.min(stem, 255 - ending.len()))]}$ending"
 }
 
-fn settle(from: str, into: str, name: str, folder: bool) -> str needs { std.sys.Fs } fails { std.sys.IoError, Stop } {
+fn settle(from: str, into: str, given: str, folder: bool) -> str needs { std.sys.Fs } fails { std.sys.IoError, Stop } {
+    let name = if samebox.state.reserved(given) { "_${samebox.phone.clean(given)}" } else { given.clone() }
     for turn in 1..1000 {
         let to = "$into/${numbered(name, turn)}"
         let taken = try { let _ = std.sys.Fs.lstat(to)?; true } catch { std.sys.IoError { kind: .NotFound, .. } => false, _ => ? }

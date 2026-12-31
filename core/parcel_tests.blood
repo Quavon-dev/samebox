@@ -196,3 +196,29 @@ test "a failure on an old connection does not end what a newer one took over" {
     give_up(mut x, 1, 2, "new")
     assert !x.parcels.contains(1) && (x.transfers.lookup(1) ?? return).why == "new"
 }
+
+test "rules for a box cannot arrive as a gift" {
+    provide { std.sys.Host } {
+        let base = std.r#test.TempDir.with_prefix("samebox")?
+        defer { let _ = try base.close() }
+        let root = base.path().clone()
+        std.sys.Fs.make_dir_all("$root/in")?
+        std.sys.Fs.make_dir_all("$root/s/tree")?
+        for (name, path) in [(".sameboxignore", ".sameboxignore"), (".SameboxIgnore", ".SameboxIgnore"), ("from a phone", samebox.phone.clean(".sameboxignore"))] {
+            std.sys.write_text("$root/s/tree/$path", "*")?
+            let to = put("$root/s", "$root/in", [Item { path: path.clone(), size: 1, modified: 0, exec: false, private: false, folder: false }])?
+            assert samebox.state.leaf(to).starts_with("_") && std.sys.Fs.read_text(to)? == "*"
+        }
+        for e in std.sys.Fs.list("$root/in")? { assert !samebox.state.reserved(e.name) }
+    }
+}
+
+test "one code cannot take all places for connections" {
+    let w = std.sync.Shared.new_mutex<samebox.world.World>(samebox.world.World.new(samebox.world.Facts { home: "/h", user: "/u", search: 1, unit: "" }, samebox.config.Config { device: "aaaaaaaaaaaaaaaa", name: "me", boxes: [] }, "5555555555555555"))
+    defer std.sync.Shared.release_mutex(move w)
+    let got: u64 = 0
+    for _ in 0..40 { if seated(w, 1) { got += 1 } }
+    assert got == EACH && seated(w, 2)
+    for id in 3..40u64 { let _ = seated(w, id) }
+    assert (w.with_mutex { mut x => x.serving.len() }) == SEATS
+}

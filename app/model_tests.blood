@@ -427,3 +427,15 @@ test "a phone gets a code of its own, for sending and for receiving" {
     receive(mut m, .Phone { id: 0 }, failed)
     assert m.sheet == .Create && m.problem.is_empty() && m.toast == "no network"
 }
+
+test "a note about a synced folder belongs to the folder that is chosen" {
+    let m = ready(["work"])
+    m.form.into = "~/Work"
+    let r = status(["work"])
+    r.notes.insert("${home()}/Work", "synced")
+    receive(mut m, .Status, r)
+    assert m.note(full_path(m.form.into, m.home)) == "synced"
+    update(mut m, .Picked { want: .Into, paths: ["${home()}/Other"] })
+    assert m.note(full_path(m.form.into, m.home)) == ""
+    assert m.acts.any { a => match a { .Ask { ask, .. } => ask.verb == "status" && ask.path == "${home()}/Other", _ => false } }
+}

@@ -265,7 +265,7 @@ priv fn beat(fd: std.os.Fd, out: std.sync.Mutex<Lane>) needs { std.sys.Net, std.
 
 struct Got { name: str, size: u64, done: u64, whole: bool }
 
-struct Talk { into: Lane, parts: Map<u64, std.bytes.Bytes> }
+struct Talk { into: Lane, parts: Map<u64, std.bytes.Bytes>, held: u64 = 0 }
 
 priv enum Heard { Message { it: Vec<u8> }, Data { id: u64, at: u64, last: bool, body: Vec<u8> } }
 
@@ -282,8 +282,9 @@ priv fn hear(fd: std.os.Fd, mut talk: Talk, wanted: Map<u64, Got>, end: i64) -> 
                 if wanted.contains(id) { return .Data { id, at, last, body } }
                 if kind != 1 { fail Broken { why: "a file nobody asked for" } }
                 let all = talk.parts.remove(id) ?? std.bytes.Bytes.new()
-                if at != all.len() || all.len() + body.len() > MOST || talk.parts.len() > 16 { fail Broken { why: "a message in the wrong order" } }
+                if at != all.len() || talk.held + body.len() > MOST || talk.parts.len() > 16 { fail Broken { why: "a message in the wrong order" } }
                 all.push_bytes(body)
+                talk.held = if last { talk.held + body.len() - all.len() } else { talk.held + body.len() }
                 if last { let whole: Vec<u8> = []; whole.push_bytes(all.view_of()); return .Message { it: whole } }
                 let _ = talk.parts.insert(id, all)
             }
@@ -619,9 +620,9 @@ test "files go from one side to the other, and nothing stays when the person say
         std.sys.Fs.write_atomic("$base/stuck.part", [])?
         std.sys.Fs.make_dir_all("$base/trip/day 1/none")?
         std.sys.Fs.write_atomic("$base/trip/day 1/ü", "ab")?
-        std.sys.Fs.symlink("$base/a", "$base/trip/link")?
+        if !(std.os.target() is .Windows) { std.sys.Fs.symlink("$base/a", "$base/trip/link")? }
         if !(std.os.target() is .Windows) { std.sys.Fs.write_atomic("$base/trip/Icon\r", [])?; let odd: Option<Vec<Item>> = try samedrop.quick.items(["$base/trip/Icon\r"], { _ => false }); assert odd is .None }
-        std.sys.Fs.symlink("$base/a", "$base/direct")?
+        if std.os.target() is .Windows { std.sys.Fs.write_atomic("$base/direct", big)? } else { std.sys.Fs.symlink("$base/a", "$base/direct")? }
         for i in samedrop.quick.items(["$base/trip", "$base/direct"], { n => n == "none" })? { items.push(i.clone()) }
         for (case, end) in [("good", ""), ("refused", "refused"), ("stuck", "the other side cancelled"), ("unsure", "the code was not confirmed"), ("stopped", "cancelled"), ("left", "the other side cancelled"), ("early", "the other side cancelled"), ("unreadable", base.clone())] {
             let (to, good) = ("$base/$case", case == "good")
@@ -667,6 +668,37 @@ priv fn changes(fd: std.os.Fd) needs { std.sys.Net, std.sys.Poll, std.sys.Random
     loop { if hear(fd, mut talk, files, samedrop.wire.within(5))? is .Data { last, .. } { if last { break } } }
     tell(fd, out, offline(3, 4, put([(1, .N { it: 2 })])))?
     farewell(fd)
+}
+
+test "unfinished messages share one limit" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let door = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move door)
+        let port = std.sys.Net.local_port(door)?
+        for (each, whole, fits) in [(1_000_000u64, false, false), (1_000_000u64, true, true)] {
+            let why = ""
+            scope {
+                let guest = fork {
+                    let _: Option<()> = try {
+                        let fd = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, port), .None)?
+                        defer std.sys.Net.close_quiet(move fd)
+                        let out = std.sync.Mutex.new(lane(Vec.filled(32, 1u8), "client")?)
+                        defer { let _ = std.sync.Mutex.into_inner(move out) }
+                        for id in 1..7u64 { tell(fd, out, piece(id, 1, 2 * each, 0, whole, Vec.filled(each, 7u8), ""))? }
+                        farewell(fd)
+                    }
+                }
+                try {
+                    let fd = std.sys.Net.accept(door)?
+                    defer std.sys.Net.close_quiet(move fd)
+                    let talk = Talk { into: lane(Vec.filled(32, 1u8), "client")?, parts: Map.new() }
+                    for _ in 0..6 { let _ = hear(fd, mut talk, Map.new(), samedrop.wire.within(5))? }
+                } catch { Broken { why: said } => why = said, _ => why = "lost" }
+                guest.join_ok()
+            }
+            assert (why.is_empty()) == fits && (fits || why == "a message in the wrong order")
+        }
+    }
 }
 
 test "a receiver that cancels after the last byte did not get the files" {

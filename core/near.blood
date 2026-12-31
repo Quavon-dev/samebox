@@ -61,7 +61,9 @@ pub fn search(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>) needs { s
 pub fn signal(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>) needs { std.sys.Process, std.sys.Random, std.sys.Clock, std.tasks.Tasks } {
     if !samebox.config.windows() { return }
     loop {
-        if (w.with_mutex { mut x => !x.closing && x.near.until > wall() }) { let _ = samedrop.wake.phones(20, { => w.with_mutex { mut x => !x.closing && x.near.until > wall() } }) }
+        if (w.with_mutex { mut x => !x.closing && x.near.until > wall() }) {
+            if !samedrop.wake.phones(20, { => w.with_mutex { mut x => !x.closing && x.near.until > wall() } }) && (try std.tasks.sleep(std.time.seconds(60))).is_err() { return }
+        }
         if (try std.tasks.sleep(std.time.seconds(1))).is_err() { return }
     }
 }
@@ -184,7 +186,7 @@ fn place(staging: str, into: str) -> str needs { std.sys.Fs } fails { std.sys.Io
     tame("$staging/in")?
     let all = std.sys.Fs.list("$staging/in")?
     let first = ""
-    for e in all { let to = samebox.parcel.settle("$staging/in/${e.name}", into, if samebox.state.plain(e.name).starts_with(samebox.state.META) { "_${samebox.phone.clean(e.name)}" } else { e.name }, e.kind is .Dir)?; if first.is_empty() { first = to } }
+    for e in all { let to = samebox.parcel.settle("$staging/in/${e.name}", into, e.name, e.kind is .Dir)?; if first.is_empty() { first = to } }
     if all.len() == 1 { first } else { into.clone() }
 }
 

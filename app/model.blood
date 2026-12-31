@@ -121,6 +121,8 @@ fn Model.index(m: Model) -> Option<u64> {
 
 fn Model.syncing(m: Model) -> bool { for b in m.status.boxes { if b.state == "syncing" { return true } } else { false } }
 
+fn Model.note(m: Model, folder: str) -> str { m.status.notes.lookup(folder) ?? "" }
+
 fn Model.moving(m: Model) -> bool { m.transfers.any { t => !t.over() } }
 
 fn Model.progress(m: Model, left: u64) -> f32 {
@@ -185,7 +187,10 @@ priv fn picked(mut m: Model, want: Want, paths: Vec<str>) {
     if paths.is_empty() { return }
     match want {
         .Box => m.form.folder = short_path(paths[0], m.home)
-        .Into => m.form.into = short_path(paths[0], m.home)
+        .Into => {
+            m.form.into = short_path(paths[0], m.home)
+            ask_status(mut m, "window")
+        }
         .Files | .Folder => {
             m.busy = true
             ask(mut m, .Send, "send", "", std.json.encode(paths))
@@ -197,6 +202,8 @@ priv fn picked(mut m: Model, want: Want, paths: Vec<str>) {
         .AirDrop => m.acts.push(.AirDrop { paths: paths.clone() })
     }
 }
+
+priv fn ask_status(mut m: Model, value: str) { ask(mut m, .Status, "status", full_path(m.form.into, m.home), value) }
 
 priv fn get(mut m: Model) {
     if m.busy { return }
@@ -295,7 +302,7 @@ fn update(mut m: Model, move msg: Msg) {
             if !m.toast.is_empty() && m.now - m.toast_at >= TOAST_SECONDS { m.toast = "" }
             if m.sheet == .Linked && m.now - m.linked_at >= 3 { m.sheet = .None }
             if m.link == .Lost { return }
-            ask(mut m, .Status, "status", "", "window")
+            ask_status(mut m, "window")
             if m.page == .Box && m.tab == .Activity && m.link == .Ready && !m.box.is_empty() { ask_events(mut m) }
             if m.link == .Ready { if m.page == .Send { ask_nearby(mut m) } else if m.moving() { ask_transfers(mut m) } }
         }
@@ -538,7 +545,7 @@ fn receive(mut m: Model, move about: About, move reply: samebox.control.Reply) {
             m.page = .Box
             m.tab = .Activity
             m.sheet = .None
-            ask(mut m, .Status, "status", "", "")
+            ask_status(mut m, "")
         }
         .Share => if m.sheet == .Pair {
             m.code = reply.value.clone()
@@ -552,11 +559,11 @@ fn receive(mut m: Model, move about: About, move reply: samebox.control.Reply) {
             }
             if (verb == "forget" && m.sheet == .Forget) || (verb == "reset" && m.sheet == .Reset) { m.sheet = .None }
             if verb == "cancel" { ask_transfers(mut m) }
-            ask(mut m, .Status, "status", "", "")
+            ask_status(mut m, "")
         }
         .Here { name, on } => {
             say(mut m, if on { "$name is on its way to this computer." } else { "$name stays on your other computers. To free the space, delete it from this folder." })
-            ask(mut m, .Status, "status", "", "")
+            ask_status(mut m, "")
         }
         .Restore { path } => {
             say(mut m, "${leaf(path)} is back.")
@@ -564,7 +571,7 @@ fn receive(mut m: Model, move about: About, move reply: samebox.control.Reply) {
         }
         .Resolve { path } => {
             say(mut m, "Kept your choice of ${leaf(main_path(path))}. The other one is in History.")
-            ask(mut m, .Status, "status", "", "")
+            ask_status(mut m, "")
         }
     }
 }

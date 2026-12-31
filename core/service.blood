@@ -2,6 +2,7 @@ namespace samebox.service
 
 priv const SECOND: u64 = 1_000_000_000
 priv const CALLERS: u64 = 40
+priv const HISTORY: str = "Samebox keeps old versions in this folder; choose another one"
 priv const DIALERS: u64 = 24
 priv const PATIENCE: u64 = 15_000_000_000
 priv const MAX_WAIT: u64 = 30_000_000_000
@@ -288,7 +289,7 @@ priv fn give(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, gifts: std
     let paths = try { std.json.decode<Vec<str>>(text)? } catch { std.json.Bad { .. } => fail No { why: "that request makes no sense" } }
     if paths.is_empty() { fail No { why: "choose a file or folder to send" } }
     for p in paths { if !samebox.config.is_full(p) { fail No { why: "give the full path of a file or folder" } } }
-    let items = samedrop.quick.items(paths, { n => n == ".DS_Store" || samebox.state.plain(n) == samebox.state.META }) catch { samedrop.quick.Broken { why } => fail No { why }, _ => ? }
+    let items = samedrop.quick.items(paths, { n => samebox.state.left_out(n) }) catch { samedrop.quick.Broken { why } => fail No { why }, _ => ? }
     let bytes: u64 = 0
     for i in items { bytes = bytes.saturating_add(i.size) }
     let name = std.path.file_name_in(std.path.host_flavor(), paths[0]) ?? "Files"
@@ -542,10 +543,42 @@ fn within(inner: str, outer: str) -> bool needs { std.sys.Fs } {
     }
 }
 
+priv fn existing(folder: str) -> str needs { std.sys.Fs } {
+    let at = folder.clone()
+    loop {
+        let above = std.path.parent(at) ?? ""
+        if above.is_empty() || above == at || (try std.sys.Fs.resolve(at)).is_ok() { return at }
+        at = above
+    }
+}
+
+priv fn real(folder: str) -> str needs { std.sys.Fs } { samebox.config.slashes((try std.sys.Fs.resolve(existing(folder))).ok() ?? folder) }
+
+priv fn note(boxes: Vec<samebox.config.Saved>, folder: str) -> str needs { std.sys.Fs } {
+    if !samebox.config.is_full(folder) { return "" }
+    beside(boxes, real(folder), (try std.sys.Fs.resolve(folder)).is_ok())
+}
+
+priv fn beside(boxes: Vec<samebox.config.Saved>, folder: str, whole: bool) -> str {
+    if folder.is_empty() || hidden(folder) { return "" }
+    let at = alike(folder)
+    if boxes.any({ b => let box = alike(b.path); at == box || at.starts_with("$box/") }) { return "This folder is synced. What you receive here also goes to your other computers." }
+    if whole && boxes.any({ b => alike(b.path).starts_with("$at/") }) { return "One of your synced folders is inside this one. What you receive here stays on this computer." }
+    ""
+}
+
+priv fn alike(path: str) -> str { if std.os.target() is .Linux { path.clone() } else { std.text.lower(path) } }
+
+priv fn hidden(folder: str) -> bool { std.text.split(folder, "/").any({ part => samebox.state.plain(part) == samebox.state.META }) }
+
 priv fn landing(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, folder: str) -> str needs { std.sys.Fs } fails { No, std.sys.IoError } {
     if !samebox.config.is_full(folder) { fail No { why: "give the full path of a folder" } }
+    if hidden(folder) || hidden(real(folder)) { fail No { why: HISTORY } }
+    let missing = folder[existing(folder).len()..folder.len()].clone()
+    if std.text.split(missing, "/").any({ part => part == ".." }) { fail No { why: "this folder does not exist; give its path without .." } }
     if !std.sys.Fs.exists(folder)? { std.sys.Fs.make_dir_all(folder)? }
     let into = samebox.config.slashes(std.sys.Fs.resolve(folder)?)
+    if hidden(into) { fail No { why: HISTORY } }
     if !(std.sys.Fs.stat(into)?.kind is .Dir) { fail No { why: "$into is not a folder" } }
     let (home, user) = w.with_mutex { mut x => (x.facts.home.clone(), x.facts.user.clone()) }
     if same_folder(into, user) || within(into, home) || within(home, into) { fail No { why: "choose a folder like Downloads, not your whole home folder" } }
@@ -580,7 +613,15 @@ priv fn obey(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, errands: s
     fails { No, std.sys.IoError, std.os.Errno } {
     let unit = w.with_mutex { mut x => x.facts.unit.clone() }
     match a.verb {
-        "status" => { report(w, 0, true, mut r); if a.value == "window" { w.with_mutex { mut x => x.near.window = wall() } }; r.autostart = samebox.system.starts_itself(unit); return }
+        "status" => {
+            report(w, 0, true, mut r)
+            let boxes = w.with_mutex { mut x => x.config.boxes.clone() }
+            r.notes.insert(a.path.clone(), note(boxes, a.path))
+            r.notes.insert(r.near.clone(), beside(boxes, r.near, true))
+            if a.value == "window" { w.with_mutex { mut x => x.near.window = wall() } }
+            r.autostart = samebox.system.starts_itself(unit)
+            return
+        }
         "events" => { report(w, std.num.parse_u64(a.value) ?? 0, false, mut r); return }
         "doctor" => { r.value = doctor(w); return }
         "quit" => { w.with_mutex { mut x => x.closing = true }; return }

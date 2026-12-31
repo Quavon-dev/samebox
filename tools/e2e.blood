@@ -474,7 +474,7 @@ priv fn ended(c: samebox.tools.rig.Computer, id: u64, state: str) needs { std.sy
 }
 
 priv fn nearby(d: samebox.tools.rig.Computer, e: samebox.tools.rig.Computer)
-    needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.os.Errno, samebox.tools.rig.Broken } {
+    needs { std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.os.Errno, samebox.tools.rig.Broken } {
     say("a computer nearby is found by its name and asked before anything arrives")
     let (out, into, name) = ("${d.root}/gift", "${e.root}/nearby", "e2e ${std.enc.hex_str(std.sys.Random.bytes(4)?)}")
     fill("$out/Trip")?
@@ -518,6 +518,8 @@ priv fn nearby(d: samebox.tools.rig.Computer, e: samebox.tools.rig.Computer)
     let _ = d.ask("cancel", "", "", "$four")?
     ended(e, last, "cancelled")?
     check(std.sys.Fs.list(into)?.len() == 3, "an offer that was taken back left something behind")?
+    check(e.say(["nearby", "on", e.folder()])?.contains("This folder is synced."), "nobody was told that the folder is synced")?
+    check(!e.say(["nearby", "on", into])?.contains("synced"), "a folder outside was called synced")?
     let _ = e.ask("nearby", "", "", "off")?
 }
 

@@ -7,6 +7,8 @@ priv const LANES: i64 = 16
 priv const OWN: i64 = 256
 priv const LINGER: i64 = 30_000_000_000
 priv const STALL: i64 = 160_000_000_000
+priv const FAREWELL: i64 = 5_000_000_000
+priv const LITTLE: u64 = 65_536
 priv const LOOPBACK: u32 = 0x0100_007F
 
 @repr(C) struct Address { size: u8, family: u8, port: u16, ip: u32, rest: u64 }
@@ -122,17 +124,17 @@ priv fn pull(connection: u64, fd: i32, ended: u64) needs { Radio, objc.BlockRunt
     objc.once_block_release(move call)
 }
 
-priv fn finish(connection: u64, gate: u64) needs { Radio } {
-    if Radio.pass(gate, Radio.time(0, STALL)) != 0 { Radio.cancel(connection); let _ = Radio.pass(gate, std.u64.MAX) }
+priv fn finish(connection: u64, gate: u64, wait: i64) needs { Radio } {
+    if Radio.pass(gate, Radio.time(0, wait)) != 0 { Radio.cancel(connection); let _ = Radio.pass(gate, std.u64.MAX) }
 }
 
-priv fn part(connection: u64, lanes: u64) needs { Radio, objc.BlockRuntime } {
+priv fn part(connection: u64, lanes: u64, wait: i64) needs { Radio, objc.BlockRuntime } {
     let job = Radio.job() {
         Radio.cancel(connection)
         Radio.forget(connection)
         if lanes != 0 { let _ = Radio.open(lanes) }
     }
-    Radio.after(Radio.time(0, LINGER), Radio.queue(0, 0), job)
+    Radio.after(Radio.time(0, wait), Radio.queue(0, 0), job)
     objc.once_block_release(move job)
 }
 
@@ -141,11 +143,12 @@ priv fn push(connection: u64, data: u64, context: u64, last: bool) needs { Radio
     let call = Radio.told() { _ => let _ = Radio.open(sent) }
     Radio.send(connection, data, context, last, call)
     objc.once_block_release(move call)
-    finish(connection, sent)
+    finish(connection, sent, STALL)
     Radio.drop(sent)
 }
 
 priv fn pump(connection: u64, port: u16, lanes: u64) needs { Radio, objc.BlockRuntime } {
+    let sum: u64 = 0
     let fd = Radio.socket(2, 1, 0)
     if fd >= 0 && Radio.connect(fd, Address { size: 16, family: 2, port: (port << 8) | (port >> 8), ip: LOOPBACK, rest: 0 }, 16) == 0 {
         let ended = Radio.gate(0)
@@ -156,17 +159,18 @@ priv fn pump(connection: u64, port: u16, lanes: u64) needs { Radio, objc.BlockRu
         loop {
             let got = Radio.read(fd, mut room)
             if got <= 0 { break }
+            sum += got.to_u64()
             let data = Radio.data(room.view_of()[0..got.to_u64()], 0, 0)
             push(connection, data, context, false)
             Radio.drop(data)
         }
         push(connection, 0, context, true)
-        finish(connection, ended)
+        finish(connection, ended, if sum <= LITTLE { FAREWELL } else { STALL })
         Radio.forget(context)
         Radio.drop(ended)
     } else { Radio.cancel(connection) }
     if fd >= 0 { let _ = Radio.close(fd) }
-    part(connection, lanes)
+    part(connection, lanes, if sum <= LITTLE { FAREWELL } else { LINGER })
 }
 
 priv fn bridge(connection: u64, port: u16, lanes: u64) needs { Radio, objc.BlockRuntime } {
@@ -181,7 +185,7 @@ priv fn bridge(connection: u64, port: u16, lanes: u64) needs { Radio, objc.Block
                 Radio.later(queue, job)
                 objc.once_block_release(move job)
             }
-            5 => part(connection, 0),
+            5 => part(connection, 0, LINGER),
             _ => {}
         }
     }
