@@ -273,15 +273,16 @@ priv fn hand_over(d: samebox.tools.rig.Computer, e: samebox.tools.rig.Computer, 
         defer std.sys.Fs.close_quiet(move fd)
         std.sys.Fs.write_all(fd, "dear diary")?
     }
-    std.sys.Fs.symlink("/etc/hosts", "$out/Trip/link")?
+    let links = !samebox.config.windows()
+    if links { std.sys.Fs.symlink("/etc/hosts", "$out/Trip/link")? }
     std.sys.Fs.make_dir_all(into)?
     write("$into/note.txt", "mine")?
     let one = offer(d, ["$out/Trip", "$out/note.txt"])?
-    check(one.transfers[0].links == 1, "the link was not counted")?
+    check(one.transfers[0].links == (if links { 1 } else { 0 }), "the link was not counted")?
     fetched(e, one.value, into, "")?
-    std.sys.Fs.remove("$out/Trip/link")?
+    if links { std.sys.Fs.remove("$out/Trip/link")? }
     check(samebox.tools.rig.tree("$out/Trip")? == samebox.tools.rig.tree("$into/Trip")?, "the folder arrived different")?
-    check(std.sys.Fs.stat("$into/Trip/diary.txt")?.mode & 0o777 == 0o600, "a private file can be read by others")?
+    check(!links || std.sys.Fs.stat("$into/Trip/diary.txt")?.mode & 0o777 == 0o600, "a private file can be read by others")?
     check(text("$into/note.txt") == "mine" && text("$into/note 2.txt") == "read me", "a file was overwritten")?
     check(std.sys.Fs.list(into)?.len() == 3, "something was left behind")?
     if std.os.target() is .MacOs {

@@ -51,7 +51,7 @@ test "a folder is recognised by what it is, not by how it is spelled" {
         let root = base.path().clone()
         std.sys.Fs.make_dir_all("$root/home/inner")?
         std.sys.Fs.make_dir_all("$root/other")?
-        std.sys.Fs.symlink("$root/home", "$root/alias")?
+        samebox.engine.link("$root/home", "$root/alias")?
         assert same_folder("$root/alias", "$root/home") && !same_folder("$root/other", "$root/home") && !same_folder("$root/none", "$root/none")
         assert within("$root/alias/inner", "$root/home") && !within("$root/other", "$root/home")
     }

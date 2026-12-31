@@ -300,7 +300,7 @@ test "receiving asks for a whole code and shows what went wrong on the page" {
     update(mut m, .Type { field: .Ticket, text: " K7QP-3M9X-TW4C " })
     update(mut m, .Get)
     update(mut m, .Get)
-    assert asked(m) == ["get work /home/sample/Downloads k7qp-3m9x-tw4c"]
+    assert asked(m) == ["get work ${home()}/Downloads k7qp-3m9x-tw4c"]
     let r = samebox.control.Reply.new()
     r.error = "this code is already being used here"
     receive(mut m, .Get, r.clone())
@@ -308,7 +308,7 @@ test "receiving asks for a whole code and shows what went wrong on the page" {
     m.acts = []
     update(mut m, .Type { field: .Host, text: "100.64.0.2" })
     update(mut m, .Get)
-    assert asked(m) == ["get work /home/sample/Downloads k7qp-3m9x-tw4c 100.64.0.2"]
+    assert asked(m) == ["get work ${home()}/Downloads k7qp-3m9x-tw4c 100.64.0.2"]
     receive(mut m, .Get, moved([sending(9, "waiting")]))
     receive(mut m, .Transfers, moved([sending(9, "failed")]))
     assert !m.form.ticket.is_empty() && !m.busy
