@@ -145,12 +145,15 @@ fn lines(events: Vec<samebox.control.Event>, box: str) -> Vec<Line> {
         let names: Vec<str> = []
         let more: u64 = 0
         for k in from..i { if bundle(events[mine[k]]) > 0 { more += bundle(events[mine[k]]) } else if !names.contains(leaf(events[mine[k]].path)) { names.push(leaf(events[mine[k]].path)) } }
+        let total = std.num.max(1, names.len() + more)
+        let cut = total > 1 && from == 0 && events.len() >= samebox.world.EVENTS && last.at - events[0].at < 300
         let detail = if last.kind == "conflict" && count == 1 { "Both versions are kept." }
             else if more > 0 { "" }
             else if names.len() <= 1 { folder(last.path) }
-            else if names.len() <= 3 { std.text.join(names, ", ") }
-            else { "${names[names.len() - 1]}, ${names[names.len() - 2]} and ${names.len() - 2} more" }
-        out.push(Line { kind: last.kind.clone(), text: event_text(last, std.num.max(1, names.len() + more)), detail, at: last.at })
+            else if names.len() <= 3 { "${std.text.join(names, ", ")}${if cut { " and more" } else { "" }}" }
+            else { "${names[names.len() - 1]}, ${names[names.len() - 2]} and ${if cut { "" } else { "${names.len() - 2} " }}more" }
+        let text = event_text(last, total)
+        out.push(Line { kind: last.kind.clone(), text: if cut { text.replace(files(total), "Many files") } else { text }, detail, at: last.at })
         i = from
     }
     out

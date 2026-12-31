@@ -97,6 +97,18 @@ test "a bundle of sent files counts with all its files" {
     assert lines([folder], "a")[0].text == "Tax files went to the other computer"
 }
 
+test "a full log does not claim to know how many files arrived" {
+    let events: Vec<samebox.control.Event> = [event(i, 100, "received", "$i.txt", "Studio") for i in 0..samebox.world.EVENTS]
+    let out = lines(events, "a")
+    assert out[0].text == "Many files arrived from Studio" && out[0].detail == "499.txt, 498.txt and more"
+    events[0].box = "b"
+    assert lines(events, "a")[0].text == "Many files arrived from Studio"
+    events[0].at = -500
+    assert lines(events, "a")[0].text == "499 files arrived from Studio"
+    let _ = events.remove(0)?
+    assert lines(events, "a")[0].text == "499 files arrived from Studio"
+}
+
 test "long names keep their ending" {
     assert shorten("short.txt", 44) == "short.txt"
     assert shorten("a long name without any dot at all", 10) == "a long nam…"

@@ -319,7 +319,7 @@ priv fn take_status(mut m: Model, move reply: samebox.control.Reply) {
 priv fn take_events(mut m: Model, move events: Vec<samebox.control.Event>) {
     let last = if m.events.is_empty() { 0 } else { m.events[m.events.len() - 1].id }
     for e in move events { if e.id > last { m.events.push(move e) } }
-    if m.events.len() > 500 { m.events.drop_front(m.events.len() - 500) }
+    if m.events.len() > samebox.world.EVENTS { m.events.drop_front(m.events.len() - samebox.world.EVENTS) }
 }
 
 fn receive(mut m: Model, move about: About, move reply: samebox.control.Reply) {

@@ -69,7 +69,7 @@ Off until you want it: `samebox updates on`, or the switch on the page about thi
 
 Windows is the newest home of Samebox. Its tests run on every change, but far fewer people have used it there, so keep a backup and [tell us](https://github.com/Quavon-dev/samebox/issues) what breaks.
 
-- **Windows asks about the network.** When Samebox starts for the first time, allow it on private networks. Without that, this PC does not find other computers by itself, and they cannot reach it. To allow it later, open Windows Security, *Firewall & network protection*, *Allow an app through firewall*, and tick `samebox`.
+- **Windows asks about the network.** When Samebox starts for the first time, allow it for the kind of network you use. Without that, this PC does not find other computers by itself, and they cannot reach it. To allow it later, first make your home network private in Settings, *Network & internet*, because Windows often treats it as public. Then open Windows Security, *Firewall & network protection*, *Allow an app through firewall*, and tick `samebox` and *Private*.
 - **Keep private boxes inside your user folder.** Other people who use the same PC may be able to open a folder such as `D:\Box`, and a file that only you can read elsewhere is not special there. [More about it](../SECURITY.md#what-is-not).
 - **No notifications yet.** The window shows conflicts and everything else.
 - **The programs are not signed yet.** If you download the zip yourself, Windows may warn about an unknown publisher. The install command from the README avoids this.
