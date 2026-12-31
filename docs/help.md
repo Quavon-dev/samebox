@@ -35,7 +35,7 @@ With any other phone, use the QR code. To send to it, pick the files and choose 
 
 On an iPhone, "Save" puts a file in the Files app. To add a picture to Photos, hold it and choose "Save to Photos". A phone can take up to 500 files at once, each up to 2 GB; large ones may be too much for its browser. Keep the page open and the phone unlocked until it is done.
 
-If files arrive from a phone or a device nearby but cannot be put into your folder, for example because the disk is full, Samebox keeps them and says where.
+If files arrive from a phone or a device nearby but cannot be put into your folder, for example because the folder can no longer be changed, Samebox keeps them and says where.
 
 In a terminal, `samebox phone FILE` shows a code for sending to a phone and `samebox phone` one for getting files from it.
 

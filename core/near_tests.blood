@@ -133,6 +133,25 @@ test "files that arrived but cannot be put in place are kept, and the message sa
     }
 }
 
+test "files that arrived are kept when their folder cannot get its final name" {
+    provide { std.sys.Host } {
+        for blocked in [true, false] {
+            let t = std.r#test.TempDir.new()?
+            defer std.r#test.TempDir.close_quiet(move t)
+            let (staging, into, notes) = ("${t.path()}/.samebox-00.partial", "${t.path()}/into", "${t.path()}/notes")
+            samebox.parcel.open_staging(notes, "$notes/n", staging)?
+            for d in ["$staging/in.part", into.clone()] { std.sys.Fs.make_dir_all(d)? }
+            std.sys.Fs.write("$staging/in.part/a", std.bytes.of_str("a"))?
+            if blocked { std.sys.Fs.make_dir_all("$staging/in/own")? }
+            let why = ""
+            let to = put_away("$notes/n", staging, into) catch { samebox.parcel.Stop { why: said, .. } => { why = said; "" } }
+            assert why.starts_with("the files arrived and are in $staging/in.part. The reason: ") == blocked && to.is_empty() == blocked
+            samebox.parcel.drop_note("$notes/n")
+            assert std.sys.Fs.read_text(if blocked { "$staging/in.part/a" } else { "$into/a" })? == "a"
+        }
+    }
+}
+
 test "when only a part could be put in place, the message says so" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.new()?
@@ -141,6 +160,7 @@ test "when only a part could be put in place, the message says so" {
         assert samebox.parcel.rescue("${t.path()}/note", t.path(), 2, "full").why == "only a part was put in place; the rest is in ${t.path()}. The reason: full"
         assert !std.sys.Fs.exists("${t.path()}/note")?
         assert samebox.parcel.rescue("${t.path()}/note", "${t.path()}/gone", 2, "full").why == "full"
-        assert samebox.parcel.rescue("${t.path()}/note", "${t.path()}/unplugged/in", 2, "full").why == "the files arrived and are in ${t.path()}/unplugged/in. Move them within an hour. The reason: full"
+        let check = if std.os.target() is .MacOs { ". Your Mac does not know that they came from another computer, so check them before opening" } else { "" }
+        assert samebox.parcel.rescue("${t.path()}/note", "${t.path()}/unplugged/in", 2, "full").why == "the files arrived and are in ${t.path()}/unplugged/in. Move them within an hour$check. The reason: full"
     }
 }

@@ -235,12 +235,15 @@ fn place(staging: str, into: str) -> str needs { std.sys.Fs } fails { std.sys.Io
 }
 
 fn put_away(note: str, staging: str, into: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { samebox.parcel.Stop } {
-    let all: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list("$staging/in")
+    let (part, home) = ("$staging/in.part", "$staging/in")
+    if std.sys.Fs.exists(part) ?? false { home = part.clone() }
+    let all: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(home)
     let why = try {
-        samebox.parcel.mark("$staging/in")?
+        if home == part { std.sys.Fs.rename(part, "$staging/in")?; home = "$staging/in" }
+        samebox.parcel.mark(home)?
         return place(staging, into)?
     } catch { samebox.parcel.Stop { why, .. } => why, std.sys.IoError { kind, .. } => samebox.parcel.disk(into, kind).why }
-    fail samebox.parcel.rescue(note, "$staging/in", (all ?? []).len(), why)
+    fail samebox.parcel.rescue(note, home, (all ?? []).len(), why)
 }
 
 priv fn ready(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64, into: str, notes: str, note: str, staging: str) -> bool needs { std.sys.Fs } {

@@ -88,5 +88,10 @@ test "photos that arrived but cannot be put in place are kept" {
         put_away("$notes/m", samebox.world.Visit { key: [1u8; 32], until: 0, sending: false, into, place: "$staging-2", items: two, got: [1, 1] }) catch { samebox.parcel.Stop { why: said, .. } => { why = said; "" } }
         assert why.starts_with("the files arrived and are in $staging-2. ") && !std.sys.Fs.exists("$notes/m")?
         assert std.sys.Fs.read_text("$staging-2/1")? == "y"
+        if std.os.target() is .MacOs {
+            let run = std.sys.command("/usr/bin/xattr")
+            run.args = ["-p", "com.apple.quarantine", "$staging-2/1"]
+            assert std.sys.Process.run_status(run)?.status is .Code { code: 0 }
+        }
     }
 }

@@ -276,3 +276,22 @@ test "a second try with the same code never throws away files that are already h
         }
     }
 }
+
+test "files that are complete stay for a second try when putting them in place fails" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let base = std.r#test.TempDir.with_prefix("samebox")?
+        defer { let _ = try base.close() }
+        let root = base.path().clone()
+        std.sys.Fs.make_dir_all("$root/in")?
+        let e = Errand { id: 1, key: [7u8; 32], address: "127.0.0.1:1", into: "$root/in" }
+        let place = staging("$root/parcels", e)?
+        std.sys.write_text("$place/0", "a")?
+        std.sys.write_text("$place/list", std.json.encode([file("a"), file("b")].to_vec()))?
+        let w = std.sync.Shared.new_mutex<samebox.world.World>(samebox.world.World.new(samebox.world.Facts { home: root.clone(), user: "/u", search: 1, unit: "" }, samebox.config.Config { device: "aaaaaaaaaaaaaaaa", name: "me", boxes: [] }, "5555555555555555"))
+        defer std.sync.Shared.release_mutex(move w)
+        w.with_mutex { mut x => list(mut x, samebox.control.Transfer { id: 1, sending: false, state: "moving", name: "n" }) }
+        fetch(w, e)
+        assert (w.with_mutex { mut x => x.transfers.lookup(1) }) is .Some(t) && t.state == "failed" && t.why.contains("the files are safe")
+        assert std.sys.Fs.exists("$place/0")? || std.sys.Fs.exists("$place/tree/a")?
+    }
+}

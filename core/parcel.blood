@@ -495,13 +495,14 @@ fn drop_note(note: str) needs { std.sys.Fs } {
     let _ = try std.sys.Fs.remove(note)
 }
 
-fn rescue(note: str, folder: str, had: u64, why: str) -> Stop needs { std.sys.Fs } {
+fn rescue(note: str, folder: str, had: u64, why: str) -> Stop needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let left: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(folder)
     let some = if left is .Some(l) { l.len() < had } else { false }
     let there = std.sys.Fs.exists(folder) ?? true
     if !there && (std.sys.Fs.exists(std.path.parent(folder) ?? "/") ?? false) { return Stop { why: why.clone(), disk: true } }
     let late = (try std.sys.Fs.remove(note)).is_err()
-    Stop { why: "${if some { "only a part was put in place; the rest is" } else { "the files arrived and are" }} in $folder${if late { ". Move them within an hour" } else { "" }}. The reason: ${samebox.config.sentence(why)}", disk: true }
+    let bare = (try mark(folder)).is_err()
+    Stop { why: "${if some { "only a part was put in place; the rest is" } else { "the files arrived and are" }} in $folder${if late { ". Move them within an hour" } else { "" }}${if bare { ". Your Mac does not know that they came from another computer, so check them before opening" } else { "" }}. The reason: ${samebox.config.sentence(why)}", disk: true }
 }
 
 fn whole(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64, place: str) -> bool needs { std.sys.Fs } {
