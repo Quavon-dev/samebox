@@ -26,11 +26,17 @@ fn script(data: str, seconds: i64) -> str {
     ], ";")
 }
 
+fn linux(data: str, seconds: i64) -> str {
+    let bytes = std.text.join([data[i * 2..i * 2 + 2].clone() for i in 2..data.len() / 2], " 0x")
+    "command -v bluetoothctl >/dev/null && ls -d /sys/class/bluetooth/hci* >/dev/null 2>&1 || exit 9; { printf 'agent off\\nmenu advertise\\nclear\\nservice 0xfe2c 0x$bytes\\nback\\nadvertise broadcast\\n'; sleep $seconds; printf 'advertise off\\nquit\\n'; } | XDG_CACHE_HOME=/dev/null bluetoothctl >/dev/null 2>&1"
+}
+
 pub fn phones(seconds: i64, going: () -> bool) -> bool needs { std.sys.Process, std.sys.Random, std.sys.Clock, std.tasks.Tasks } {
-    if !(std.os.target() is .Windows) { return true }
-    let cmd = std.sys.command("powershell.exe")
+    let windows = std.os.target() is .Windows
+    if std.os.target() is .MacOs { return true }
+    let cmd = std.sys.command(if windows { "powershell.exe" } else { "/bin/sh" })
     let noise: Vec<u8> = (try std.sys.Random.bytes(10)).ok() ?? { return false }
-    cmd.args = ["-NoProfile", "-NonInteractive", "-Command", script(signal(noise), seconds)]
+    cmd.args = if windows { ["-NoProfile", "-NonInteractive", "-Command", script(signal(noise), seconds)] } else { ["-c", linux(signal(noise), seconds)] }
     match samebeam.ask.run(cmd, (seconds + 15).to_u64(), going) { .Done { it } => it.status is .Code { code: 0 }, .Stopped => true, .Failed => false }
 }
 
@@ -38,4 +44,5 @@ test "the signal is the one that Android listens for" {
     let data = signal(Vec.filled(10, 7u8))
     assert data == "2cfefc128e0142000000000000000000${"07".repeat(10)}"
     assert script(data, 20).contains("$$h='$data';") && script(data, 20).contains(";Start-Sleep 20;$$p.Stop()")
+    assert linux(data, 20).contains("service 0xfe2c 0xfc 0x12 0x8e 0x01 0x42 0x00 ") && linux(data, 20).contains(" 0x07\\nback") && linux(data, 20).contains("sleep 20;") && linux(data, 20).ends_with(" bluetoothctl >/dev/null 2>&1")
 }

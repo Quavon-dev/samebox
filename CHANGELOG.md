@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- While you look for devices nearby, Linux wakes Android phones over Bluetooth too, so that they show up without opening Quick Share. It needs `bluetoothctl`
+
 ## 1.0.0
 
 The first release.
