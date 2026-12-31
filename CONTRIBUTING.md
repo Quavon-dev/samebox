@@ -27,6 +27,10 @@ To see the window without opening it: `samebox-app --shot same out.png --dark`.
 
 It needs clang 19 or newer, the development packages of Wayland, xkbcommon, XCB, XCB RandR, Fontconfig, FreeType, HarfBuzz and D-Bus, and wgpu-native 29. [`.github/workflows/release.yml`](.github/workflows/release.yml) has the exact steps.
 
+## The window on Windows
+
+You need Clang, LLD, the Visual Studio Build Tools and the Windows SDK. Blood 0.0.28 cannot build one of its own packages there as a dependency. `sh .github/windows.sh` in Git Bash copies it into the workspace first. It changes files in your checkout, so run it once and do not commit them.
+
 ## The pictures
 
-`assets/samebox.fig` holds the drawings and opens in [OpenPencil](https://openpencil.dev). The animation is a program: `film/main.blood`.
+`assets/samebox.fig` holds the drawings of the README (`ways`, `tiles`, `numbers`) and opens in [OpenPencil](https://openpencil.dev). The icon comes from `assets/icon.svg`. The animation is a program: `blood run samebox.film.main -- film/layers FRAMES 25` moves the pictures in `film/layers` and writes one picture per frame into the empty folder `FRAMES`.

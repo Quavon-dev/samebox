@@ -5,6 +5,9 @@ priv const BATCH_WEIGHT: u64 = 2_000_000
 priv const RETRY: u64 = 2_000_000_000
 priv const TELL: u64 = 500_000_000
 priv const TURN: u64 = 200
+priv const SWEEP: u64 = 600_000_000_000
+priv const PASSED: u64 = 10_000
+priv const UNUSED: i64 = 604_800_000_000_000
 priv const NAMES: u64 = 1000
 priv const TURN_SIZE: u64 = 67_108_864
 priv const MAX_OFFERS: u64 = 400_000_000
@@ -65,13 +68,16 @@ pub struct Engine {
     priv listed: Map<u64, u64>,
     priv told: (u64, u64),
     priv next_tell: u64,
+    priv next_sweep: Option<u64>,
+    priv excused: Set<str>,
+    priv cleared: u64,
 }
 
 pub fn Engine.new(move folder: samebox.store.Folder) -> Engine needs { std.sys.Fs } fails { std.sys.IoError } {
     let stored = samebox.store.stored(folder.root)?
     let e = Engine {
         folder, peers: Map.new(), offers: Map.new(), coming: [], going: [], asked: Map.new(), have: Map.new(), stored,
-        later: Map.new(), problems: Map.new(), notes: [], out: [], news: [], answers: [], left_files: 0, left_bytes: 0, offered: 0, listed: Map.new(), told: (0, 0), next_tell: 0,
+        later: Map.new(), problems: Map.new(), notes: [], out: [], news: [], answers: [], left_files: 0, left_bytes: 0, offered: 0, listed: Map.new(), told: (0, 0), next_tell: 0, next_sweep: .None, excused: Set.new(), cleared: 0,
     }
     recount(mut e)
     e
@@ -167,10 +173,23 @@ priv fn free(mut e: Engine, piece: str) {
     if e.peers.lookup(conn) is .Some(p) { e.peers.insert(conn, Peer { busy: p.busy.saturating_sub(1), ..p }) }
 }
 
+priv fn drop_piece(mut e: Engine, piece: str) needs { std.sys.Fs } { if e.stored.remove(piece) { samebox.store.drop_piece(e.folder.root, piece) } }
+
+priv fn tidy(mut e: Engine, for_room: bool) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let needed: Set<str> = Set.new()
+    if e.stored.is_empty() { return false }
+    for path in e.offers.keys() { if !e.folder.refused.contains(path) { for o in e.offers.lookup(path) ?? [] { for h in o.entry.chunks { let _ = needed.insert(h.clone()) } } } }
+    let before = e.stored.len()
+    for h in e.stored.items() {
+        if needed.contains(h) { samebox.store.renew_piece(e.folder.root, h) } else if for_room || samebox.store.piece_age(e.folder.root, h) > UNUSED { drop_piece(mut e, h) }
+    }
+    e.stored.len() < before
+}
+
 priv fn drop_peer(mut e: Engine, conn: u64) {
     let _ = e.peers.remove(conn)
     let _ = e.listed.remove(conn)
-    for piece in e.asked.keys() { if e.asked.lookup(piece) == .Some(conn) { let _ = e.asked.remove(piece) } }
+    for piece in e.asked.keys() { if e.asked.lookup(piece) == .Some(conn) { let _ = e.asked.remove(piece); let _ = e.excused.remove(piece) } }
     for path in e.offers.keys() {
         let kept = (e.offers.lookup(path) ?? []).filter { o => o.conn != conn }
         offer(mut e, path, kept)
@@ -203,18 +222,21 @@ pub fn on(mut e: Engine, move note: Note) needs { std.sys.Fs, std.sys.Clock } fa
             for h in pieces { out.push(Give { piece: h.clone(), places: e.have.lookup(h) ?? [] }) }
             e.out.push(Out { conn, job: .Give { pieces: out } })
         }
-        .Stored { conn: _, piece } => { free(mut e, piece); let _ = e.stored.insert(piece) }
+        .Stored { conn: _, piece } => { free(mut e, piece); let _ = e.excused.remove(piece); let _ = e.stored.insert(piece) }
         .Missing { conn: _, piece } => {
             free(mut e, piece)
+            let _ = e.excused.remove(piece)
             for path in e.coming {
                 if ((e.offers.lookup(path) ?? []).any { o => o.entry.chunks.contains(piece) }) { e.later.insert(path.clone(), std.sys.Clock.now() + RETRY) }
             }
         }
         .Full { conn: _, piece } => {
             free(mut e, piece)
+            if e.excused.is_empty() && tidy(mut e, true) { for h in e.asked.keys() { let _ = e.excused.insert(h.clone()) }; let _ = e.excused.insert(piece.clone()) }
+            let room = e.excused.remove(piece)
             for path in e.coming {
                 if !((e.offers.lookup(path) ?? []).any { o => o.entry.chunks.contains(piece) }) { continue }
-                if !samebox.store.refuse(mut e.folder, path) { e.later.insert(path.clone(), std.sys.Clock.now() + RETRY); continue }
+                if room || !samebox.store.refuse(mut e.folder, path) { e.later.insert(path.clone(), std.sys.Clock.now() + RETRY); continue }
                 e.problems.insert(path.clone(), "no space for this file: free some space, then pause and resume the box")
             }
         }
@@ -291,7 +313,10 @@ priv fn failed(mut e: Engine, path: str, at: str, kind: std.sys.IoKind, now: u64
         let moved = try { samebox.store.make_room(e.folder, path, leaving)? } catch { _ => false }
         if moved { let _ = e.folder.again.insert(""); let _ = e.later.remove(path) }
     }
-    if samebox.store.no_space(kind) { let _ = samebox.store.refuse(mut e.folder, path) }
+    if samebox.store.no_space(kind) {
+        if tidy(mut e, true) { e.cleared = now }
+        if e.cleared != now { let _ = samebox.store.refuse(mut e.folder, path) }
+    }
     if kind is .Denied && at.starts_with("${e.folder.root}/") {
         let _ = e.folder.unreadable.insert(at[e.folder.root.len() + 1..at.len()].clone())
         recount(mut e)
@@ -347,7 +372,7 @@ priv fn apply(mut e: Engine, offers: Vec<Offer>, now: u64) needs { std.sys.Fs, s
         let from = if e.peers.lookup(o.conn) is .Some(p) { p.name.clone() } else { "" }
         if !(o.entry.deleted && o.entry.folder) { e.news.push(News { kind, path: path.clone(), from, size: o.entry.size }) }
         hold(mut e, o.entry)
-        for h in o.entry.chunks { if e.have.contains(h) && e.stored.remove(h) { samebox.store.drop_piece(e.folder.root, h) } }
+        for h in o.entry.chunks { if e.have.contains(h) { drop_piece(mut e, h) } }
         let _ = best(mut e, path)
     }
 }
@@ -356,22 +381,31 @@ priv fn wait_over(e: Engine, path: str, now: u64) -> bool {
     match e.later.lookup(path) { .Some(t) => now >= t, .None => true }
 }
 
+priv fn within(folders: Set<str>, path: str) -> bool {
+    let dir = samebox.state.folder_of(path)
+    while !dir.is_empty() { if folders.contains(dir) { return true }; dir = samebox.state.folder_of(dir) }
+    false
+}
+
 priv fn progress(mut e: Engine, now: u64) -> bool needs { std.sys.Fs, std.sys.Clock } {
     let batch: Vec<Offer> = []
     let taken: Set<str> = Set.new()
     let size: u64 = 0
     let wants: Map<u64, Vec<str>> = Map.new()
     let coming: Vec<str> = []
-    let leaving: Set<str> = Set.new()
+    let (leaving, arriving): (Set<str>, Set<str>) = (Set.new(), Set.new())
     for path in e.going { let dir = samebox.state.folder_of(path); while !dir.is_empty() && leaving.insert(dir.clone()) { dir = samebox.state.folder_of(dir) } }
     let queue = std.mem.take(mut e.coming)
-    let full = false
+    let stuck: Set<u64> = Set.new()
+    let passed: u64 = 0
     for i in 0..queue.len() {
         let path = queue[i]
+        if !stuck.is_empty() { passed += 1 }
+        let full = passed > 0 && (stuck.len() >= e.peers.len() || passed > PASSED || (e.offers.lookup(path) ?? []).all { o => stuck.contains(o.conn) })
         if full || batch.len() >= TURN || size >= TURN_SIZE { coming.push(path.clone()); continue }
         let .Some(o) = best(mut e, path) else { let _ = e.later.remove(path); let _ = e.problems.remove(path); continue }
         if o.entry.deleted { e.going.push(path.clone()); continue }
-        if e.folder.refused.contains(path) { offer(mut e, path, []); continue }
+        if e.folder.refused.contains(path) { for h in o.entry.chunks { drop_piece(mut e, h) }; offer(mut e, path, []); continue }
         if !wait_over(e, path, now) || (o.entry.folder && leaving.contains(path)) { coming.push(path.clone()); continue }
         let complete = true
         for h in o.entry.chunks {
@@ -384,7 +418,10 @@ priv fn progress(mut e: Engine, now: u64) -> bool needs { std.sys.Fs, std.sys.Cl
                 let .Some(p) = e.peers.lookup(other.conn) else { continue }
                 if p.busy < WINDOW && (if chosen is .Some(c) { p.busy < c.1 } else { true }) { chosen = .Some((other.conn, p.busy)) }
             }
-            let .Some(c) = chosen else { full = true; break }
+            let .Some(c) = chosen else {
+                for other in e.offers.lookup(path) ?? [] { if other.entry.chunks.contains(h) { let _ = stuck.insert(other.conn) } }
+                break
+            }
             e.asked.insert(h.clone(), c.0)
             if e.peers.lookup(c.0) is .Some(p) { e.peers.insert(c.0, Peer { busy: p.busy + 1, ..p }) }
             let list = wants.lookup(c.0) ?? []
@@ -392,7 +429,7 @@ priv fn progress(mut e: Engine, now: u64) -> bool needs { std.sys.Fs, std.sys.Cl
             wants.insert(c.0, list)
         }
         if !taken.insert(path.clone()) { continue }
-        if complete { size += o.entry.size; batch.push(o) }
+        if complete { size += o.entry.size; if o.entry.folder { let _ = arriving.insert(path.clone()) }; batch.push(o) }
         coming.push(path.clone())
     }
     for path in e.coming { coming.push(path.clone()) }
@@ -402,7 +439,7 @@ priv fn progress(mut e: Engine, now: u64) -> bool needs { std.sys.Fs, std.sys.Cl
         let .Some(o) = best(mut e, path) else { continue }
         if !o.entry.deleted { e.coming.push(path.clone()); continue }
         if !taken.insert(path.clone()) { continue }
-        if batch.len() < TURN && wait_over(e, path, now) { batch.push(o) }
+        if batch.len() < TURN && wait_over(e, path, now) && !within(arriving, path) { batch.push(o) }
         going.push(path.clone())
     }
     e.going = going
@@ -439,10 +476,9 @@ pub fn tick(mut e: Engine, now: u64) -> bool needs { std.sys.Fs, std.sys.Clock }
     publish(mut e)?
     let moved = progress(mut e, now)
     publish(mut e)?
-    if e.coming.is_empty() && e.asked.is_empty() && !e.stored.is_empty() {
-        for h in e.stored.items_view() { samebox.store.drop_piece(e.folder.root, h) }
-        e.stored = Set.new()
-    }
+    let due = e.next_sweep ?? now + SWEEP
+    e.next_sweep = .Some(due)
+    if now >= due { e.next_sweep = .Some(now + SWEEP); let _ = tidy(mut e, false) }
     if now >= e.next_tell {
         e.next_tell = now + TELL
         measure(mut e)

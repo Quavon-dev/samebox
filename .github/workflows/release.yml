@@ -64,6 +64,8 @@ jobs:
         with:
           name: linux-${{ matrix.arch }}
           path: out/*.tar.gz
+  windows:
+    uses: ./.github/workflows/windows.yml
   try:
     needs: linux
     strategy:
@@ -76,7 +78,7 @@ jobs:
           name: linux-amd64
       - run: tar -xzf samebox-linux-amd64.tar.gz && docker run --rm -v "$PWD/samebox:/samebox" ${{ matrix.image }} /samebox/samebox --version
   publish:
-    needs: [check, macos, linux, try]
+    needs: [check, macos, linux, windows, try]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -87,7 +89,7 @@ jobs:
         with:
           path: out
           merge-multiple: true
-      - run: cd out && sha256sum *.dmg *.tar.gz > SHA256SUMS && cat SHA256SUMS
+      - run: cd out && rm window.png && sha256sum *.dmg *.tar.gz *.zip > SHA256SUMS && cat SHA256SUMS
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: "out/*"

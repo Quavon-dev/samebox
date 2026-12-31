@@ -17,12 +17,12 @@ pub fn Computer.address(c: Computer) -> str { "127.0.0.1:${c.port}" }
 priv fn command(c: Computer, args: Vec<str>) -> std.sys.Command {
     let cmd = std.sys.command(c.program)
     cmd.args = args.clone()
-    cmd.env = .Some(["HOME=${c.root}", "USERPROFILE=${c.root}", "APPDATA=${c.root}", "SystemRoot=C:/Windows", "PATH=${if samebox.config.windows() { "C:/Windows/System32;C:/Windows/System32/WindowsPowerShell/v1.0" } else { "/usr/bin:/bin" }}", "SAMEBOX_HOME=${c.home()}", "SAMEBOX_RELEASES=http://127.0.0.1:$RELEASES", "SAMEBOX_PORT=${c.port}", "SAMEBOX_SEARCH_PORT=${c.search}"])
+    cmd.env = .Some(["HOME=${c.root}", "USERPROFILE=${c.root}", "APPDATA=${c.root}", "SystemRoot=C:\\Windows", "TEMP=${c.root}", "PATH=${if samebox.config.windows() { "C:/Windows/System32;C:/Windows/System32/WindowsPowerShell/v1.0" } else { "/usr/bin:/bin" }}", "SAMEBOX_HOME=${c.home()}", "SAMEBOX_RELEASES=http://127.0.0.1:$RELEASES", "SAMEBOX_PORT=${c.port}", "SAMEBOX_SEARCH_PORT=${c.search}"])
     cmd.timeout_ns = 60_000_000_000
     cmd
 }
 
-pub fn Computer.run(c: Computer, args: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } { std.sys.Process.run_status(command(c, args))? }
+pub fn Computer.run(c: Computer, args: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } { typing(c, "", args)? }
 
 pub fn Computer.say(c: Computer, args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, Broken } {
     let out = c.run(args)?
@@ -30,14 +30,15 @@ pub fn Computer.say(c: Computer, args: Vec<str>) -> str needs { std.sys.Process 
     out.stdout
 }
 
-priv fn typing(c: Computer, code: str, args: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
-    let child = std.sys.spawn_stdin(command(c, args))?
-    let _ = try child.write_all("$code\n")
+priv fn typing(c: Computer, text: str, args: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(command(c, args), std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: false, detached: true })?
+    let _ = try child.write_all(text)
+    child.close_stdin()
     (move child).close()?
 }
 
 pub fn Computer.join(c: Computer, code: str, host: str) needs { std.sys.Process } fails { std.sys.IoError, Broken } {
-    let out = typing(c, code, if host.is_empty() { ["join", c.folder()] } else { ["join", c.folder(), host.clone()] })?
+    let out = typing(c, "$code\n", if host.is_empty() { ["join", c.folder()] } else { ["join", c.folder(), host.clone()] })?
     if !(out.status is .Code { code: 0 }) { fail Broken { why: "join on ${c.name}: ${out.stderr}${out.stdout}" } }
 }
 
@@ -46,7 +47,7 @@ pub fn Computer.get(c: Computer, code: str, into: str, host: str) -> std.sys.Out
 }
 
 pub fn Computer.join_refused(c: Computer, code: str, host: str, with: str) needs { std.sys.Process } fails { std.sys.IoError, Broken } {
-    let out = typing(c, code, ["join", c.folder(), host.clone()])?
+    let out = typing(c, "$code\n", ["join", c.folder(), host.clone()])?
     if out.status is .Code { code: 0 } || !out.stderr.contains(with) { fail Broken { why: "join on ${c.name} should say \"$with\" but said: ${out.stderr}${out.stdout}" } }
 }
 

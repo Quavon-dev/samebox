@@ -17,12 +17,12 @@ fn press(key: ui.KeyIn) -> ui.Input { ui.Input.Key { key } }
 fn typed(text: str) -> ui.Input { ui.Input.Commit { text: text.clone() } }
 
 test "a box can be created with the keyboard alone" {
-    let m = Model { home: "/home/sample", now: 100, link: .Ready }
+    let m = Model { home: home(), now: 100, link: .Ready }
     m.status.device = "d"
     play(mut m, [press(.Tab), press(.Enter), typed("2"), press(.Enter)])
     assert m.sheet == .Create
     assert m.form.folder == "~/Samebox2"
-    assert asked(m) == ["create  /home/sample/Samebox2 Samebox2"]
+    assert asked(m) == ["create  ${home()}/Samebox2 Samebox2"]
 }
 
 test "the code field is ready to type in, and Escape closes the sheet" {

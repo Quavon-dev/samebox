@@ -163,23 +163,7 @@ priv fn play(a: samebox.tools.rig.Computer, b: samebox.tools.rig.Computer, c: sa
     for x in [a.clone(), c.clone()].to_vec() { let _ = x.say(["limit", "Box", "0"])? }
     settled("after the crash", all)?
 
-    say("an unplugged drive deletes nothing")
-    std.sys.Fs.rename(b.folder(), "${b.root}/unplugged")?
-    until(b, "error")?
-    std.sys.Clock.sleep(std.time.millis(500))
-    check(text(a.file("kept.txt")) == "kept", "files vanished with the drive")?
-    std.sys.Fs.make_dir_all(b.folder())?
-    std.sys.Clock.sleep(std.time.millis(3500))
-    check(b.box()?.state == "error" && text(a.file("kept.txt")) == "kept", "an empty mount point was taken for a deletion")?
-    std.sys.Fs.remove_tree(b.folder())?
-    std.sys.Fs.rename("${b.root}/unplugged", b.folder())?
-    write(a.file("while away.txt"), "news")?
-    settled("drive is back", all)?
-    let back = std.sys.Clock.now()
-    while !a.say(["doctor"])?.contains("2 of 2 known computers connected") {
-        check(std.sys.Clock.now() - back < 15_000_000_000, "the computer with the drive did not call back: ${a.say(["doctor"])?}")?
-        std.sys.Clock.sleep(std.time.millis(50))
-    }
+    if !samebox.config.windows() { unplug(a, b, all)? }
 
     say("settings, doctor and starting with the computer")
     let _ = a.say(["limit", "Box", "20MB"])?
@@ -198,7 +182,7 @@ priv fn play(a: samebox.tools.rig.Computer, b: samebox.tools.rig.Computer, c: sa
     }
     a.refuses(["share", a.root.clone()], "own")?
     a.refuses(["share", a.file("many")], "overlaps")?
-    a.refuses(["share", "/"], "own")?
+    a.refuses(["share", if samebox.config.windows() { "C:/" } else { "/" }], "own")?
 
     say("a new key locks the others out")
     let _ = a.say(["reset", "Our things"])?
@@ -213,6 +197,27 @@ priv fn play(a: samebox.tools.rig.Computer, b: samebox.tools.rig.Computer, c: sa
     c.join(samebox.tools.rig.code_in(a.say(["share", "Our things"])?)?, a.address())?
     settled("back with the new key", [a.clone(), c.clone()])?
     check(text(c.file("secret.txt")) == "only here", "the new key does not work")?
+}
+
+priv fn unplug(a: samebox.tools.rig.Computer, b: samebox.tools.rig.Computer, all: Vec<samebox.tools.rig.Computer>)
+    needs { std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, samebox.tools.rig.Broken } {
+    say("an unplugged drive deletes nothing")
+    std.sys.Fs.rename(b.folder(), "${b.root}/unplugged")?
+    until(b, "error")?
+    std.sys.Clock.sleep(std.time.millis(500))
+    check(text(a.file("kept.txt")) == "kept", "files vanished with the drive")?
+    std.sys.Fs.make_dir_all(b.folder())?
+    std.sys.Clock.sleep(std.time.millis(3500))
+    check(b.box()?.state == "error" && text(a.file("kept.txt")) == "kept", "an empty mount point was taken for a deletion")?
+    std.sys.Fs.remove_tree(b.folder())?
+    std.sys.Fs.rename("${b.root}/unplugged", b.folder())?
+    write(a.file("while away.txt"), "news")?
+    settled("drive is back", all)?
+    let back = std.sys.Clock.now()
+    while !a.say(["doctor"])?.contains("2 of 2 known computers connected") {
+        check(std.sys.Clock.now() - back < 15_000_000_000, "the computer with the drive did not call back: ${a.say(["doctor"])?}")?
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
 }
 
 priv fn meet(d: samebox.tools.rig.Computer, e: samebox.tools.rig.Computer)
@@ -377,10 +382,17 @@ pub fn main() -> u8 {
             samebox.tools.rig.Computer.new(args[0], args[1], "c", 47720), samebox.tools.rig.Computer.new(args[0], args[1], "d", 47820),
             samebox.tools.rig.Computer.new(args[0], args[1], "e", 47920).near(47821),
         ]
-        let why = try { for c in all { std.sys.Fs.make_dir_all(c.root)? }; meet(all[3], all[4])?; hand_over(all[4], all[3], all[0])?; if args.len() == 2 { play(all[0], all[1], all[2])? }; "" } catch {
-            samebox.tools.rig.Broken { why } => why,
-            std.sys.IoError { path, kind } => "$path: ${kind.message()}",
-            std.os.Errno { .. } => "no random numbers",
+        let why = ""
+        for part in 0..2u64 {
+            let wrong = try { for c in all { std.sys.Fs.make_dir_all(c.root)? }; if part == 0 { meet(all[3], all[4])?; hand_over(all[4], all[3], all[0])? } else if args.len() == 2 { play(all[0], all[1], all[2])? }; "" } catch {
+                samebox.tools.rig.Broken { why } => why,
+                std.sys.IoError { path, kind } => "$path: ${kind.message()}",
+                std.os.Errno { .. } => "no random numbers",
+            }
+            if !wrong.is_empty() {
+                why = "$why\n$wrong"
+                for c in all { let told: Option<samebox.control.Reply> = try c.ask("doctor", "", "", ""); std.sys.Stdio.eprintln("${c.name}: ${if told is .Some(r) { r.value.clone() } else { "not running" }}") }
+            }
         }
         for c in all { let _ = try c.run(["stop"]) }
         if !why.is_empty() { for c in all { let log: Option<str> = try std.sys.Fs.read_text("${c.home()}/service.log"); if !(log ?? "").is_empty() { std.sys.Stdio.eprintln("${c.name}: ${log ?? ""}") } } }

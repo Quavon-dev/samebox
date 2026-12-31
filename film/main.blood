@@ -1,25 +1,14 @@
 namespace samebox.film
 
-priv const DISPLAY: u8 = ui.FACE_USER
-priv const LENGTH: f32 = 12.0
-priv const STILL: f32 = 2.0
-priv const S: f32 = 74.0
+priv const LENGTH: f32 = 6.0
+priv const WIDTH: f32 = 1280.0
+priv const HEIGHT: f32 = 760.0
 
 priv enum Msg { None }
 
-priv struct Look { paper: ui.Color, card: ui.Color, ink: ui.Color, soft: ui.Color, line: ui.Color, kraft: ui.Color, same: ui.Color, tape: ui.Color, dark: ui.Color }
+priv struct Layers { stage: ui.ImageId, red: ui.ImageId, pale: ui.ImageId, folder: ui.ImageId, drop: ui.ImageId }
 
-priv struct Moment { t: f32, look: Look }
-
-@derive(Copy) priv struct Side { photo: f32, warm: f32, fade: f32 }
-
-priv fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
-
-priv fn light() -> Look { Look { paper: rgb(0xF7F1E6), card: rgb(0xFFFBF3), ink: rgb(0x1E1914), soft: rgb(0x7A6E5F), line: rgb(0xCFC4B0), kraft: rgb(0xC98F4E), same: rgb(0x2F7D57), tape: rgb(0xD8412F), dark: rgb(0x1E1914) } }
-
-priv fn night() -> Look { Look { paper: rgb(0x191613), card: rgb(0x221E1A), ink: rgb(0xF5EDE0), soft: rgb(0xA99C8A), line: rgb(0x4A4238), kraft: rgb(0xD9A566), same: rgb(0x5DBB8A), tape: rgb(0xF0644F), dark: rgb(0x1E1914) } }
-
-priv fn mix(a: ui.Color, b: ui.Color, k: f32) -> ui.Color { ui.Color.over_srgb(a, b, k) }
+priv struct Moment { t: f32, layers: Layers }
 
 priv fn ease(t: f32, from: f32, long: f32) -> f32 {
     let k = std.num.clamp<f32>((t - from) / long, 0.0, 1.0)
@@ -32,124 +21,37 @@ priv fn pop(t: f32, from: f32) -> f32 {
     1.0 - r * r * r + 0.42 * k * r * r
 }
 
-priv fn pulse(t: f32, from: f32, to: f32, long: f32) -> f32 { ease(t, from, long) - ease(t, to, long) }
-
-priv fn at(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
-
-priv fn stroke(ink: ui.Color, width: f32) -> ui.canvas.StrokeStyle { ui.canvas.StrokeStyle { width, ink, caps: ui.CAP_ROUND } }
-
-priv fn place(mut v: ui.View<Msg>, key: str, x: f32, y: f32, body: |mut ui.View<Msg>| -> ()) {
-    v.row(key, ui.Box { w: .Hug, pad: ui.Insets { left: x, top: y } }) { mut v => body(mut v) }
+priv fn show(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, scale: f32, picture: ui.ImageId) {
+    if scale < 0.02 { return }
+    v.row(key, ui.Box { w: .Hug, pad: ui.Insets { left: x - w * scale * 0.5, top: y - h * scale * 0.5 } }) { mut v => v.image("image", ui.Size { w: w * scale, h: h * scale }, picture) }
 }
 
-priv fn block(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, r: f32, bg: ui.Color, edge: Option<ui.Color>, thick: f32) {
-    let st = v.style(ui.Style { bg: .Some(bg), radius: r, border: edge, border_w: if edge is .None { 0.0 } else { thick } })
-    place(mut v, key, x, y) { mut v => v.rect("block", ui.Box { w: .Fixed(w), h: .Fixed(h), style: st }) }
-}
-
-priv fn line(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, words: str, f: ui.Font, ink: ui.Color) {
-    let st = v.style(ui.Style { font: f, color: .Some(ink) })
-    place(mut v, key, x, y) { mut v => v.text_box("words", words, .Fixed(w), .Hug, st) }
-}
-
-priv fn lines(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, draw: |mut ui.canvas.Ctx| -> ()) {
-    place(mut v, key, x, y) { mut v => v.canvas("lines", ui.Size { w, h }) { mut c, _ => draw(mut c) } }
-}
-
-priv fn fill(mut c: ui.canvas.Ctx, points: Vec<ui.canvas.Pt>, ink: ui.Color) { for i in 2..points.len() { c.tri_solid(points[0], points[i - 1], points[i], ink, 0) } }
-
-priv fn page(mut v: ui.View<Msg>, key: str, x: f32, y: f32, bg: ui.Color, ink: ui.Color) {
-    lines(mut v, key, x - 4.0, y - 4.0, S + 8.0, S + 8.0) { mut c =>
-        let corners: Vec<ui.canvas.Pt> = [at(4.0 + S * 0.13, 4.0), at(4.0 + S * 0.62, 4.0), at(4.0 + S * 0.87, 4.0 + S * 0.25), at(4.0 + S * 0.87, 4.0 + S), at(4.0 + S * 0.13, 4.0 + S)]
-        fill(mut c, corners, bg)
-        let st = stroke(ink, S * 0.05)
-        for i in 0..5 { c.line(corners[i], corners[(i + 1) % 5], st) }
-        for (h, end) in [(0.40f32, 0.71f32), (0.57, 0.71), (0.74, 0.56)] { c.line(at(4.0 + S * 0.29, 4.0 + S * h), at(4.0 + S * end, 4.0 + S * h), st) }
-    }
-}
-
-priv fn dim(ink: ui.Color, l: Look, s: Side) -> ui.Color { mix(ink, l.card, s.fade * 0.62) }
-
-priv fn files(mut v: ui.View<Msg>, l: Look, x: f32, y: f32, s: Side) {
-    let step = S * 1.34
-    page(mut v, "page", x, y, mix(l.card, dim(l.kraft, l, s), s.warm), dim(l.ink, l, s))
-    block(mut v, "tab", x + step, y + S * 0.12, S * 0.44, S * 0.3, S * 0.08, dim(l.kraft, l, s), .None, 0.0)
-    block(mut v, "folder", x + step, y + S * 0.25, S, S * 0.63, S * 0.09, dim(l.kraft, l, s), .None, 0.0)
-    lines(mut v, "same", x + step, y, S, S) { mut c => for h in [0.51f32, 0.66] { c.line(at(S * 0.34, S * h), at(S * 0.66, S * h), stroke(dim(l.dark, l, s), S * 0.07)) } }
-    block(mut v, "sheet", x + step * 2.0, y + S * 0.1, S, S * 0.8, S * 0.1, l.card, .Some(dim(l.ink, l, s)), S * 0.05)
-    lines(mut v, "cells", x + step * 2.0, y, S, S) { mut c =>
-        let st = stroke(dim(l.ink, l, s), S * 0.045)
-        c.line(at(S * 0.34, S * 0.13), at(S * 0.34, S * 0.87), st)
-        for h in [0.37f32, 0.63] { c.line(at(S * 0.05, S * h), at(S * 0.95, S * h), st) }
-        c.line(at(S * 0.48, S * 0.50), at(S * 0.80, S * 0.50), stroke(dim(l.same, l, s), S * 0.08))
-        c.line(at(S * 0.48, S * 0.76), at(S * 0.64, S * 0.76), stroke(dim(l.tape, l, s), S * 0.08))
-    }
-    let below = y + step * 0.98
-    block(mut v, "sound", x, below + S * 0.1, S, S * 0.8, S * 0.1, dim(l.ink, l, s), .None, 0.0)
-    lines(mut v, "wave", x, below, S, S) { mut c =>
-        let i: f32 = 0.0
-        for h in [0.05f32, 0.16, 0.24, 0.12, 0.20, 0.07] { c.line(at(S * (0.2 + i * 0.122), S * (0.5 - h)), at(S * (0.2 + i * 0.122), S * (0.5 + h)), stroke(l.card, S * 0.055)); i += 1.0 }
-    }
-    block(mut v, "drawing", x + step, below + S * 0.1, S, S * 0.8, S * 0.1, dim(l.tape, l, s), .None, 0.0)
-    lines(mut v, "curve", x + step, below, S, S) { mut c =>
-        let st = stroke(l.card, S * 0.07)
-        c.cubic_bezier(at(S * 0.17, S * 0.70), at(S * 0.30, S * 0.18), at(S * 0.42, S * 0.24), at(S * 0.47, S * 0.50), st)
-        c.cubic_bezier(at(S * 0.47, S * 0.50), at(S * 0.52, S * 0.80), at(S * 0.68, S * 0.72), at(S * 0.83, S * 0.30), st)
-    }
-    if s.photo > 0.02 {
-        let w = S * s.photo
-        let (px, py) = (x + step * 2.0 + (S - w) * 0.5, below + (S - w) * 0.5)
-        block(mut v, "photo", px, py + w * 0.1, w, w * 0.8, w * 0.1, dim(l.same, l, s), .None, 0.0)
-        block(mut v, "sun", px + w * 0.64, py + w * 0.2, w * 0.18, w * 0.18, w * 0.09, l.card, .None, 0.0)
-        lines(mut v, "hills", px, py, w, w) { mut c =>
-            fill(mut c, [at(w * 0.08, w * 0.82), at(w * 0.36, w * 0.44), at(w * 0.62, w * 0.82)], l.card)
-            fill(mut c, [at(w * 0.46, w * 0.82), at(w * 0.69, w * 0.52), at(w * 0.92, w * 0.82)], l.card)
-        }
-    }
-}
-
-priv fn words(t: f32) -> (str, f32) {
-    let promise = "No cloud in between. No account. No monthly bill."
-    let parts: Vec<(f32, str)> = [(0.0, promise.clone()), (1.2, "Save something here."), (2.1, "It is there."), (3.5, "Change it."), (4.3, "It changes there, too."), (5.5, "Unplug it. Keep working."), (7.2, "Plug it back in."), (8.0, "Everything is the same."), (9.5, promise), (20.0, "")]
-    for i in 0..parts.len() - 1 { if t < parts[i + 1].0 { return (parts[i].1.clone(), if i == 0 { 1.0 } else { ease(t, parts[i].0, 0.18) }) } }
-    ("", 0.0)
+priv fn falling(mut v: ui.View<Msg>, key: str, l: Layers, t: f32, from: f32, x: f32, top: f32, floor: f32, size: f32) {
+    let hung = ease(t, from, 0.7)
+    let fell = std.num.max<f32>(t - from - 0.7, 0.0)
+    let y = top + hung * 10.0 + 620.0 * fell * fell
+    if y < floor { show(mut v, key, x, y, 40.0, 60.0, hung * size, l.drop) }
 }
 
 priv fn draw(m: Moment, mut v: ui.View<Msg>) {
-    let l = m.look
-    let t = std.num.max<f32>(m.t - STILL, 0.0)
-    let left = Side { photo: if t < 9.0 { pop(t, 1.35) } else { 1.0 - ease(t, 9.0, 0.22) }, warm: pulse(t, 3.6, 6.1, 0.22), fade: 0.0 }
-    let right = Side { photo: if t < 9.2 { pop(t, 1.85) } else { 1.0 - ease(t, 9.2, 0.22) }, warm: pulse(t, 4.0, 7.75, 0.22), fade: pulse(t, 5.5, 7.2, 0.3) }
-    let cut = pulse(t, 1.45, 1.95, 0.14) + pulse(t, 3.66, 4.1, 0.14) + pulse(t, 7.3, 7.85, 0.16) + pulse(t, 9.04, 9.3, 0.1)
-    let gone = pulse(t, 5.5, 7.2, 0.3)
-    let bg = v.style(ui.Style { bg: .Some(l.paper), corners: .Sharp })
-    v.stack("scene", ui.Box { h: .Fill, style: bg }) { mut v =>
-        let (said, seen) = words(t)
-        block(mut v, "mark", 539.0, 52.0, 44.0, 44.0, 10.5, l.kraft, .None, 0.0)
-        for y in [66.6f32, 76.3] { block(mut v, "bar$y", 549.4, y, 23.2, 4.9, 2.4, l.dark, .None, 0.0) }
-        line(mut v, "name", 597.0, 49.0, 240.0, "Samebox", ui.Font.aligned(35.0, DISPLAY, .Left), l.ink)
-        line(mut v, "promise", 0.0, 132.0, 1280.0, "Same files. Every computer.", ui.Font.aligned(84.0, DISPLAY, .Center), l.ink)
-        line(mut v, "words", 0.0, 254.0, 1280.0, said, ui.Font.aligned(31.0, ui.FACE_MEDIUM, .Center), mix(l.paper, l.soft, seen))
-        block(mut v, "lid", 122.0, 384.0, 400.0, 262.0, 18.0, l.card, .Some(l.ink), 7.0)
-        block(mut v, "base", 72.0, 660.0, 500.0, 17.0, 8.5, l.ink, .None, 0.0)
-        place(mut v, "left", 0.0, 0.0) { mut v => v.stack("in", ui.Box { w: .Fixed(1280.0), h: .Fixed(740.0) }) { mut v => files(mut v, l, 122.0 + 200.0 - S * 1.84, 384.0 + 131.0 - S * 1.156, left) } }
-        let ink = mix(l.ink, l.paper, right.fade * 0.6)
-        block(mut v, "screen", 792.0, 346.0, 416.0, 262.0, 18.0, l.card, .Some(ink), 7.0)
-        block(mut v, "neck", 996.5, 608.0, 7.0, 60.0, 0.0, ink, .None, 0.0)
-        block(mut v, "foot", 924.0, 664.0, 152.0, 13.0, 6.5, ink, .None, 0.0)
-        place(mut v, "right", 0.0, 0.0) { mut v => v.stack("in", ui.Box { w: .Fixed(1280.0), h: .Fixed(740.0) }) { mut v => files(mut v, l, 792.0 + 208.0 - S * 1.84, 346.0 + 131.0 - S * 1.156, right) } }
-        let bars = mix(mix(l.same, l.tape, std.num.min(cut, 1.0)), l.line, gone)
-        let apart = gone * 22.0
-        lines(mut v, "sign", 592.0, 410.0, 180.0, 180.0) { mut c =>
-            for h in [62.0f32, 118.0] {
-                if apart < 0.5 { c.line(at(20.0, h), at(160.0, h), stroke(bars, 27.0)) } else {
-                    c.line(at(20.0, h), at(90.0 - 16.0 - apart * 0.5, h), stroke(bars, 27.0))
-                    c.line(at(90.0 + 16.0 + apart * 0.5, h), at(160.0, h), stroke(bars, 27.0))
-                }
-            }
-            if cut > 0.02 { let k = std.num.min(cut, 1.0); c.line(at(90.0 - 42.0 * k, 90.0 + 72.0 * k), at(90.0 + 42.0 * k, 90.0 - 72.0 * k), stroke(l.tape, 27.0)) }
-        }
+    let (t, l) = (m.t, m.layers.clone())
+    v.stack("scene", ui.Box { h: .Fill }) { mut v =>
+        show(mut v, "stage", WIDTH * 0.5, HEIGHT * 0.5, WIDTH, HEIGHT, 1.0, l.stage)
+        falling(mut v, "small", l, t, 0.5, 270.0, 372.0, 462.0, 0.8)
+        falling(mut v, "late", l, t, 4.6, 270.0, 372.0, 462.0, 0.8)
+        show(mut v, "left", 372.0, 549.0, 100.0, 80.0, if t < 2.8 { 1.0 - ease(t, 1.6, 0.25) } else { pop(t, 2.8) }, l.folder)
+        show(mut v, "right", 908.0, 549.0, 100.0, 80.0, if t < 3.8 { 1.0 - ease(t, 1.7, 0.25) } else { pop(t, 4.15) }, l.folder)
+        falling(mut v, "big", l, t, 2.8, 645.0, 388.0, 505.0, 1.1)
+        let red = t < 1.75 || t >= 3.93
+        let hit = if t < 3.93 { 1.0 } else { 1.0 + 0.09 * (1.0 - ease(t, 3.93, 0.3)) }
+        show(mut v, "equal", 640.0, 554.0, 180.0, 130.0, hit, if red { l.red } else { l.pale })
     }
+}
+
+priv fn load(mut sh: ui.Window, folder: str, name: str) -> ui.ImageId needs { std.sys.Fs, ui.WindowHost } fails { std.sys.IoError, image.Error } {
+    let bytes = std.sys.Fs.read("$folder/$name.png")?
+    let picture = image.png_decode(bytes, image.Caps.default(), .Libpng)?
+    sh.upload_image(picture.pixels, picture.w.to_u64(), picture.h.to_u64())
 }
 
 priv fn number(i: u64) -> str { "${i / 100}${i / 10 % 10}${i % 10}" }
@@ -157,17 +59,16 @@ priv fn number(i: u64) -> str { "${i / 100}${i / 10 % 10}${i % 10}" }
 pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost } {
         let args = std.os.args()
-        if args.len() < 2 { std.sys.Stdio.eprintln("usage: film EMPTY-FOLDER FRAMES-PER-SECOND [--dark]"); return 2 }
-        let rate = std.num.parse_u64(args[1]) ?? 25
-        let dark = args.len() > 2 && args[2] == "--dark"
-        let theme: ui.tokens.Theme = if dark { .Dark } else { .Light }
-        let sh = ui.Window.open(1280.0, 740.0, "film", theme, .Headless {})
+        if args.len() < 3 { std.sys.Stdio.eprintln("usage: film LAYERS EMPTY-FOLDER FRAMES-PER-SECOND"); return 2 }
+        let rate = std.num.parse_u64(args[2]) ?? 25
+        let sh = ui.Window.open(WIDTH, HEIGHT, "film", .Dark, .Headless {})
         defer sh.close()
         if !sh.is_open() { return 2 }
-        let _ = sh.font(DISPLAY, "Iowan Old Style", 2)
-        let scene = ui.Scene.open<Msg>(1024, 1280.0, 740.0)
+        let loaded: Option<Layers> = try { Layers { stage: load(mut sh, args[0], "stage")?, red: load(mut sh, args[0], "equal-red")?, pale: load(mut sh, args[0], "equal-pale")?, folder: load(mut sh, args[0], "folder")?, drop: load(mut sh, args[0], "drop")? } }
+        let .Some(layers) = loaded else { std.sys.Stdio.eprintln("cannot read the pictures in ${args[0]}"); return 1 }
+        let scene = ui.Scene.open<Msg>(1024, WIDTH, HEIGHT)
         scene.prefer(.Instant)
-        let m = Moment { t: 0.0, look: if dark { night() } else { light() } }
+        let m = Moment { t: 0.0, layers }
         for i in 0..(LENGTH * rate.to_f32()).to_u64() {
             m.t = i.to_f32() / rate.to_f32()
             let turns: u64 = if i == 0 { 3 } else { 1 }
@@ -176,7 +77,7 @@ pub fn main() -> u8 {
                 let kind = scene.step_host_with(m, mut sh) { m, mut v => draw(m, mut v) }
                 let _ = sh.present_offscreen(mut scene, kind, false)
             }
-            if !sh.screenshot("${args[0]}/${number(i)}.png") { return 1 }
+            if !sh.screenshot("${args[1]}/${number(i)}.png") { return 1 }
         }
     }
     0

@@ -63,15 +63,18 @@ pub fn key_of(b: Saved) -> [u8; 32] {
 
 pub fn author(b: Saved) -> str { if b.era == 0 { b.device.clone() } else { "${b.device}x${b.era}" } }
 
+priv fn below(folder: str, path: str) -> bool { std.text.ascii_lower_str(slashes(path)).starts_with("${std.text.ascii_lower_str(slashes(folder))}/") }
+
 pub fn prepare(home: str) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Bad } {
     let user = user_home()
-    if windows() && (user.is_empty() || home.contains("..") || !std.text.ascii_lower_str(home).starts_with("${std.text.ascii_lower_str(user)}/")) { fail Bad { why: "other users may be able to read $home; choose a folder inside $user" } }
+    if windows() && (user.is_empty() || home.contains("..") || !below(user, home)) { fail Bad { why: "other users may be able to read $home; choose a folder inside $user" } }
     if !std.sys.Fs.exists(home)? {
         std.sys.Fs.make_dir_all(std.path.parent(home) ?? "/")?
         std.sys.Fs.create_dir_mode(home, 0o700)?
     }
     let st = std.sys.Fs.lstat(home)?
     if !(st.kind is .Dir) { fail Bad { why: "$home is not a folder" } }
+    if windows() && !below(std.sys.Fs.resolve(user)?, std.sys.Fs.resolve(home)?) { fail Bad { why: "$home leads out of $user, where other users may be able to read it" } }
     if !windows() && st.mode & 0o077 != 0 { fail Bad { why: "other users can read $home; run: chmod 700 \"$home\"" } }
 }
 

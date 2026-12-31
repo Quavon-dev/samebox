@@ -9,7 +9,7 @@ Please use "Report a vulnerability" in the Security tab of this repository inste
 - **Every connection is encrypted and authenticated.** Both computers prove that they know the key of the box, agree on fresh keys with X25519 for each connection, and encrypt with ChaCha20-Poly1305. Recording the traffic today does not help someone who steals the key later.
 - **Pairing codes** carry 60 random bits, work once and expire after ten minutes. Testing one guess costs 200,000 rounds of PBKDF2.
 - **Codes for sending** open only what was chosen, never a box. They belong to the first computer that uses them and stop working once the files have arrived. Received files never replace yours, and macOS checks received programs like downloads.
-- **Keys** are in the settings folder, which only your user can read. Samebox refuses to start if others can.
+- **Keys** are in the settings folder, which only your user can read. Samebox refuses to start if others can. On Windows it checks instead that the folder is inside your user profile, which Windows keeps private.
 - **Paths from other computers** are checked before use. They cannot leave the box or follow a link out of it. Names, dates, list sizes and file counts have limits, so a broken computer in your group does not take the others down with it. A hostile one can still be a nuisance: it has the key.
 - **Nothing is sent to anyone else.** No telemetry and no server. If you switch on the notice about new versions, Samebox asks GitHub once a day which version is the newest. It is off until you do, and it sends nothing about you or your files.
 
@@ -18,6 +18,7 @@ Please use "Report a vulnerability" in the Security tab of this repository inste
 ## What is not
 
 - **A computer you added is trusted.** It can read, change and delete everything in that box. `samebox reset` locks it out of the future, but cannot take back what it already has.
-- **Files are not encrypted on your disk.** Use FileVault or LUKS.
+- **Files are not encrypted on your disk.** Use FileVault, LUKS or BitLocker.
+- **Other people who use the same Windows PC** may be able to open a box outside your user folder, such as `D:\Box`, with its history. Samebox does not change Windows permissions, and a file only you could read elsewhere gets those of its folder there. Keep private boxes inside your user folder. A program of another user can also keep the local port busy and so block the window, but not read or change anything through it.
 - **Someone on your network** can see that Samebox is running and how much it sends, and can disturb the connection. They cannot read or change anything.
 - **The cryptography has had no independent audit.** It uses Blood's standard library, and Blood is still young.

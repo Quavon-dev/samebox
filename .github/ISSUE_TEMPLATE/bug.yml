@@ -16,6 +16,6 @@ body:
   - type: input
     attributes:
       label: Systems
-      placeholder: macOS 26 on both, or macOS and Ubuntu 24.04
+      placeholder: macOS 26 on both, or Windows 11 and Ubuntu 24.04
     validations:
       required: true
