@@ -1,15 +1,15 @@
 namespace samebox.tools.pack
 
-priv const USAGE: str = "usage: pack macos ARM64-FOLDER X64-FOLDER OUT [SIGNING-IDENTITY]\n       pack linux ARCH FOLDER OUT\n       pack windows FOLDER OUT\nrun it from the repository; each folder holds samebox and samebox-app"
+priv const USAGE: str = "usage: pack macos ARM64-FOLDER X64-FOLDER OUT [SIGNING-IDENTITY NOTARY-PROFILE]\n       pack linux ARCH FOLDER OUT\n       pack windows FOLDER OUT\nrun it from the repository; each folder holds samebox and samebox-app"
 
 priv struct Failed { why: str }
 
 priv fn sh(program: str, args: Vec<str>) needs { std.sys.Process } fails { std.sys.IoError, Failed } {
     let cmd = std.sys.command(program)
     cmd.args = args.clone()
-    cmd.timeout_ns = 300_000_000_000
+    cmd.timeout_ns = 1_800_000_000_000
     let out = std.sys.Process.run_status(cmd)?
-    if !(out.status is .Code { code: 0 }) { fail Failed { why: "$program ${std.text.join(args, " ")}\n${out.stderr}" } }
+    if !(out.status is .Code { code: 0 }) { fail Failed { why: "$program ${std.text.join(args, " ")}\n${out.stdout}${out.stderr}" } }
 }
 
 priv fn fresh(path: str) needs { std.sys.Fs } fails { std.sys.IoError, Failed } {
@@ -23,13 +23,18 @@ priv fn facts() -> str {
         ("CFBundleIconFile", "samebox"), ("CFBundlePackageType", "APPL"), ("CFBundleShortVersionString", samebox.control.VERSION), ("CFBundleVersion", samebox.control.VERSION),
         ("LSMinimumSystemVersion", "15.0"), ("LSApplicationCategoryType", "public.app-category.productivity"),
         ("NSLocalNetworkUsageDescription", "Samebox looks for your other computers nearby and sends your files straight to them."),
-        ("NSHumanReadableCopyright", "MIT License, samebox contributors"),
+        ("NSHumanReadableCopyright", "© 2026 Quavon UG (haftungsbeschränkt) and Samebox contributors. MIT License."),
     ]
     let body = std.text.join(["  <key>${p.0}</key><string>${p.1}</string>" for p in pairs], "\n")
     "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n$body\n  <key>NSHighResolutionCapable</key><true/>\n  <key>NSBonjourServices</key><array><string>_samebox._tcp</string></array>\n</dict></plist>\n"
 }
 
-priv fn macos(arm: str, x64: str, out: str, identity: str) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, Failed } {
+priv fn notarize(file: str, ticket: str, profile: str) needs { std.sys.Process } fails { std.sys.IoError, Failed } {
+    sh("xcrun", ["notarytool", "submit", file.clone(), "--keychain-profile", profile.clone(), "--wait"])?
+    sh("xcrun", ["stapler", "staple", ticket.clone()])?
+}
+
+priv fn macos(arm: str, x64: str, out: str, identity: str, profile: str) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, Failed } {
     let disk = "$out/disk"
     let inside = "$disk/Samebox.app/Contents"
     fresh(disk)?
@@ -44,9 +49,17 @@ priv fn macos(arm: str, x64: str, out: str, identity: str) needs { std.sys.Proce
         sh("codesign", args)?
     }
     sh("codesign", ["--verify", "--deep", "--strict", "$disk/Samebox.app"])?
+    if !profile.is_empty() {
+        sh("ditto", ["-c", "-k", "--keepParent", "$disk/Samebox.app", "$out/notary.zip"])?
+        notarize("$out/notary.zip", "$disk/Samebox.app", profile)?
+    }
     sh("tar", ["--no-xattrs", "-czf", "$out/samebox-macos.tar.gz", "-C", disk.clone(), "Samebox.app"])?
     sh("ln", ["-s", "/Applications", "$disk/Applications"])?
     sh("hdiutil", ["create", "-quiet", "-volname", "Samebox", "-srcfolder", disk.clone(), "-format", "ULFO", "$out/Samebox.dmg"])?
+    if !profile.is_empty() {
+        sh("codesign", ["--sign", identity.clone(), "--timestamp", "$out/Samebox.dmg"])?
+        notarize("$out/Samebox.dmg", "$out/Samebox.dmg", profile)?
+    }
 }
 
 priv fn linux(arch: str, from: str, out: str) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, Failed } {
@@ -68,7 +81,8 @@ pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
         let why = try {
-            if args.len() >= 4 && args[0] == "macos" { macos(args[1], args[2], args[3], if args.len() > 4 { args[4].clone() } else { "-" })?; "" }
+            if args.len() == 4 && args[0] == "macos" { macos(args[1], args[2], args[3], "-", "")?; "" }
+            else if args.len() == 6 && args[0] == "macos" { macos(args[1], args[2], args[3], args[4], args[5])?; "" }
             else if args.len() == 4 && args[0] == "linux" { linux(args[1], args[2], args[3])?; "" }
             else if args.len() == 3 && args[0] == "windows" { windows(args[1], args[2])?; "" }
             else { USAGE }

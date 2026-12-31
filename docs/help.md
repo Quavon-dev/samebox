@@ -106,10 +106,6 @@ Any disk that supports hard links and private permissions: APFS, Mac OS Extended
 
 Into the hidden folder `.samebox/history` inside the box, on each computer that received the change. They are removed after 90 days; change that in Settings or with `samebox keep Work 30`. Versions you replace yourself, on your own computer, are not kept there, but the other computers keep them.
 
-## macOS says it cannot check Samebox
-
-The disk image is not notarised by Apple yet, so macOS stops it on the first start. The install command from the README avoids this. Otherwise open the app once, then go to System Settings, Privacy & Security, and press *Open Anyway*.
-
 ## Stop using a box, or Samebox
 
 `samebox forget Work`, or *Stop using this box* in Settings. Every file stays. To forget the history too, delete the hidden folder `.samebox` in it afterwards.

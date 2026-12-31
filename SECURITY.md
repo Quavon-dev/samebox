@@ -14,7 +14,7 @@ Please use "Report a vulnerability" in the Security tab of this repository inste
 - **Paths from other computers** are checked before use. They cannot leave the box or follow a link out of it. Names, dates, list sizes and file counts have limits, so a broken computer in your group does not take the others down with it. A hostile one can still be a nuisance: it has the key.
 - **Nothing is sent to anyone else.** No telemetry and no server. If you switch on the notice about new versions, Samebox asks GitHub once a day which version is the newest. It is off until you do, and it sends nothing about you or your files.
 
-- **Releases** are built in public by GitHub from pinned tools. `gh attestation verify Samebox.dmg --repo Quavon-dev/samebox` proves that a download came from there.
+- **Releases** are built in public by GitHub from pinned tools. `gh attestation verify Samebox.dmg --repo Quavon-dev/samebox` proves that a download came from there. The Mac app is signed by Quavon UG and notarised by Apple.
 
 ## What is not
 

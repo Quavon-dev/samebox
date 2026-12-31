@@ -9,7 +9,9 @@ jobs:
     uses: ./.github/workflows/check.yml
   macos:
     runs-on: macos-15
-    timeout-minutes: 30
+    needs: check
+    environment: release-signing
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: sh .github/blood.sh
@@ -21,7 +23,30 @@ jobs:
           done
           test "v$(dist/arm64/samebox --version | cut -d' ' -f2)" = "$GITHUB_REF_NAME"
           blood build samebox.tools.pack.main -o dist/pack
-          dist/pack macos dist/arm64 dist/x64 out
+      - env:
+          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          NOTARY_KEY: ${{ secrets.NOTARY_API_KEY }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_API_ISSUER }}
+        run: |
+          keys="$(mktemp -d)"
+          keychain="$keys/signing.keychain-db"
+          password="$(openssl rand -hex 32)"
+          trap 'security delete-keychain "$keychain" || true; rm -rf "$keys"' EXIT
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -ut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          base64 --decode <<<"$CERTIFICATE" > "$keys/certificate.p12"
+          security import "$keys/certificate.p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.keychain-db"
+          security default-keychain -d user -s "$keychain"
+          printf '%s\n' "$NOTARY_KEY" > "$keys/notary.p8"
+          xcrun notarytool store-credentials samebox --key "$keys/notary.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" --keychain "$keychain" > /dev/null
+          dist/pack macos dist/arm64 dist/x64 out "Developer ID Application" samebox
+          spctl -a -vv -t execute out/disk/Samebox.app
+          spctl -a -vv -t open --context context:primary-signature out/Samebox.dmg
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos

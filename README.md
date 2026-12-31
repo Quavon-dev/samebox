@@ -18,10 +18,7 @@ Pick a folder. It is now the same on every computer you own. Save a file on the 
 
 Samebox is a 4 MB download for macOS, 5 MB for Linux and 2 MB for Windows. It is free, open source, and written in [Blood](https://blood-lang.org), window included.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/window-same-dark.png">
-  <img alt="The Samebox window. A laptop, an equals sign and a desktop, and below them: Everything is the same." src="assets/window-same-light.png" width="100%">
-</picture>
+<img alt="The Samebox window. A laptop, an equals sign and a desktop, and below them: Everything is the same." src="assets/window-same.png" width="100%">
 
 ## Install
 
@@ -37,7 +34,7 @@ On Windows, in PowerShell:
 irm https://raw.githubusercontent.com/Quavon-dev/samebox/main/install.ps1 | iex
 ```
 
-Works on macOS 15 or newer (Apple silicon and Intel) and on Linux with glibc 2.38 or newer (Ubuntu 24.04, Debian 13, Fedora 39). The command alone also runs on older ones, such as Debian 12. 64-bit Windows 10 and 11 are new here and count as a beta: [what to know](docs/help.md#samebox-on-windows). Prefer to click? Get `Samebox.dmg` from the [releases](https://github.com/Quavon-dev/samebox/releases) and read [the note about opening it](docs/help.md#macos-says-it-cannot-check-samebox).
+Works on macOS 15 or newer (Apple silicon and Intel) and on Linux with glibc 2.38 or newer (Ubuntu 24.04, Debian 13, Fedora 39). The command alone also runs on older ones, such as Debian 12. 64-bit Windows 10 and 11 are new here and count as a beta: [what to know](docs/help.md#samebox-on-windows). Prefer to click? Get `Samebox.dmg` from the [releases](https://github.com/Quavon-dev/samebox/releases).
 
 ## A minute to set up
 
@@ -45,19 +42,13 @@ Works on macOS 15 or newer (Apple silicon and Intel) and on Linux with glibc 2.3
 2. Press *Add a computer*. You get a code.
 3. **On the other computer** choose *Join a box* and type the code. Done.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/window-pair-dark.png">
-  <img alt="The pairing window with the code k7qp-3m9x-tw4c" src="assets/window-pair-light.png" width="100%">
-</picture>
+<img alt="The pairing window with the code k7qp-3m9x-tw4c" src="assets/window-pair.png" width="100%">
 
 The computers find each other by themselves. The code works once and expires after ten minutes. A third, fourth or tenth computer joins the same way, and from then on they all know each other.
 
 ## Why not just use a cloud?
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/ways-dark.png">
-  <img alt="The usual way: your files travel to a company and back. Samebox: your files travel across the room." src="assets/ways-light.png" width="100%">
-</picture>
+<img alt="The usual way: your files travel to a company and back. Samebox: your files travel across the room." src="assets/ways.png" width="100%">
 
 | | Dropbox | Samebox |
 |---|---|---|
@@ -73,10 +64,7 @@ The computers find each other by themselves. The code works once and expires aft
 
 ## What it does
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/tiles-dark.png">
-  <img alt="Nothing gets overwritten: edited in two places at once, both versions stay. Nothing gets lost: every replaced or deleted file waits in the history. Nothing starts over: after a pulled cable it carries on where it stopped." src="assets/tiles-light.png" width="100%">
-</picture>
+<img alt="Nothing gets overwritten: edited in two places at once, both versions stay. Nothing gets lost: every replaced or deleted file waits in the history. Nothing starts over: after a pulled cable it carries on where it stopped." src="assets/tiles.png" width="100%">
 
 - **Any number of computers.** They talk to each other directly. If one is off, the others carry on.
 - **History.** Every version that gets replaced or deleted from another computer stays for 90 days, or as long as you like.
@@ -90,21 +78,18 @@ The computers find each other by themselves. The code works once and expires aft
 
 <table>
 <tr>
-<td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/window-history-dark.png"><img alt="The history with a button to restore each old version" src="assets/window-history-light.png"></picture></td>
-<td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/window-conflict-dark.png"><img alt="A conflict: both versions side by side with a button to keep either" src="assets/window-conflict-light.png"></picture></td>
+<td width="50%"><img alt="The history with a button to restore each old version" src="assets/window-history.png"></td>
+<td width="50%"><img alt="A conflict: both versions side by side with a button to keep either" src="assets/window-conflict.png"></td>
 </tr>
 <tr>
-<td><picture><source media="(prefers-color-scheme: dark)" srcset="assets/window-syncing-dark.png"><img alt="Three files on their way" src="assets/window-syncing-light.png"></picture></td>
-<td><picture><source media="(prefers-color-scheme: dark)" srcset="assets/window-settings-dark.png"><img alt="The settings of a box, with a switch for each folder" src="assets/window-settings-light.png"></picture></td>
+<td><img alt="Three files on their way" src="assets/window-syncing.png"></td>
+<td><img alt="The settings of a box, with a switch for each folder" src="assets/window-settings.png"></td>
 </tr>
 </table>
 
 ## How fast?
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/numbers-dark.png">
-  <img alt="0.1 seconds until a saved file is on the other computer. 270 MB per second for a 2 GB file. 4 MB to download the whole app. 0 servers, accounts and subscriptions." src="assets/numbers-light.png" width="100%">
-</picture>
+<img alt="0.1 seconds until a saved file is on the other computer. 270 MB per second for a 2 GB file. 4 MB to download the whole app. 0 servers, accounts and subscriptions." src="assets/numbers.png" width="100%">
 
 | | |
 |---|---|
