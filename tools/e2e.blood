@@ -175,7 +175,7 @@ priv fn play(a: samebox.tools.rig.Computer, b: samebox.tools.rig.Computer, c: sa
     check(more.contains("at most 20 MB per second") && more.contains("for 30 days"), "status does not show the settings: $more")?
     if std.os.target() is .MacOs {
         let _ = a.say(["autostart", "on"])?
-        let agent = "${a.root}/Library/LaunchAgents/app.samebox.service.plist"
+        let agent = "${a.root}/Library/LaunchAgents/de.quavon.samebox.service.plist"
         check(text(agent).contains("<string>serve</string>") && a.say(["status", "Our things"])?.contains("starts with this computer"), "autostart is not on")?
         let _ = a.say(["autostart", "off"])?
         check(!std.sys.Fs.exists(agent)?, "autostart is still on")?

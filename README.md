@@ -25,13 +25,13 @@ Samebox is a 4 MB download for macOS, 5 MB for Linux and 2 MB for Windows. It is
 On macOS and Linux:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Quavon-dev/samebox/main/install.sh | sh
+curl -fsSL https://github.com/Quavon-dev/samebox/releases/latest/download/install.sh | sh
 ```
 
 On Windows, in PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/Quavon-dev/samebox/main/install.ps1 | iex
+irm https://github.com/Quavon-dev/samebox/releases/latest/download/install.ps1 | iex
 ```
 
 Works on macOS 15 or newer (Apple silicon and Intel) and on Linux with glibc 2.38 or newer (Ubuntu 24.04, Debian 13, Fedora 39). The command alone also runs on older ones, such as Debian 12. 64-bit Windows 10 and 11 are new here and count as a beta: [what to know](docs/help.md#samebox-on-windows). Prefer to click? Get `Samebox.dmg` from the [releases](https://github.com/Quavon-dev/samebox/releases).
