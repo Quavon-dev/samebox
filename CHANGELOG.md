@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- While you look for devices nearby, Linux wakes Android phones over Bluetooth too, so that they show up without opening Quick Share. It needs `bluetoothctl`
+- While you look for devices nearby, Linux also calls Android phones over Bluetooth, as Windows does. They can then show up without opening Quick Share, but not every time. It needs `bluetoothctl`
 
 ## 1.0.0
 
