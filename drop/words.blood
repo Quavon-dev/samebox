@@ -1,0 +1,41 @@
+namespace samedrop.words
+
+priv fn among(u: u32, spans: Vec<(u32, u32)>) -> bool { for (from, to) in spans { if u >= from && u <= to { return true } }; false }
+
+pub fn clean(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        let u: u32 = c
+        let blank = among(u, [(0x20, 0x20), (0xA0, 0xA0), (0x1680, 0x1680), (0x2000, 0x200A), (0x202F, 0x202F), (0x205F, 0x205F), (0x2800, 0x2800), (0x3000, 0x3000), (0x3164, 0x3164)])
+        let hidden = among(u, [(0, 0x1F), (0x7F, 0x9F), (0x61C, 0x61C), (0x200B, 0x200F), (0x2028, 0x202E), (0x2060, 0x206F), (0xFEFF, 0xFEFF)])
+        std.text.push_scalar(mut out, if blank { 0x20 } else if hidden { 0x3F } else { u })
+    }
+    out
+}
+
+pub fn short(text: str) -> str {
+    let all: Vec<u32> = []
+    for c in clean(text).chars() {
+        let u: u32 = c
+        if u == 0x20 && all.len() > 0 && all[all.len() - 1] == 0x20 { continue }
+        all.push(if among(u, [(0x22, 0x22), (0xAB, 0xAB), (0xBB, 0xBB), (0x201C, 0x201F), (0x2033, 0x2033), (0x2036, 0x2036), (0x275D, 0x275E), (0x301D, 0x301F), (0xFF02, 0xFF02)]) { 0x27 } else { u })
+    }
+    let out = ""
+    for i in 0..all.len() { if i < 60 || i + 30 >= all.len() { std.text.push_scalar(mut out, all[i]) } else if i == 60 { out = "$out…" } }
+    out
+}
+
+pub fn size(bytes: u64) -> str {
+    let (step, unit): (u64, str) = if bytes >= 1_000_000_000 { (1_000_000_000, "GB") } else if bytes >= 1_000_000 { (1_000_000, "MB") } else { (1000, "kB") }
+    let whole = bytes / step
+    if whole >= 10 || bytes < 1000 { "${std.num.max(whole, 1)} $unit" } else { "$whole.${bytes % step * 10 / step} $unit" }
+}
+
+test "a name cannot fake the question" {
+    assert short("photo.jpg\" from “Mom”?\u{3000}\u{3000}\u{61c}\n") == "photo.jpg' from 'Mom'? ??"
+    assert short("${"a".repeat(200)}.command").ends_with("aaa.command") && short("ü 1.txt") == "ü 1.txt"
+}
+
+test "sizes are short" {
+    for (bytes, text) in [(0u64, "1 kB"), (1500, "1.5 kB"), (12_345_678, "12 MB"), (3_200_000_000, "3.2 GB")] { assert size(bytes) == text }
+}

@@ -541,6 +541,29 @@ priv fn send_card(mut v: ui.View<Msg>, l: Look, key: str, title: str, words: str
     }
 }
 
+priv fn around(m: Model, l: Look, room: f32, mut v: ui.View<Msg>) {
+    let mac = std.os.target() is .MacOs
+    send_card(mut v, l, "nearby", "Nearby", if m.nearby.is_empty() { "Looking for phones with Quick Share and other computers. Is an Android phone missing? Open Quick Share on it." } else { "Choose a device to send to. It asks before anything arrives." }) { mut v =>
+        for o in m.nearby {
+            v.row("device${o.id}", ui.Box { gap: 12.0, align: .Center, h: .Fixed(38.0) }) { mut v =>
+                glyph(mut v, "icon", if o.kind == 1 || o.kind == 2 { "phone" } else { "computer" }, 18.0, l.ink)
+                let f = font(13.5, ui.FACE_MEDIUM)
+                text(mut v, "name", fit(mut v, samebox.near.called(o.name, o.kind), f, room - if mac { 170.0 } else { 260.0 }), f, l.ink)
+                v.space()
+                button(mut v, l, "send", if mac { "Send…" } else { "Files…" }, .Plain, .Hug, .PickFor { id: o.id.clone(), folder: false })
+                if !mac { button(mut v, l, "folder", "Folder…", .Plain, .Hug, .PickFor { id: o.id.clone(), folder: true }) }
+            }
+        }
+        v.row("visible", ui.Box { gap: 12.0, align: .Center, pad: ui.Insets { top: 6.0 } }) { mut v =>
+            switch(mut v, l, "switch", "Let devices nearby send to this computer", !m.status.near.is_empty(), .Visible)
+            v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+                wide_text(mut v, "title", "Let devices nearby send to this computer", font(13.0, ui.FACE_MEDIUM), l.ink)
+                wide_text(mut v, "detail", if m.status.near.is_empty() { "They see its name. You are asked each time." } else { "They see it as ${m.status.name}. You are asked each time. Saved in ${short_path(m.status.near, m.home)}." }, font(12.0, ui.FACE_REGULAR), l.soft)
+            }
+        }
+    }
+}
+
 priv fn send_page(m: Model, l: Look, room: f32, mut v: ui.View<Msg>) {
     let mac = std.os.target() is .MacOs
     text(mut v, "title", "Send or receive", font(25.0, DISPLAY), l.ink)
@@ -552,16 +575,19 @@ priv fn send_page(m: Model, l: Look, room: f32, mut v: ui.View<Msg>) {
         v.describe_live_polite()
     }
     v.spacer("gap", .Fill, .Fixed(18.0))
+    around(m, l, room, mut v)
+    transfers(m, l, room, false, mut v)
+    v.spacer("gap4", .Fill, .Fixed(16.0))
     let tracks: Vec<ui.GridTrack> = if room < 560.0 { [.Fr(1.0)] } else { [.Fr(1.0), .Fr(1.0)] }
     v.grid("cards", ui.Box { gap: 16.0 }, tracks) { mut v =>
-        send_card(mut v, l, "send", "Send", "You get a code for the other device.") { mut v =>
+        send_card(mut v, l, "send", "Send with a code", "You get a code for the other device.") { mut v =>
             v.row("choose", ui.Box { gap: 8.0 }) { mut v =>
                 button(mut v, l, "files", if m.busy { "One moment…" } else if mac { "Choose files or folders…" } else { "Choose files…" }, .Main, .Fill, .Pick { want: .Files })
                 if !mac { button(mut v, l, "folder", "Folder…", .Plain, .Hug, .Pick { want: .Folder }) }
             }
             if mac { button(mut v, l, "airdrop", "AirDrop to iPhone, iPad or Mac…", .Plain, .Fill, .Pick { want: .AirDrop }) }
         }
-        send_card(mut v, l, "get", "Receive", "Type the code from the other computer.") { mut v =>
+        send_card(mut v, l, "get", "Receive with a code", "Type the code from the other computer.") { mut v =>
             v.row("line", ui.Box { gap: 8.0 }) { mut v =>
                 field(mut v, l, "field", "k7qp-3m9x-tw4c", m.form.ticket, .Fill, .Ticket, .Some(.Get))
                 v.describe_label("Code from the other computer")
@@ -582,9 +608,15 @@ priv fn send_page(m: Model, l: Look, room: f32, mut v: ui.View<Msg>) {
         }
     }
     v.spacer("gap3", .Fill, .Fixed(20.0))
-    for i in 0..m.transfers.len() {
-        let t = m.transfers[i]
-        if i > 0 { rule(mut v, l, "rule${t.id}") }
+    transfers(m, l, room, true, mut v)
+}
+
+priv fn transfers(m: Model, l: Look, room: f32, over: bool, mut v: ui.View<Msg>) {
+    let first = true
+    for t in m.transfers {
+        if t.over() != over { continue }
+        if !first { rule(mut v, l, "rule${t.id}") }
+        first = false
         transfer_row(m, t, l, room, mut v)
     }
 }
@@ -600,6 +632,7 @@ priv fn transfer_row(m: Model, t: samebox.control.Transfer, l: Look, room: f32, 
         }
         if t.state == "waiting" && t.with.is_empty() && m.offers.contains(t.id) { button(mut v, l, "code", "Show code", .Plain, .Hug, .ShowCode { id: t.id }) }
         if t.state == "done" && !t.sending { button(mut v, l, "show", "Show", .Plain, .Hug, .Reveal { path: t.path.clone() }) }
+        if t.state == "comparing" { button(mut v, l, "same", "Yes, send", .Main, .Hug, .Same { id: t.id }) }
         if !t.over() && t.state != "placing" { button(mut v, l, "cancel", "Cancel", .Quiet, .Hug, .Cancel { id: t.id }) }
     }
 }
@@ -617,7 +650,7 @@ priv fn computer_page(m: Model, l: Look, mut v: ui.View<Msg>) {
     }
     setting(mut v, l, "login", "Start at login", "Keeps your boxes the same without opening this window.") { mut v => switch(mut v, l, "switch", "Start at login", m.status.autostart, .Autostart) }
     setting(mut v, l, "pause", "Pause everything", "Nothing is sent or received until you turn this off.") { mut v => switch(mut v, l, "switch", "Pause everything", m.status.paused, .PauseAll) }
-    setting(mut v, l, "updates", "Tell me about new versions", "Asks GitHub once a day. Otherwise Samebox only talks to your own computers.") { mut v => switch(mut v, l, "switch", "Tell me about new versions", m.status.updates, .Updates) }
+    setting(mut v, l, "updates", "Tell me about new versions", "Asks GitHub once a day. Otherwise Samebox only talks to devices you choose.") { mut v => switch(mut v, l, "switch", "Tell me about new versions", m.status.updates, .Updates) }
     v.spacer("gap2", .Fill, .Fixed(18.0))
     v.row("version", ui.Box { gap: 12.0, align: .Center }) { mut v =>
         text(mut v, "now", "Samebox ${samebox.control.VERSION}", font(12.0, ui.FACE_REGULAR), l.soft)

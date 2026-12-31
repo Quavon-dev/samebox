@@ -5,7 +5,7 @@ const DISPLAY_WEIGHT: u8 = 2
 fn display_family() -> str { match std.os.target() { .MacOs => "Iowan Old Style", .Windows => "Georgia", _ => "serif" } }
 
 priv fn choose(m: Model, want: Want) -> Vec<str> needs { ui.desktop.Host } {
-    let into = want == .Box || want == .Into || want == .Folder
+    let into = want == .Box || want == .Into || want == .Folder || want == .NearFolder
     let both = !into && std.os.target() is .MacOs
     let picked = ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some(if into { "Choose a folder" } else { "Choose what to send" }), prompt: .Some("Choose"), directory: .Some(m.home.clone()), can_choose_files: !into, can_choose_directories: into || both, allows_multiple: !into }) ?? .None
     (picked ?? []).map { p => samebox.config.slashes(p) }

@@ -1,6 +1,7 @@
 namespace samebox.app
 
 fn sheets(m: Model, l: Look, mut v: ui.View<Msg>) {
+    if m.asked() { sheet(mut v, l, "Accept this?") { mut v => arriving(m, l, mut v) }; return }
     match m.sheet {
         .None => {}
         .Create => sheet(mut v, l, "Create a box") { mut v => create(m, l, mut v) }
@@ -82,6 +83,18 @@ priv fn join(m: Model, l: Look, mut v: ui.View<Msg>) {
         field(mut v, l, "field", "100.64.0.2:47320", m.form.address, .Fill, .Address, .Some(.Submit))
     }
     ending(m, l, mut v, if m.busy { "Looking for it…" } else { "Join box" }, .Main)
+}
+
+priv fn arriving(m: Model, l: Look, mut v: ui.View<Msg>) {
+    let t = m.incoming
+    wide_text(mut v, "words", "${t.with} wants to send you ${t.name} (${size(t.bytes)}).", font(15.0, ui.FACE_MEDIUM), l.ink)
+    wide_text(mut v, "check", "Both devices must show the same code. If they do not, or you do not know who this is, decline.", font(13.0, ui.FACE_REGULAR), l.soft)
+    let sticker = v.style(ui.Style { bg: .Some(l.brand), radius: 12.0, pad: ui.Insets.xy(20.0, 20.0) })
+    v.col("sticker", ui.Box { h: .Fixed(82.0), style: sticker, justify: .Center }) { mut v => wide_text(mut v, "code", t.code, ui.Font.aligned(32.0, ui.FACE_MONO, .Center), l.on_brand) }
+    v.row("ending", ui.Box { gap: 8.0, justify: .End, pad: ui.Insets { top: 6.0 } }) { mut v =>
+        button(mut v, l, "decline", "Decline", .Plain, .Hug, .Decline)
+        button(mut v, l, "accept", if m.answering { "One moment…" } else { "Accept" }, .Main, .Hug, .Accept)
+    }
 }
 
 priv fn forget(m: Model, l: Look, mut v: ui.View<Msg>) {

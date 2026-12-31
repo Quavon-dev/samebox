@@ -1,0 +1,129 @@
+namespace samedrop.aes
+
+pub struct Bad {}
+
+pub struct Key { up: Vec<u32>, down: Vec<u32>, te: Vec<u32>, td: Vec<u32>, box: Vec<u32>, unbox: Vec<u32> }
+
+priv fn twice(x: u32) -> u32 { ((x << 1) ^ (if x >= 128 { 0x11b } else { 0 })) & 255 }
+
+priv fn turn(x: u32, by: u32) -> u32 { ((x << by) | (x >> (8 - by))) & 255 }
+
+priv fn four(b: [u8], at: u64) -> u32 { (b[at].to_u32() << 24) | (b[at + 1].to_u32() << 16) | (b[at + 2].to_u32() << 8) | b[at + 3].to_u32() }
+
+priv fn swap(box: Vec<u32>, w: u32) -> u32 { (box[(w >> 24).to_u64()] << 24) | (box[((w >> 16) & 255).to_u64()] << 16) | (box[((w >> 8) & 255).to_u64()] << 8) | box[(w & 255).to_u64()] }
+
+priv fn mix(t: Vec<u32>, a: u32, b: u32, c: u32, d: u32) -> u32 {
+    t[(a >> 24).to_u64()] ^ t[((b >> 16) & 255).to_u64()].rotate_right(8) ^ t[((c >> 8) & 255).to_u64()].rotate_right(16) ^ t[(d & 255).to_u64()].rotate_right(24)
+}
+
+pub fn key(secret: [u8]) -> Key fails { Bad } {
+    if secret.len != 32 { fail Bad {} }
+    let (box, unbox, te, td) = (Vec.filled(256, 0u32), Vec.filled(256, 0u32), Vec.filled(256, 0u32), Vec.filled(256, 0u32))
+    let (p, q): (u32, u32) = (1, 1)
+    box[0] = 0x63
+    unbox[0x63] = 0
+    for _ in 0..255 {
+        p = p ^ twice(p)
+        q = (q ^ (q << 1)) & 255
+        q = (q ^ (q << 2)) & 255
+        q = (q ^ (q << 4)) & 255
+        if q >= 128 { q = q ^ 9 }
+        let s = q ^ turn(q, 1) ^ turn(q, 2) ^ turn(q, 3) ^ turn(q, 4) ^ 0x63
+        box[p.to_u64()] = s
+        unbox[s.to_u64()] = p
+    }
+    for x in 0..256u64 {
+        let s = box[x]
+        te[x] = (twice(s) << 24) | (s << 16) | (s << 8) | (twice(s) ^ s)
+        let (a, b, c) = (unbox[x], twice(unbox[x]), twice(twice(unbox[x])))
+        let d = twice(c)
+        td[x] = ((d ^ c ^ b) << 24) | ((d ^ a) << 16) | ((d ^ c ^ a) << 8) | (d ^ b ^ a)
+    }
+    let up: Vec<u32> = []
+    let round: u32 = 1
+    for i in 0..60u64 {
+        if i < 8 { up.push(four(secret, 4 * i)); continue }
+        let w = up[i - 1]
+        if i % 8 == 0 { w = swap(box, w.rotate_left(8)) ^ (round << 24); round = twice(round) } else if i % 8 == 4 { w = swap(box, w) }
+        up.push(up[i - 8] ^ w)
+    }
+    let down: Vec<u32> = []
+    for r in 0..15u64 { for c in 0..4u64 {
+        let w = up[(14 - r) * 4 + c]
+        down.push(if r == 0 || r == 14 { w } else { let s = swap(box, w); mix(td, s, s, s, s) })
+    } }
+    Key { up, down, te, td, box, unbox }
+}
+
+priv fn end(box: Vec<u32>, a: u32, b: u32, c: u32, d: u32) -> u32 { swap(box, (a & 0xff00_0000) | (b & 0xff_0000) | (c & 0xff00) | (d & 255)) }
+
+priv fn block(keys: Vec<u32>, t: Vec<u32>, last: Vec<u32>, up: bool, w: [u32; 4]) -> [u32; 4] {
+    let (a, b, c, d) = (w[0] ^ keys[0], w[1] ^ keys[1], w[2] ^ keys[2], w[3] ^ keys[3])
+    let k: u64 = 4
+    while k < 56 {
+        let (e, f, g, h) = if up {
+            (mix(t, a, b, c, d) ^ keys[k], mix(t, b, c, d, a) ^ keys[k + 1], mix(t, c, d, a, b) ^ keys[k + 2], mix(t, d, a, b, c) ^ keys[k + 3])
+        } else {
+            (mix(t, a, d, c, b) ^ keys[k], mix(t, b, a, d, c) ^ keys[k + 1], mix(t, c, b, a, d) ^ keys[k + 2], mix(t, d, c, b, a) ^ keys[k + 3])
+        }
+        a = e
+        b = f
+        c = g
+        d = h
+        k += 4
+    }
+    if up { [end(last, a, b, c, d) ^ keys[56], end(last, b, c, d, a) ^ keys[57], end(last, c, d, a, b) ^ keys[58], end(last, d, a, b, c) ^ keys[59]] }
+    else { [end(last, a, d, c, b) ^ keys[56], end(last, b, a, d, c) ^ keys[57], end(last, c, b, a, d) ^ keys[58], end(last, d, c, b, a) ^ keys[59]] }
+}
+
+pub fn seal(k: Key, start: [u8], plain: [u8]) -> Vec<u8> fails { Bad } {
+    if start.len != 16 { fail Bad {} }
+    let out: Vec<u8> = []
+    let w: [u32; 4] = [four(start, 0), four(start, 4), four(start, 8), four(start, 12)]
+    let whole = plain.len / 16 * 16
+    let tail: Vec<u8> = []
+    tail.push_bytes(plain[whole..plain.len])
+    let pad = 16 - tail.len()
+    for _ in 0..pad { tail.push(pad.to_u8()) }
+    let at: u64 = 0
+    while at <= whole {
+        let i = if at < whole { at } else { 0 }
+        let from = if at < whole { plain } else { tail.view_of() }
+        w = block(k.up, k.te, k.box, true, [w[0] ^ four(from, i), w[1] ^ four(from, i + 4), w[2] ^ four(from, i + 8), w[3] ^ four(from, i + 12)])
+        for n in 0..4u64 { out.push_u32_be(w[n]) }
+        at += 16
+    }
+    out
+}
+
+pub fn open(k: Key, start: [u8], sealed: [u8]) -> Vec<u8> fails { Bad } {
+    if start.len != 16 || sealed.len == 0 || sealed.len % 16 != 0 { fail Bad {} }
+    let out: Vec<u8> = []
+    let before: [u32; 4] = [four(start, 0), four(start, 4), four(start, 8), four(start, 12)]
+    let at: u64 = 0
+    while at < sealed.len {
+        let w: [u32; 4] = [four(sealed, at), four(sealed, at + 4), four(sealed, at + 8), four(sealed, at + 12)]
+        let p = block(k.down, k.td, k.unbox, false, w)
+        for n in 0..4u64 { out.push_u32_be(p[n] ^ before[n]) }
+        before = w
+        at += 16
+    }
+    let pad = out[out.len() - 1].to_u64()
+    if pad == 0 || pad > 16 { fail Bad {} }
+    for i in 0..pad { if out[out.len() - 1 - i].to_u64() != pad { fail Bad {} } }
+    out.truncate(out.len() - pad)
+    out
+}
+
+test "the values of NIST SP 800-38A come out, and every length goes there and back" {
+    let k = key(std.enc.hex_decode_vec("603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4")?)?
+    let start = std.enc.hex_decode_vec("000102030405060708090a0b0c0d0e0f")?
+    let plain = std.enc.hex_decode_vec("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51")?
+    assert std.enc.hex_str(seal(k, start, plain)?.view_of()[0..32]) == "f58c4c04d6e5f1ba779eabfb5f7bfbd69cfc4e967edb808d679f777bc6702c7d"
+    for size in 0..70u64 {
+        let some = Vec.filled(size, 7u8)
+        let hidden = seal(k, start, some)?
+        assert hidden.len() == (size / 16 + 1) * 16 && open(k, start, hidden)? == some
+    }
+    assert (try open(k, start, plain)).is_err() && (try open(k, start, [])).is_err() && (try open(k, start, plain.view_of()[0..17])).is_err()
+}

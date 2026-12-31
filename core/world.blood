@@ -96,6 +96,7 @@ pub struct World {
     pub pairings: Vec<Pairing>,
     pub parcels: Map<u64, Parcel>,
     pub transfers: Map<u64, samebox.control.Transfer>,
+    pub near: samebox.near.State,
     pub visits: Map<u64, Visit>,
     pub phone_port: u16,
     pub receiving: Set<str>,
@@ -115,7 +116,7 @@ pub struct World {
 pub fn World.new(facts: Facts, config: samebox.config.Config, instance: str) -> World {
     let w = World {
         facts: facts.clone(), config: config.clone(), instance: instance.clone(), port: 0, live: Map.new(), links: Map.new(), last: 0, events: [],
-        answers: Map.new(), pairings: [], parcels: Map.new(), transfers: Map.new(), visits: Map.new(), phone_port: 0, receiving: Set.new(), tries: Map.new(), seeking: [], sought: Map.new(), looking: 0, offers: [], dials: [], trouble: Map.new(), closing: false, dirty: false, noted: false, update: "",
+        answers: Map.new(), pairings: [], parcels: Map.new(), transfers: Map.new(), near: samebox.near.State {}, visits: Map.new(), phone_port: 0, receiving: Set.new(), tries: Map.new(), seeking: [], sought: Map.new(), looking: 0, offers: [], dials: [], trouble: Map.new(), closing: false, dirty: false, noted: false, update: "",
     }
     for b in config.boxes { w.live.insert(b.id.clone(), Live.new()) }
     w

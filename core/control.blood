@@ -54,7 +54,12 @@ pub struct Transfer {
     pub path: str = "",
     pub why: str = "",
     pub phone: bool = false,
+    pub near: bool = false,
+    pub code: str = "",
 }
+
+@derive(std.Json)
+pub struct Near { pub id: str, pub name: str, pub kind: u8 }
 
 pub fn Transfer.over(t: Transfer) -> bool { t.state == "done" || t.state == "failed" || t.state == "cancelled" }
 
@@ -77,6 +82,8 @@ pub struct Reply {
     pub update: str = "",
     pub transfers: Vec<Transfer> = [],
     pub links: Vec<str> = [],
+    pub near: str = "",
+    pub nearby: Vec<Near> = [],
 }
 
 pub fn Reply.new() -> Reply {

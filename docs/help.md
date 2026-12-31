@@ -8,7 +8,7 @@ Run `samebox doctor` on both. The usual reasons:
 
 - **They are on different networks.** Guest Wi-Fi often keeps devices apart. Use the same network, or [an address](#reach-a-computer-outside-your-network).
 - **macOS blocks the local network.** Open System Settings, Privacy & Security, Local Network, and switch Samebox on. If you started it from a terminal, the terminal needs the switch.
-- **A firewall is in the way.** On Windows, [allow Samebox](#samebox-on-windows). Samebox uses TCP port 47320 for files and UDP port 47321 to find other computers. A phone uses TCP port 47322, which is open only from showing a QR code until ten minutes after its last use.
+- **A firewall is in the way.** On Windows, [allow Samebox](#samebox-on-windows). Samebox uses TCP port 47320 for files and UDP port 47321 to find other computers. A phone uses TCP port 47322, which is open only from showing a QR code until ten minutes after its last use. Devices nearby are found through UDP port 5353, and they send to a TCP port that changes, so allow the program and not single ports.
 - **The code is old.** It works once and for ten minutes. Make a new one.
 
 ## Reach a computer outside your network
@@ -27,7 +27,11 @@ In the app, choose "Send or receive" on both computers. Pick the files on one, t
 
 Two Macs do not need a shared network for this. With Wi-Fi switched on and both close together, they connect directly.
 
-With a phone, use the QR code. To send to it, pick the files and choose "For a phone". To get photos or files from it, choose "From a phone". Scan the code with the phone's camera and open the link; there is nothing to install. The phone must be on the same Wi-Fi as the computer. If the page does not open, press "Not opening?" to try the computer's next address, check the firewall, and switch off a VPN on the phone. Guest networks often keep devices apart.
+"Nearby" lists Android phones with Quick Share and other computers with Samebox that can be seen right now. Choose one and pick the files. When the other side has accepted, compare the four digits on both devices and choose "Yes, send"; nothing leaves this computer before that. If an Android phone is missing, open Quick Share on it. On Windows, Samebox also calls Android phones over Bluetooth while the list is open.
+
+To receive the same way, switch on "Let devices nearby send to this computer". Until you switch it off, everyone on your network can see the name of this computer and offer files. Nothing arrives before you accept. If you decline, the next offer has to wait a little, longer each time. Without an open window, the question appears as a small dialog; on Linux that needs the program `zenity`. In a terminal: `samebox nearby on`, then `samebox status` shows an offer, and `samebox accept` or `samebox decline` answers it. A script can answer with `samebox accept CODE`. To send: `samebox give "NAME" FILE`. Links, empty folders and the old versions of a box are left out, and on a Mac or Linux a received program has to be made executable again.
+
+With any other phone, use the QR code. To send to it, pick the files and choose "For a phone". To get photos or files from it, choose "From a phone". Scan the code with the phone's camera and open the link; there is nothing to install. The phone must be on the same Wi-Fi as the computer. If the page does not open, press "Not opening?" to try the computer's next address, check the firewall, and switch off a VPN on the phone. Guest networks often keep devices apart.
 
 On an iPhone, "Save" puts a file in the Files app. To add a picture to Photos, hold it and choose "Save to Photos". A phone can take up to 500 files at once, each up to 2 GB; large ones may be too much for its browser. Keep the page open and the phone unlocked until it is done.
 
@@ -51,7 +55,7 @@ docker run -d --name samebox --restart unless-stopped --network host -v samebox-
 docker exec -it samebox samebox join /box
 ```
 
-`--network host` lets it find your other computers by itself. Without it, publish TCP port 47320 and give the server's address when joining. `samebox phone` needs `--network host`.
+`--network host` lets it find your other computers by itself. Without it, publish TCP port 47320 and give the server's address when joining. `samebox phone` and `samebox nearby` need `--network host`.
 
 ## Leave files out
 

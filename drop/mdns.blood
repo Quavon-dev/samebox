@@ -1,0 +1,309 @@
+namespace samedrop.mdns
+
+priv const PORT: u16 = 5353
+priv const LARGEST: u64 = 9000
+priv const MANY: u64 = 256
+priv const EACH: u64 = 4
+priv const LIFE: u64 = 120
+priv const ROUND: i64 = 30
+
+priv const A: u64 = 1
+priv const PTR: u64 = 12
+priv const TXT: u64 = 16
+priv const SRV: u64 = 33
+priv const ANY: u64 = 255
+
+pub struct Bad {}
+
+@repr(C) struct Address { family: u16, port: u16, ip: u32, rest: u64 }
+
+pub shareable extern service Ether {
+    @target(os = "macos") fn option_mac(fd: i32, level: i32, name: i32, mut on: i32, size: u32) -> i32 = "setsockopt"
+    @target(os = "linux") fn option_linux(fd: i32, level: i32, name: i32, mut on: i32, size: u32) -> i32 = "setsockopt"
+    @target(os = "windows") fn option_windows(fd: u64, level: i32, name: i32, mut on: i32, size: i32) -> i32 = "setsockopt"
+    @target(os = "macos") fn shut_mac(fd: i32, how: i32) -> i32 = "shutdown"
+    @target(os = "linux") fn shut_linux(fd: i32, how: i32) -> i32 = "shutdown"
+    @target(os = "windows") fn shut_windows(fd: u64, how: i32) -> i32 = "shutdown"
+    @target(os = "windows") fn bind(fd: u64, at: Address, size: i32) -> i32 = "bind"
+}
+
+priv fn set(fd: std.os.Fd, level: i32, name: i32, value: i32) -> bool needs { Ether } {
+    let raw = fd.borrow().raw_fd()
+    let v = value
+    match std.os.target() {
+        .MacOs => Ether.option_mac(raw, level, name, mut v, 4) == 0,
+        .Linux => Ether.option_linux(raw, level, name, mut v, 4) == 0,
+        .Windows => std.os.with_win32_socket(fd.borrow()) { s => let w = value; Ether.option_windows(s, level, name, mut w, 4) == 0 } ?? false,
+        _ => false,
+    }
+}
+
+pub fn cut(fd: std.os.Fd) needs { Ether } {
+    let raw = fd.borrow().raw_fd()
+    match std.os.target() {
+        .MacOs => { let _ = Ether.shut_mac(raw, 2) }
+        .Linux => { let _ = Ether.shut_linux(raw, 2) }
+        .Windows => { let _ = std.os.with_win32_socket(fd.borrow()) { s => Ether.shut_windows(s, 2) } }
+        _ => {}
+    }
+}
+
+priv fn share(fd: std.os.Fd) needs { Ether } {
+    match std.os.target() {
+        .MacOs => { let _ = set(fd, 0xffff, 4, 1); let _ = set(fd, 0xffff, 0x200, 1) }
+        .Linux => { let _ = set(fd, 1, 2, 1); let _ = set(fd, 1, 15, 1); let _ = set(fd, 0, 49, 0) }
+        .Windows => { let _ = set(fd, 0xffff, 4, 1) }
+        _ => {}
+    }
+}
+
+priv fn aim(fd: std.os.Fd, by: std.sys.Ipv4Addr) needs { Ether } {
+    let linux = std.os.target() is .Linux
+    let _ = set(fd, 0, if linux { 32 } else { 9 }, std.u32.cast_signed(std.u32.swap_bytes(by.bits())))
+    let _ = set(fd, 0, if linux { 33 } else { 10 }, 255)
+}
+
+priv fn group() -> std.sys.Ipv4Addr { std.sys.Ipv4Addr.from_octets([224, 0, 0, 251]) }
+
+priv fn everyone() -> std.sys.SocketAddr { std.sys.SocketAddr.v4(group(), PORT) }
+
+priv fn door(by: std.sys.Ipv4Addr) -> std.os.Fd needs { std.sys.Net, Ether } fails { std.sys.IoError, std.tasks.Timeout } {
+    let fd = std.sys.Net.socket(.V4, .Datagram)?
+    errdefer std.sys.Net.close_quiet(move fd)
+    share(fd)
+    if std.os.target() is .Windows {
+        let bound = std.os.with_win32_socket(fd.borrow()) { s => Ether.bind(s, Address { family: 2, port: (PORT << 8) | (PORT >> 8), ip: 0, rest: 0 }, 16) == 0 } ?? false
+        if !bound { fail std.tasks.Timeout {} }
+    } else { std.sys.Net.bind(fd, std.sys.SocketAddr.unspecified(PORT))? }
+    std.sys.Net.join_multicast_v4(fd, group(), by)?
+    aim(fd, by)
+    fd
+}
+
+pub fn homes() -> Vec<std.sys.Ipv4Addr> needs { std.sys.Net } {
+    let out: Vec<std.sys.Ipv4Addr> = []
+    let all: Option<Vec<std.sys.Ipv4Addr>> = try std.sys.Net.local_addrs()
+    for ip in all ?? [] { if ip.bits() >> 24 != 127 && out.len() < 8 { out.push(ip) } }
+    out
+}
+
+pub fn works() -> bool needs { std.sys.Net, Ether } {
+    for by in homes() {
+        let fd: std.os.Fd = door(by) catch { _ => continue }
+        std.sys.Net.close_quiet(move fd)
+        return true
+    }
+    false
+}
+
+priv fn near(from: std.sys.SocketAddr, by: std.sys.Ipv4Addr) -> bool { if from is .V4 { ip, .. } { ip.bits() >> 16 == by.bits() >> 16 } else { false } }
+
+priv fn put(mut out: std.bytes.Bytes, n: u64, size: u64) { for i in 0..size { out.push_byte(((n >> (8 * (size - 1 - i)).to_u32()) & 255).to_u8()) } }
+
+priv fn write(mut out: std.bytes.Bytes, labels: Vec<str>) {
+    for l in labels { put(mut out, l.len(), 1); out.push_str(l) }
+    put(mut out, 0, 1)
+}
+
+priv fn number(b: [u8], at: u64, size: u64) -> u64 fails { Bad } {
+    if at > b.len || size > b.len - at { fail Bad {} }
+    let n: u64 = 0
+    for i in 0..size { n = (n << 8) | b[at + i].to_u64() }
+    n
+}
+
+priv fn read(b: [u8], start: u64) -> (Vec<str>, u64) fails { Bad } {
+    let (at, after, all): (u64, u64, Vec<str>) = (start, 0, [])
+    loop {
+        let size = number(b, at, 1)?
+        if size == 0 { return (all, if after == 0 { at + 1 } else { after }) }
+        if size >= 192 {
+            let to = number(b, at, 2)? & 0x3fff
+            if after == 0 { after = at + 2 }
+            if to >= at { fail Bad {} }
+            at = to
+            continue
+        }
+        if size > 63 || size > b.len - at - 1 || all.len() >= 16 { fail Bad {} }
+        all.push(std.text.from_utf8_lossy(b[at + 1..at + 1 + size]))
+        at += 1 + size
+    }
+}
+
+priv struct Record { name: Vec<str>, kind: u64, at: u64, size: u64 }
+
+struct Packet { id: u64, answer: bool, asked: Vec<Record>, told: Vec<Record> }
+
+priv fn parse(b: [u8]) -> Packet fails { Bad } {
+    let (asks, tells) = (number(b, 4, 2)?, number(b, 6, 2)? + number(b, 8, 2)? + number(b, 10, 2)?)
+    if asks + tells > MANY { fail Bad {} }
+    let p = Packet { id: number(b, 0, 2)?, answer: number(b, 2, 1)? >= 128, asked: [], told: [] }
+    let at: u64 = 12
+    for i in 0..asks + tells {
+        let (name, next) = read(b, at)?
+        let kind = number(b, next, 2)?
+        if i < asks { p.asked.push(Record { name, kind, at: next + 4, size: 0 }); at = next + 4; continue }
+        let size = number(b, next + 8, 2)?
+        if size > b.len - (next + 10) { fail Bad {} }
+        p.told.push(Record { name, kind, at: next + 10, size })
+        at = next + 10 + size
+    }
+    p
+}
+
+priv fn low(name: Vec<str>) -> str { std.text.ascii_lower_str(std.text.join(name, ".")) }
+
+pub struct Sign { pub kind: str, pub name: str, pub notes: Vec<u8>, pub port: u16 }
+
+priv fn whole(kind: str) -> Vec<str> { let all: Vec<str> = [p.clone() for p in kind.split(".")]; all.push("local"); all }
+
+priv fn tell(s: Sign, by: std.sys.Ipv4Addr, id: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for (n, size) in [(id, 2u64), (0x8400, 2), (0, 2), (4, 2), (0, 4)] { put(mut out, n, size) }
+    let kind = whole(s.kind)
+    let mine: Vec<str> = [s.name.clone()]
+    for k in kind { mine.push(k.clone()) }
+    let host: Vec<str> = [s.name.clone(), "local"]
+    let (ours, home, place) = (std.bytes.Bytes.new(), std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    write(mut ours, mine)
+    put(mut home, 0, 4)
+    put(mut home, s.port.to_u64(), 2)
+    write(mut home, host)
+    put(mut place, by.bits().to_u64(), 4)
+    for (name, type, class, data) in [(kind, PTR, 1u64, ours.view_of()), (mine.clone(), SRV, 0x8001, home.view_of()), (mine, TXT, 0x8001, s.notes.view_of()), (host, A, 0x8001, place.view_of())] {
+        write(mut out, name)
+        for (n, size) in [(type, 2u64), (class, 2), (LIFE, 4), (data.len, 2)] { put(mut out, n, size) }
+        out.push_bytes(data)
+    }
+    out
+}
+
+priv fn concerns(s: Sign, p: Packet) -> bool {
+    let (kind, host) = (low(whole(s.kind)), std.text.ascii_lower_str("${s.name}.local"))
+    let mine = "${std.text.ascii_lower_str(s.name)}.$kind"
+    for q in p.asked { let n = low(q.name); if (n == kind && (q.kind == PTR || q.kind == ANY)) || n == mine || n == host { return true } }
+    false
+}
+
+priv fn hear(fd: std.os.Fd, end: i64) -> Option<(std.sys.SocketAddr, std.bytes.Bytes)> needs { std.sys.Net, std.sys.Clock, std.sys.Poll } {
+    let b = std.bytes.Bytes.new()
+    let got: Option<std.sys.DatagramInfo> = try { samedrop.wire.ready(fd, std.sys.Interest.of(.Readable), end)?; std.sys.Net.recv_from(fd, mut b, LARGEST)? }
+    if got is .Some(i) { .Some((i.addr, b)) } else { .None }
+}
+
+priv fn stand(s: Sign, by: std.sys.Ipv4Addr, end: i64) needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks, Ether } {
+    let _: Option<()> = try {
+        let fd = door(by)?
+        defer std.sys.Net.close_quiet(move fd)
+        let _ = std.sys.Net.send_to(fd, everyone(), tell(s, by, 0).view_of())?
+        while std.sys.Clock.now().to_i64() < end {
+            let (from, b) = hear(fd, std.num.min(end, samedrop.wire.within(1))) ?? { std.tasks.sleep(std.time.millis(1))?; continue }
+            let p: Packet = parse(b.view_of()) ?? { continue }
+            if p.answer || !concerns(s, p) { continue }
+            let _: Option<u64> = try std.sys.Net.send_to(fd, everyone(), tell(s, by, 0).view_of())
+            if from.port() != PORT && near(from, by) { let _: Option<u64> = try std.sys.Net.send_to(fd, from, tell(s, by, p.id).view_of()) }
+            std.tasks.sleep(std.time.millis(100))?
+        }
+    }
+}
+
+priv fn next(turn: std.sync.Atomic<u64>) -> u64 { turn.fetch_add(1, .Relaxed) }
+
+pub fn offer(s: Sign, until: i64) needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks, Ether } {
+    while std.sys.Clock.now().to_i64() < until {
+        let (homes, end, turn) = (homes(), std.num.min(until, samedrop.wire.within(ROUND)), std.sync.Atomic.new(0u64))
+        scope {
+            let all = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            for _ in 0..homes.len() { all.push_linear(fork { stand(s, homes[next(turn)], end) }) }
+            Vec.drain_with<std.tasks.Task<(), std.tasks.NoError>>(move all) { move t => t.join_ok() }
+        }
+        if (try std.tasks.sleep(std.time.seconds(1))).is_err() { return }
+    }
+}
+
+pub struct Found { pub name: str, pub at: std.sys.SocketAddr, pub notes: Vec<u8> }
+
+priv fn learn(mut known: Vec<Found>, kind: str, from: std.sys.SocketAddr, b: [u8]) fails { Bad } {
+    let p = parse(b)?
+    if !p.answer { return }
+    for r in p.told {
+        if r.kind != SRV || !low(r.name).ends_with(".${low(whole(kind))}") || r.name.len() != kind.split(".").len() + 2 { continue }
+        let (name, at) = (r.name[0].clone(), from.with_port(number(b, r.at + 4, 2)?.to_u16()))
+        let notes: Vec<u8> = []
+        for t in p.told { if t.kind == TXT && low(t.name) == low(r.name) { notes = b[t.at..t.at + t.size].to_vec() } }
+        let same: u64 = 0
+        for i in 0..known.len() { if known[i].at == at && known[i].name == name && !notes.is_empty() { known[i].notes = notes.clone() } }
+        for k in known { if k.at == at && k.name == name { same = EACH }; if k.at.ip() == from.ip() { same += 1 } }
+        if same < EACH && known.len() < MANY { known.push(Found { name, at, notes }) }
+    }
+}
+
+priv fn ask(kind: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for (n, size) in [(0u64, 4u64), (1, 2), (0, 6)] { put(mut out, n, size) }
+    write(mut out, whole(kind))
+    put(mut out, PTR, 2)
+    put(mut out, 1, 2)
+    out
+}
+
+priv fn seek(known: std.sync.Mutex<Vec<Found>>, kind: str, by: std.sys.Ipv4Addr, shared: bool, end: i64) needs { std.sys.Net, std.sys.Clock, std.sys.Poll, Ether } {
+    let _: Option<()> = try {
+        let fd = if shared { door(by)? } else { std.sys.bind_udp(std.sys.SocketAddr.v4(by, 0))? }
+        defer std.sys.Net.close_quiet(move fd)
+        aim(fd, by)
+        while std.sys.Clock.now().to_i64() < end {
+            let _ = std.sys.Net.send_to(fd, everyone(), ask(kind).view_of())?
+            let pause = std.num.min(end, samedrop.wire.within(1))
+            loop {
+                let (from, b) = hear(fd, pause) ?? {
+                    let left = pause - std.sys.Clock.now().to_i64()
+                    if left > 0 { std.sys.Clock.sleep(std.time.nanos(left.to_u64())) }
+                    break
+                }
+                if near(from, by) { std.sync.Mutex.with(known) { mut k => let _: Option<()> = try learn(mut k, kind, from, b.view_of()) } }
+            }
+        }
+    }
+}
+
+pub fn look(kind: str, seconds: i64) -> Vec<Found> needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks, Ether } {
+    let known = std.sync.Mutex.new(Vec.new<Found>())
+    let end = samedrop.wire.within(seconds)
+    let (homes, turn) = (homes(), std.sync.Atomic.new(0u64))
+    if homes.is_empty() { std.sys.Clock.sleep(std.time.seconds(seconds)) }
+    scope {
+        let all = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..2 * homes.len() { all.push_linear(fork { let n = next(turn); seek(known, kind, homes[n / 2], n % 2 == 0, end) }) }
+        Vec.drain_with<std.tasks.Task<(), std.tasks.NoError>>(move all) { move t => t.join_ok() }
+    }
+    std.sync.Mutex.into_inner(move known)
+}
+
+test "an offer that is written can be read, and broken packets are refused" {
+    let s = Sign { kind: "_FC9F5ED42C8A._tcp", name: "I0a", notes: [3, 'n', '=', 'x'], port: 4711 }
+    let b = tell(s, std.sys.Ipv4Addr.from_octets([192, 0, 2, 1]), 7)
+    let from = std.sys.SocketAddr.parse("192.0.2.9:5353")?
+    let known: Vec<Found> = []
+    for _ in 0..3 { learn(mut known, s.kind, from, b.view_of())? }
+    assert known.len() == 1 && known[0].name == "I0a" && known[0].at == from.with_port(4711)
+    assert known[0].notes == s.notes
+    let scanned = Sign { kind: s.kind.clone(), name: s.name.clone(), notes: [3, 'n', '=', 'y'], port: s.port }
+    learn(mut known, s.kind, from, tell(scanned, std.sys.Ipv4Addr.LOCALHOST, 0).view_of())?
+    assert known.len() == 1 && known[0].notes == scanned.notes
+    for port in 1..100u16 { learn(mut known, s.kind, std.sys.SocketAddr.parse("192.0.2.66:5353")?, tell(Sign { kind: s.kind.clone(), name: s.name.clone(), notes: [], port }, std.sys.Ipv4Addr.LOCALHOST, 0).view_of())? }
+    assert known.len() == 1 + EACH && known[0].at == from.with_port(4711)
+    assert near(from, std.sys.Ipv4Addr.from_octets([192, 0, 77, 1])) && !near(from, std.sys.Ipv4Addr.from_octets([192, 1, 2, 9]))
+    assert concerns(s, parse(ask("_fc9f5ed42c8a._TCP").view_of())?) && !concerns(s, parse(ask("_other._tcp").view_of())?)
+    for cut in 0..b.len() { assert (try parse(b.view_of()[0..cut])).is_err() }
+    let loop_: Vec<u8> = [0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 192, 12, 0, 12, 0, 1]
+    assert (try parse(loop_)).is_err()
+}
+
+test "an offer ends on time" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Ether } {
+        let start = std.sys.Clock.now().to_i64()
+        offer(Sign { kind: "_samedrop-test._tcp", name: "test", notes: [], port: 9 }, samedrop.wire.within(1))
+        assert std.sys.Clock.now().to_i64() - start < 5_000_000_000
+    }
+}

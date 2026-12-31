@@ -1,0 +1,26 @@
+namespace samedrop.guard
+
+priv const FREE: u64 = 3
+priv const LONGEST: i64 = 60
+priv const FORGET: i64 = 600
+
+pub struct Guard { pub tries: u64 = 0, pub last: i64 = 0, pub next: i64 = 0 }
+
+pub fn enter(mut g: Guard, now: i64) -> bool {
+    if now < g.next { return false }
+    g.tries = if now - g.last > FORGET { 1 } else { std.num.min(g.tries + 1, 60) }
+    g.last = now
+    if g.tries > FREE { g.next = now + std.num.min(LONGEST, (1u64 << std.num.min(g.tries - FREE, 6)).to_i64()) }
+    true
+}
+
+pub fn asked(mut g: Guard) { if g.tries > 0 { g.tries -= 1 } }
+
+test "nobody can try connections until the four digits fit" {
+    let g = Guard {}
+    for now in 1000..1100i64 { assert enter(mut g, now); asked(mut g) }
+    let passed: u64 = 0
+    for now in 2000..2060i64 { for _ in 0..200 { if enter(mut g, now) { passed += 1 } } }
+    assert passed > FREE && passed < 12
+    assert enter(mut g, 3000) && g.tries == 1
+}

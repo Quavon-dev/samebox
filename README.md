@@ -113,7 +113,7 @@ Still, this is version 1 of a young program in a young language. And syncing is 
 
 ### And the network?
 
-Everything between your computers is encrypted (X25519, ChaCha20-Poly1305), and a computer without the key gets nothing. There is no telemetry and no connection to anyone but your own computers, unless you switch on the notice about new versions, which asks GitHub once a day. The encryption comes from Blood's standard library, which has not had an independent audit. [SECURITY.md](SECURITY.md) explains exactly what is protected and what is not.
+Everything between your computers is encrypted (X25519, ChaCha20-Poly1305), and a computer without the key gets nothing. There is no telemetry and no connection to anyone but your own computers and the devices you send to or accept from, unless you switch on the notice about new versions, which asks GitHub once a day. The encryption comes from Blood's standard library, which has not had an independent audit. [SECURITY.md](SECURITY.md) explains exactly what is protected and what is not.
 
 ## Prefer the terminal?
 
@@ -139,7 +139,7 @@ $ samebox history Work budget
 $ samebox restore Work "Budget 2027.xlsx"
 ```
 
-To hand something over once, without a shared folder, choose *Send or receive* in the app, or use a terminal. Two Macs can do it even without a network. For a phone, scan the QR code: it opens a small page in the browser, so the phone needs no app.
+To hand something over once, without a shared folder, choose *Send or receive* in the app, or use a terminal. Android phones with Quick Share and other computers appear under *Nearby*, no app or code needed. Two Macs can do it even without a network. For a phone, scan the QR code: it opens a small page in the browser, so the phone needs no app.
 
 ```console
 $ samebox send ~/Movies/holiday.mov

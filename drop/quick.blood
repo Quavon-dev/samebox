@@ -1,0 +1,709 @@
+namespace samedrop.quick
+
+pub const KIND: str = "_FC9F5ED42C8A._tcp"
+priv const MOST: u64 = 4_194_304
+priv const CHUNK: u64 = 524_288
+priv const PATIENCE: i64 = 60
+priv const START: i64 = 10
+priv const STEP: u64 = 65536
+priv const FILES: u64 = 10_000
+priv const DEEP: u64 = 32
+priv const CIPHER: u64 = 100
+priv const NEXT: str = "AES_256_CBC-HMAC_SHA256"
+
+pub struct Broken { pub why: str }
+
+priv enum Part { N { it: u64 }, B { it: Vec<u8> } }
+
+priv fn text(s: str) -> Part { let b: Vec<u8> = []; b.push_str(s); .B { it: b } }
+
+priv fn put(fields: Vec<(u32, Part)>) -> Vec<u8> {
+    let w = proto.Writer.new()
+    for (n, v) in fields { let at = proto.FieldNumber(n); match v { .N { it } => w.present_uint64(at, it), .B { it } => w.present_bytes(at, it) } }
+    w.finish()
+}
+
+priv fn many(b: [u8], n: u32) -> Vec<Vec<u8>> fails { Broken } {
+    let out: Vec<Vec<u8>> = []
+    let r = proto.Reader.new(b, proto.Options.standard()) ?? { fail Broken { why: "a message is too big" } }
+    loop {
+        let next = r.next(b) catch { _ => fail Broken { why: "a message cannot be read" } }
+        if next is .Some(f) { if f.number() == n { out.push(r.bytes(b, f) catch { _ => fail Broken { why: "a message cannot be read" } }) } } else { return out }
+    }
+}
+
+priv fn bin(b: [u8], n: u32) -> Vec<u8> fails { Broken } {
+    let all = many(b, n)?
+    all.pop() ?? []
+}
+
+priv fn num(b: [u8], n: u32) -> u64 fails { Broken } {
+    let out: u64 = 0
+    let r = proto.Reader.new(b, proto.Options.standard()) ?? { fail Broken { why: "a message is too big" } }
+    loop {
+        let next = r.next(b) catch { _ => fail Broken { why: "a message cannot be read" } }
+        if next is .Some(f) { if f.number() == n { out = r.uint64(b, f) catch { _ => fail Broken { why: "a message cannot be read" } } } } else { return out }
+    }
+}
+
+priv fn offline(kind: u64, field: u32, move body: Vec<u8>) -> Vec<u8> {
+    put([(1, .N { it: 1 }), (2, .B { it: put([(1, .N { it: kind }), (field, .B { it: body })]) })])
+}
+
+priv fn write(fd: std.os.Fd, b: [u8]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.tasks.Timeout } {
+    let out = std.bytes.Bytes.new()
+    for turn in 0..4u32 { out.push_byte(((b.len >> (24 - 8 * turn)) & 255).to_u8()) }
+    out.push_bytes(b)
+    samedrop.wire.send(fd, out.view_of())?
+}
+
+priv fn exactly(fd: std.os.Fd, size: u64, end: i64) -> std.bytes.Bytes needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.tasks.Timeout, Broken } {
+    let b = std.bytes.Bytes.new()
+    while b.len() < size { if samedrop.wire.more(fd, mut b, size - b.len(), end)? == 0 { fail Broken { why: "the other side hung up" } } }
+    b
+}
+
+priv fn read(fd: std.os.Fd, end: i64) -> std.bytes.Bytes needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.tasks.Timeout, Broken } {
+    let head = exactly(fd, 4, end)?
+    let size: u64 = 0
+    for b in head.view_of() { size = (size << 8) | b.to_u64() }
+    if size > MOST { fail Broken { why: "a message is too big" } }
+    exactly(fd, size, end)?
+}
+
+struct Lane { hide: samedrop.aes.Key, sign: Vec<u8>, count: u64 }
+
+struct Peer { name: str, pin: str, out: Lane, into: Lane }
+
+priv fn hkdf(salt: [u8], secret: [u8], info: [u8]) -> Vec<u8> fails { Broken } {
+    std.crypto.hkdf_sha256_expand(std.crypto.hkdf_sha256_extract(salt, secret), info, 32) ?? { fail Broken { why: "no key" } }
+}
+
+priv fn lane(secret: [u8], side: str) -> Lane fails { Broken } {
+    let own = hkdf(std.crypto.sha256("D2D"), secret, side)?
+    let salt = std.crypto.sha256("SecureMessage")
+    Lane { hide: samedrop.aes.key(hkdf(salt, own, "ENC:2")?) ?? { fail Broken { why: "no key" } }, sign: hkdf(salt, own, "SIG:1")?, count: 0 }
+}
+
+priv fn pin(secret: [u8]) -> str {
+    let (sum, times): (i64, i64) = (0, 1)
+    for b in secret {
+        sum = (sum + (if b >= 128 { b.to_i64() - 256 } else { b.to_i64() }) * times) % 9973
+        times = times * 31 % 9973
+    }
+    let digits = "${if sum < 0 { 0 - sum } else { sum }}"
+    "${"0000"[0..4 - digits.len()]}$digits"
+}
+
+priv fn wrap(mut lane: Lane, start: [u8], frame: [u8]) -> Vec<u8> fails { Broken } {
+    lane.count += 1
+    let inner: Vec<u8> = []
+    inner.push_bytes(frame)
+    let hidden = samedrop.aes.seal(lane.hide, start, put([(1, .B { it: inner }), (2, .N { it: lane.count })])) ?? { fail Broken { why: "cannot encrypt" } }
+    let first: Vec<u8> = []
+    first.push_bytes(start)
+    let head = put([(1, .N { it: 1 }), (2, .N { it: 2 }), (5, .B { it: first }), (6, .B { it: put([(1, .N { it: 13 }), (2, .N { it: 1 })]) })])
+    let whole = put([(1, .B { it: head }), (2, .B { it: hidden })])
+    let mark: Vec<u8> = []
+    mark.push_bytes(std.crypto.hmac_sha256(lane.sign, whole))
+    put([(1, .B { it: whole }), (2, .B { it: mark })])
+}
+
+priv fn unwrap(mut lane: Lane, b: [u8]) -> Vec<u8> fails { Broken } {
+    let whole = bin(b, 1)?
+    if !std.crypto.hmac_sha256_verify(lane.sign, whole, bin(b, 2)?) { fail Broken { why: "a message was changed on the way" } }
+    let head = bin(whole, 1)?
+    if num(head, 1)? != 1 || num(head, 2)? != 2 { fail Broken { why: "an unknown encryption" } }
+    let inner = samedrop.aes.open(lane.hide, bin(head, 5)?, bin(whole, 2)?) ?? { fail Broken { why: "a message cannot be decrypted" } }
+    lane.count += 1
+    if num(inner, 2)? != lane.count { fail Broken { why: "a message is missing or came twice" } }
+    bin(inner, 1)?
+}
+
+priv fn public(secret: [u8; 32]) -> Vec<u8> {
+    let point = std.bytes.Bytes.new()
+    tls.p256_public(secret, mut point)
+    let (x, y): (Vec<u8>, Vec<u8>) = ([0], [0])
+    x.push_bytes(point.view_of()[1..33])
+    y.push_bytes(point.view_of()[33..65])
+    put([(1, .N { it: 1 }), (2, .B { it: put([(1, .B { it: x }), (2, .B { it: y })]) })])
+}
+
+priv fn shared(secret: [u8; 32], theirs: [u8]) -> [u8; 32] fails { Broken } {
+    let key = bin(theirs, 2)?
+    let point = std.bytes.Bytes.new()
+    point.push_byte(4)
+    for n in 1..3u32 {
+        let side = bin(key, n)?
+        let from: u64 = 0
+        while from < side.len() && side[from] == 0 { from += 1 }
+        if side.len() - from > 32 { fail Broken { why: "a wrong key" } }
+        for _ in 0..32 - (side.len() - from) { point.push_byte(0) }
+        point.push_bytes(side.view_of()[from..side.len()])
+    }
+    let both = tls.p256_shared(secret, point.view_of()) catch { _ => fail Broken { why: "a wrong key" } }
+    let out = std.crypto.sha256(both.expose())
+    both.wipe()
+    out
+}
+
+priv fn hello(kind: u64, move body: Vec<u8>) -> Vec<u8> { put([(1, .N { it: kind }), (2, .B { it: body })]) }
+
+priv fn opened(b: [u8], kind: u64) -> Vec<u8> fails { Broken } {
+    if num(b, 1)? != kind { fail Broken { why: "an unexpected answer" } }
+    bin(b, 2)?
+}
+
+priv fn joined(dh: [u8; 32], first: [u8], second: [u8], server: bool, move name: str) -> Peer fails { Broken } {
+    let both = std.bytes.Bytes.new()
+    both.push_bytes(first)
+    both.push_bytes(second)
+    let next = hkdf("UKEY2 v1 next", dh, both.view_of())?
+    let (client, host) = (lane(next, "client")?, lane(next, "server")?)
+    let code = pin(hkdf("UKEY2 v1 auth", dh, both.view_of())?)
+    if server { Peer { name, pin: code, out: host, into: client } } else { Peer { name, pin: code, out: client, into: host } }
+}
+
+pub fn about(name: str, kind: u8, noise: [u8]) -> Vec<u8> {
+    let short = name.clone()
+    while short.len() > 120 { short = std.text.from_utf8_lossy(std.bytes.of_str(short)[0..short.len() - 4]) }
+    let out: Vec<u8> = [kind << 1]
+    out.push_bytes(noise)
+    out.push(short.len().to_u8())
+    out.push_str(short)
+    out
+}
+
+pub fn named(info: [u8]) -> str {
+    if info.len < 18 || info[0] & 16 != 0 || info.len < 18 + info[17].to_u64() { return "" }
+    std.text.from_utf8_lossy(info[18..18 + info[17].to_u64()])
+}
+
+priv fn agreed(fd: std.os.Fd, server: bool, end: i64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.tasks.Timeout, Broken } {
+    let yes = offline(2, 3, put([(1, .N { it: 0 }), (3, .N { it: 1 }), (4, .B { it: put([(1, .N { it: 4 })]) })]))
+    if server { write(fd, yes)? }
+    let answer = bin(read(fd, end)?.view_of(), 2)?
+    if num(answer, 1)? != 2 || num(bin(answer, 3)?, 3)? != 1 { fail Broken { why: "the other side does not want to connect" } }
+    if !server { write(fd, yes)? }
+}
+
+priv fn answer(fd: std.os.Fd) -> Peer needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock } fails { std.sys.IoError, std.tasks.Timeout, std.os.Errno, Broken } {
+    let end = samedrop.wire.within(START)
+    let wish = bin(read(fd, end)?.view_of(), 2)?
+    if num(wish, 1)? != 1 { fail Broken { why: "an unexpected start" } }
+    let name = named(bin(bin(wish, 2)?, 6)?)
+    let first = read(fd, end)?
+    let start = opened(first.view_of(), 2)?
+    let promise: Vec<u8> = []
+    for c in many(start, 3)? { if num(c, 1)? == CIPHER { promise = bin(c, 2)? } }
+    if num(start, 1)? != 1 || bin(start, 2)?.len() != 32 || promise.is_empty() || std.text.from_utf8_lossy(bin(start, 4)?) != NEXT { fail Broken { why: "no common encryption" } }
+    let mine = samedrop.cert.secret()?
+    let second = hello(3, put([(1, .N { it: 1 }), (2, .B { it: std.sys.Random.bytes(32)? }), (3, .N { it: CIPHER }), (4, .B { it: public(mine) })]))
+    write(fd, second)?
+    let last = read(fd, end)?
+    if !std.crypto.ct_eq(std.crypto.sha512(last.view_of()), promise) { fail Broken { why: "the other side changed its key" } }
+    let dh = shared(mine, bin(opened(last.view_of(), 4)?, 1)?)?
+    agreed(fd, true, end)?
+    joined(dh, first.view_of(), second, true, name)?
+}
+
+priv fn greet(fd: std.os.Fd, me: str, kind: u8) -> Peer needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock } fails { std.sys.IoError, std.tasks.Timeout, std.os.Errno, Broken } {
+    let end = samedrop.wire.within(START)
+    let mine = samedrop.cert.secret()?
+    let last = hello(4, put([(1, .B { it: public(mine) })]))
+    let promise: Vec<u8> = []
+    promise.push_bytes(std.crypto.sha512(last))
+    let first = hello(2, put([(1, .N { it: 1 }), (2, .B { it: std.sys.Random.bytes(32)? }), (3, .B { it: put([(1, .N { it: CIPHER }), (2, .B { it: promise })]) }), (4, text(NEXT))]))
+    write(fd, offline(1, 2, put([(1, text(std.enc.hex_str(std.sys.Random.bytes(2)?))), (2, text(me)), (5, .N { it: 5 }), (6, .B { it: about(me, kind, std.sys.Random.bytes(16)?) })])))?
+    write(fd, first)?
+    let second = read(fd, end)?
+    let start = opened(second.view_of(), 3)?
+    if num(start, 1)? != 1 || bin(start, 2)?.len() != 32 || num(start, 3)? != CIPHER { fail Broken { why: "no common encryption" } }
+    let dh = shared(mine, bin(start, 4)?)?
+    write(fd, last)?
+    agreed(fd, false, end)?
+    joined(dh, first, second.view_of(), false, "")?
+}
+
+priv fn tell(fd: std.os.Fd, out: std.sync.Mutex<Lane>, frame: [u8]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, std.tasks.Timeout, std.os.Errno, Broken } {
+    let start = std.sys.Random.bytes(16)?
+    std.sync.Mutex.with(out) { mut lane => write(fd, wrap(mut lane, start, frame)?)? }
+}
+
+priv fn piece(id: u64, kind: u64, total: u64, at: u64, last: bool, body: [u8], path: str) -> Vec<u8> {
+    let data: Vec<u8> = []
+    data.push_bytes(body)
+    let head: Vec<(u32, Part)> = [(1, .N { it: id }), (2, .N { it: kind }), (3, .N { it: total })]
+    let (folder, name) = apart(path)
+    if !folder.is_empty() { head.push((5, text(name))); head.push((6, text(folder))) }
+    offline(3, 4, put([(1, .N { it: 1 }), (2, .B { it: put(head) }), (3, .B { it: put([(1, .N { it: if last { 1 } else { 0 } }), (2, .N { it: at }), (3, .B { it: data })]) })]))
+}
+
+priv fn number() -> u64 needs { std.sys.Random } fails { std.os.Errno } {
+    let n: u64 = 0
+    for b in std.sys.Random.bytes(7)? { n = (n << 8) | b.to_u64() }
+    n
+}
+
+priv fn share(fd: std.os.Fd, out: std.sync.Mutex<Lane>, message: Vec<u8>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, std.tasks.Timeout, std.os.Errno, Broken } {
+    let id = number()?
+    let at: u64 = 0
+    while at < message.len() {
+        let end = std.num.min(at + CHUNK, message.len())
+        tell(fd, out, piece(id, 1, message.len(), at, false, message.view_of()[at..end], ""))?
+        at = end
+    }
+    tell(fd, out, piece(id, 1, message.len(), at, true, [], ""))?
+}
+
+priv fn beat(fd: std.os.Fd, out: std.sync.Mutex<Lane>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    loop {
+        if (try std.tasks.sleep(std.time.seconds(5))).is_err() { return }
+        tell(fd, out, offline(5, 6, [])) catch { _ => return }
+    }
+}
+
+struct Got { name: str, size: u64, done: u64, whole: bool }
+
+struct Talk { into: Lane, parts: Map<u64, std.bytes.Bytes> }
+
+priv enum Heard { Message { it: Vec<u8> }, Data { id: u64, at: u64, last: bool, body: Vec<u8> } }
+
+priv fn hear(fd: std.os.Fd, mut talk: Talk, wanted: Map<u64, Got>, end: i64) -> Heard needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.tasks.Timeout, Broken } {
+    loop {
+        let frame = bin(unwrap(mut talk.into, read(fd, end)?.view_of())?, 2)?
+        match num(frame, 1)? {
+            3 => {
+                let t = bin(frame, 4)?
+                if num(t, 1)? == 2 { fail Broken { why: "the other side cancelled" } }
+                if num(t, 1)? != 1 { continue }
+                let (head, chunk) = (bin(t, 2)?, bin(t, 3)?)
+                let (id, kind, at, last, body) = (num(head, 1)?, num(head, 2)?, num(chunk, 2)?, num(chunk, 1)? & 1 == 1, bin(chunk, 3)?)
+                if wanted.contains(id) { return .Data { id, at, last, body } }
+                if kind != 1 { fail Broken { why: "a file nobody asked for" } }
+                let all = talk.parts.remove(id) ?? std.bytes.Bytes.new()
+                if at != all.len() || all.len() + body.len() > MOST || talk.parts.len() > 16 { fail Broken { why: "a message in the wrong order" } }
+                all.push_bytes(body)
+                if last { let whole: Vec<u8> = []; whole.push_bytes(all.view_of()); return .Message { it: whole } }
+                let _ = talk.parts.insert(id, all)
+            }
+            6 => fail Broken { why: "the other side hung up" },
+            _ => {}
+        }
+    }
+}
+
+priv fn introduce(fd: std.os.Fd, out: std.sync.Mutex<Lane>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, std.tasks.Timeout, std.os.Errno, Broken } {
+    share(fd, out, offline(3, 4, put([(1, .B { it: std.sys.Random.bytes(72)? }), (2, .B { it: std.sys.Random.bytes(6)? })])))?
+}
+
+pub fn free(mut names: Map<str, u64>, path: str) -> str {
+    let low = std.text.lower(path)
+    let turn = names.lookup(low) ?? 0
+    let (folder, name) = apart(path)
+    let out = path.clone()
+    while names.contains(std.text.lower(out)) { turn += 1; out = if folder.is_empty() { "${turn + 1} $name" } else { "$folder/${turn + 1} $name" } }
+    names.insert(low, turn)
+    names.insert(std.text.lower(out), 0)
+    out
+}
+
+priv fn apart(path: str) -> (str, str) {
+    let cut = std.text.rfind(path, "/") ?? { return ("", path.clone()) }
+    (path[0..cut].clone(), path[cut + 1..path.len()].clone())
+}
+
+pub fn above(path: str) -> Vec<str> {
+    let b = std.bytes.of_str(path)
+    [path[0..i].clone() for i in 0..b.len() if b[i] == '/']
+}
+
+pub fn folder(to: str, path: str, mark: str -> ()) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for part in above("$path/") {
+        let here = "$to/$part"
+        if (try std.sys.Fs.stat(here)).is_err() { std.sys.Fs.create_dir(here)?; mark(here) }
+    }
+}
+
+priv fn tame(name: str) -> str {
+    let out = ""
+    for c in name.chars() { let u: u32 = c; std.text.push_scalar(mut out, if u == 58 || u == 42 || u == 63 || u == 34 || u == 60 || u == 62 || u == 124 { 95 } else { u }) }
+    while out.ends_with(".") || out.ends_with(" ") { out = out[0..out.len() - 1].clone() }
+    let stem = std.text.ascii_lower_str(out.split(".")[0].trim())
+    let device = ["con", "prn", "aux", "nul", "conin$$", "conout$$"].to_vec().contains(stem) || ((stem.starts_with("com") || stem.starts_with("lpt")) && ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "¹", "²", "³"].to_vec().contains(stem[3..stem.len()]))
+    if device || out.is_empty() { "_$out" } else { out }
+}
+
+priv fn listed(intro: [u8]) -> Map<u64, Got> fails { Broken } {
+    let out: Map<u64, Got> = Map.new()
+    let names: Map<str, u64> = Map.new()
+    let all: Vec<(u64, str, u64)> = []
+    for (field, text) in [(1u32, false), (2u32, true)] {
+        for f in many(intro, field)? {
+            let parts: Vec<str> = if text { [] } else { [p.clone() for p in std.text.from_utf8_lossy(bin(f, 7)?).replace("\\", "/").split("/") if !p.is_empty()] }
+            parts.push(if text { "Text.txt" } else { std.text.from_utf8_lossy(bin(f, 1)?) })
+            if parts.len() > DEEP { fail Broken { why: "folders that are too deep" } }
+            for p in parts { if !samedrop.archive.safe(p) || p.contains("/") || p.len() > 765 { fail Broken { why: "a file name that is not allowed" } } }
+            if std.os.target() is .Windows { parts = [tame(p) for p in parts] }
+            if all.len() >= FILES { fail Broken { why: "too many files" } }
+            let path = std.text.join(parts, "/")
+            for p in above(path) { names.insert(std.text.lower(p), 0) }
+            all.push((num(f, if text { 4 } else { 3 })?, path, num(f, if text { 5 } else { 4 })?))
+        }
+    }
+    for (id, name, size) in all {
+        if out.contains(id) { fail Broken { why: "a list of files that is not allowed" } }
+        let _ = out.insert(id, Got { name: free(mut names, name), size, done: 0, whole: false })
+    }
+    out
+}
+
+priv fn keep(to: str, mut g: Got, at: u64, last: bool, body: [u8], mark: str -> ()) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    if g.whole || at != g.done || body.len > g.size - g.done { fail Broken { why: "a file that is not what was announced" } }
+    let path = "$to/${g.name}"
+    let (parent, _) = apart(g.name)
+    if g.done == 0 && !parent.is_empty() { folder(to, parent, mark)? }
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), if g.done == 0 { .CreateNew } else { .ReadWrite }, 0o600)?
+    defer std.sys.Fs.close_quiet(move fd)
+    if g.done == 0 { mark(path) }
+    let done: u64 = 0
+    while done < body.len { done += std.sys.Fs.write_at(fd, g.done + done, body[done..body.len]) catch { std.sys.IoError { kind, .. } => fail std.sys.IoError { kind, path: path.clone() } } }
+    g.done += done
+    if last { if g.done != g.size { fail Broken { why: "a file that is not whole" } }; g.whole = true }
+}
+
+priv fn meet(fd: std.os.Fd, out: std.sync.Mutex<Lane>, mut talk: Talk) -> Vec<u8> needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock } fails { std.sys.IoError, std.tasks.Timeout, std.os.Errno, Broken } {
+    let end = samedrop.wire.within(START)
+    introduce(fd, out)?
+    let paired = false
+    loop {
+        if hear(fd, mut talk, Map.new(), end)? is .Message { it } {
+            let m = bin(it, 2)?
+            match num(m, 1)? {
+                3 => if !paired { paired = true; share(fd, out, offline(4, 5, put([(1, .N { it: 3 })])))? },
+                1 => return bin(m, 2)?,
+                6 => fail Broken { why: "the other side cancelled" },
+                _ => {}
+            }
+        }
+    }
+}
+
+priv fn step(done: u64, all: u64, mut shown: u64, went: u64 -> bool) -> bool {
+    let now = (done.to_f64() * 100.0 / std.num.max(all, 1).to_f64()).to_u64()
+    let mark = (done >> 26) * 101 + now
+    if mark == shown { return true }
+    shown = mark
+    went(now)
+}
+
+priv fn take(fd: std.os.Fd, out: std.sync.Mutex<Lane>, move talk: Talk, move files: Map<u64, Got>, to: str, went: u64 -> bool, mark: str -> ()) -> Vec<str> needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.tasks.Timeout, Broken } {
+    let (left, end, got, goal) = (files.len(), samedrop.wire.within(PATIENCE), 0u64, STEP)
+    let (all, shown) = (0u64, 0u64)
+    for g in files.values() { all = all.saturating_add(g.size) }
+    while left > 0 {
+        match hear(fd, mut talk, files, end)? {
+            .Message { it } => if num(bin(it, 2)?, 1)? == 6 { fail Broken { why: "the other side cancelled" } },
+            .Data { id, at, last, body } => {
+                let g = files.remove(id) ?? { continue }
+                keep(to, mut g, at, last, body, mark)?
+                got += body.len()
+                if !step(got, all, mut shown, went) { fail Broken { why: "cancelled" } }
+                if last { left -= 1 }
+                if last || got >= goal { end = samedrop.wire.within(PATIENCE); goal = got + STEP }
+                files.insert(id, g)
+            }
+        }
+    }
+    [g.name.clone() for g in files.values()]
+}
+
+priv fn cancel(fd: std.os.Fd, out: std.sync.Mutex<Lane>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let _: Option<()> = try share(fd, out, put([(1, .N { it: 1 }), (2, .B { it: put([(1, .N { it: 6 })]) })]))
+    farewell(fd)
+}
+
+priv fn farewell(fd: std.os.Fd) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let _: Option<()> = try {
+        std.sys.Net.shutdown_write(fd)?
+        let end = samedrop.wire.within(3)
+        loop { let b = std.bytes.Bytes.new(); if samedrop.wire.more(fd, mut b, STEP, end)? == 0 { break } }
+    }
+}
+
+priv fn words(names: Vec<str>) -> str {
+    let count = if names.len() == 1 { "1 file" } else { "${names.len()} files" }
+    if names.is_empty() { return count }
+    let top = names[0].split("/")[0].clone()
+    if names.len() == 1 && names[0] == top { return top }
+    if names.all({ n => n.starts_with("$top/") }) { "the folder $top with $count" } else { count }
+}
+
+pub fn receive(fd: std.os.Fd, to: str, ask: (str, str, str, u64) -> bool, went: u64 -> bool, mark: str -> ()) -> Vec<str> needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Fs, std.tasks.Tasks, std.sys.Clock } fails { std.sys.IoError, std.os.Errno, std.tasks.Timeout, Broken } {
+    if (try std.sys.Fs.stat(to)).is_ok() { fail Broken { why: "$to is already there" } }
+    let p = answer(fd)?
+    let out = std.sync.Mutex.new(p.out)
+    defer { let _ = std.sync.Mutex.into_inner(move out) }
+    scope {
+        let heart = fork { beat(fd, out) }
+        defer heart.cancel()
+        let talk = Talk { into: p.into, parts: Map.new() }
+        let intro = meet(fd, out, mut talk)?
+        let files = listed(intro)?
+        let what = words([g.name.clone() for g in files.values()])
+        let size: u64 = 0
+        for g in files.values() { size = size.saturating_add(g.size) }
+        let yes = files.len() > 0 && ask(if p.name.is_empty() { HIDDEN } else { p.name }, what, p.pin, size)
+        share(fd, out, offline(2, 3, put([(1, .N { it: if yes { 1 } else if files.len() == 0 { 4 } else { 2 } })])))?
+        if !yes { farewell(fd); fail Broken { why: if files.len() == 0 { "something that is not a file" } else { "refused" } } }
+        errdefer cancel(fd, out)
+        let part = "$to.part"
+        std.sys.Fs.create_dir(part)?
+        errdefer { let _: Option<()> = try std.sys.Fs.remove_tree(part) }
+        let names = take(fd, out, move talk, move files, part, went, mark)?
+        std.sys.Fs.rename(part, to)?
+        let _: Option<()> = try tell(fd, out, offline(6, 7, []))
+        farewell(fd)
+        ["$to/$n" for n in names]
+    }
+}
+
+pub const HIDDEN: str = "a hidden device"
+
+pub struct Item { pub path: str, pub name: str, pub size: u64 }
+
+priv fn gather(mut out: Vec<Item>, path: str, name: str, s: std.sys.Stat, skip: str -> bool) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    if s.kind is .File {
+        if out.len() >= FILES { fail Broken { why: "more than $FILES files at once" } }
+        out.push(Item { path: path.clone(), name: name.clone(), size: s.len })
+    }
+    if s.kind is .Dir {
+        if name.split("/").len() >= DEEP { fail Broken { why: "$name has too many folders inside each other" } }
+        for e in std.sys.Fs.list(path)? { if !samedrop.archive.safe(e.name) || skip(e.name) { continue }; let inside = "$path/${e.name}"; gather(mut out, inside, "$name/${e.name}", std.sys.Fs.stat(inside)?, skip)? }
+    }
+}
+
+pub fn items(paths: Vec<str>, skip: str -> bool) -> Vec<Item> needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let out: Vec<Item> = []
+    let names: Map<str, u64> = Map.new()
+    for p in paths {
+        let flavor = std.path.host_flavor()
+        let name = std.path.file_name_in(flavor, p) ?? std.path.file_name_in(flavor, std.sys.Fs.resolve(p)?) ?? "Files"
+        if !samedrop.archive.safe(name) { fail Broken { why: "$name has a name that other devices refuse" } }
+        let before = out.len()
+        gather(mut out, p, free(mut names, name), std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(p))?, skip)?
+        if out.len() == before { fail Broken { why: "there are no files in $name" } }
+    }
+    out
+}
+
+priv fn mime(name: str) -> (u64, str) {
+    let n = std.text.ascii_lower_str(name)
+    for (end, kind, mime) in [(".png", 1u64, "image/png"), (".jpg", 1u64, "image/jpeg"), (".jpeg", 1u64, "image/jpeg"), (".heic", 1u64, "image/heic"), (".gif", 1u64, "image/gif"), (".mp4", 2u64, "video/mp4"), (".mov", 2u64, "video/quicktime"), (".mp3", 4u64, "audio/mpeg"), (".pdf", 5u64, "application/pdf")] { if n.ends_with(end) { return (kind, mime.clone()) } }
+    (0, "application/octet-stream")
+}
+
+priv fn cancelled(frame: [u8]) -> bool fails { Broken } {
+    let v = bin(frame, 2)?
+    if num(v, 1)? != 3 { return false }
+    let t = bin(v, 4)?
+    num(t, 1)? == 2 || num(bin(bin(bin(t, 3)?, 3)?, 2)?, 1)? == 6
+}
+
+priv fn give(fd: std.os.Fd, out: std.sync.Mutex<Lane>, move into: Lane, items: Vec<Item>, sure: () -> bool, went: u64 -> bool) needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.tasks.Timeout, std.os.Errno, Broken } {
+    let talk = Talk { into, parts: Map.new() }
+    let ids: Vec<u64> = []
+    let list: Vec<(u32, Part)> = []
+    for i in items {
+        let id = number()?
+        let ((folder, name), (kind, mime)) = (apart(i.name), mime(i.name))
+        ids.push(id)
+        let about: Vec<(u32, Part)> = [(1, text(name)), (2, .N { it: kind }), (3, .N { it: id }), (4, .N { it: i.size }), (5, text(mime)), (6, .N { it: number()? })]
+        if !folder.is_empty() { about.push((7, text(folder))) }
+        list.push((1, .B { it: put(about) }))
+    }
+    let intro = offline(1, 2, put(list))
+    if intro.len() > MOST { fail Broken { why: "too many files with long names at once" } }
+    introduce(fd, out)?
+    let (asked, end) = (false, samedrop.wire.within(PATIENCE))
+    loop {
+        let next = hear(fd, mut talk, Map.new(), end) catch { std.tasks.Timeout { .. } => fail Broken { why: "nobody answered" }, _ => ? }
+        if next is .Message { it } {
+            let m = bin(it, 2)?
+            match num(m, 1)? {
+                3 => share(fd, out, offline(4, 5, put([(1, .N { it: 3 })])))?,
+                4 => if !asked { asked = true; share(fd, out, intro)? },
+                2 => { let said = num(bin(m, 3)?, 1)?; if said == 1 && asked { break }; fail Broken { why: match said { 2 => "refused", 3 => "no space on the other device", 5 => "nobody answered", _ => "the other device cannot take this" } } }
+                6 => fail Broken { why: "the other side cancelled" },
+                _ => {}
+            }
+        }
+    }
+    if !sure() { cancel(fd, out); fail Broken { why: "the code was not confirmed" } }
+    let (sent, all, shown) = (0u64, 0u64, 0u64)
+    for i in items { all = all.saturating_add(i.size) }
+    for n in 0..items.len() {
+        let i = items[n]
+        let file = std.sys.Fs.open(i.path, .Read)?
+        defer std.sys.Fs.close_quiet(move file)
+        let at: u64 = 0
+        while at < i.size {
+            let b = std.bytes.Bytes.new()
+            let got = std.sys.Fs.read_at(file, at, std.num.min(CHUNK, i.size - at), mut b) catch { std.sys.IoError { kind, .. } => fail std.sys.IoError { kind, path: i.path.clone() } }
+            if got == 0 { fail Broken { why: "a file became shorter while sending" } }
+            while samedrop.wire.waiting(fd) { if cancelled(unwrap(mut talk.into, read(fd, samedrop.wire.within(PATIENCE))?.view_of())?)? { fail Broken { why: "the other side cancelled" } } }
+            tell(fd, out, piece(ids[n], 2, i.size, at, false, b.view_of(), i.name))?
+            at += got
+            sent += got
+            if !step(sent, all, mut shown, went) { cancel(fd, out); fail Broken { why: "cancelled" } }
+        }
+        tell(fd, out, piece(ids[n], 2, i.size, at, true, [], i.name))?
+    }
+    let _: Option<()> = try tell(fd, out, offline(6, 7, []))
+    let end = samedrop.wire.within(15)
+    loop {
+        let m: Option<Vec<u8>> = try { unwrap(mut talk.into, read(fd, end)?.view_of())? }
+        let f = m ?? { return }
+        if cancelled(f) ?? false { fail Broken { why: "the other side cancelled" } }
+    }
+}
+
+pub fn send(fd: std.os.Fd, me: str, kind: u8, items: Vec<Item>, sure: () -> bool, went: u64 -> bool, code: str -> ()) needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Fs, std.tasks.Tasks, std.sys.Clock } fails { std.sys.IoError, std.tasks.Timeout, std.os.Errno, Broken } {
+    let p = greet(fd, me, kind)?
+    code(p.pin)
+    let out = std.sync.Mutex.new(p.out)
+    defer { let _ = std.sync.Mutex.into_inner(move out) }
+    scope {
+        let heart = fork { beat(fd, out) }
+        defer heart.cancel()
+        give(fd, out, p.into, items, sure, went)?
+    }
+}
+
+pub fn sign(name: str, kind: u8) -> (str, Vec<u8>) needs { std.sys.Random } fails { std.os.Errno } {
+    let id: Vec<u8> = [0x23]
+    id.push_str(std.enc.hex_str(std.sys.Random.bytes(2)?))
+    id.push_bytes([0xfc, 0x9f, 0x5e, 0, 0])
+    let note = "n=${std.enc.base64_str(about(name, kind, std.sys.Random.bytes(16)?), .UrlNoPad)}"
+    let txt: Vec<u8> = [note.len().to_u8()]
+    txt.push_str(note)
+    (std.enc.base64_str(id, .UrlNoPad), txt)
+}
+
+test "a changed, repeated or skipped message is refused, and the code is Chromium's" {
+    assert pin([]) == "0000" && pin([1]) == "0001" && pin([255]) == "0001" && pin([1, 1, 1]) == "0993" && pin(Vec.filled(32, 200u8)) == "5476"
+    let (out, into) = (lane(Vec.filled(32, 1u8), "client")?, lane(Vec.filled(32, 1u8), "client")?)
+    let first = wrap(mut out, Vec.filled(16, 2u8), "one")?
+    let second = wrap(mut out, Vec.filled(16, 3u8), "two")?
+    let bad = first.clone()
+    bad[20] = bad[20] ^ 1
+    assert (try unwrap(mut into, bad)).is_err()
+    assert unwrap(mut into, first)? == std.bytes.of_str("one")
+    assert (try unwrap(mut into, first)).is_err()
+    let late = lane(Vec.filled(32, 1u8), "client")?
+    assert (try unwrap(mut late, second)).is_err()
+}
+
+test "files go from one side to the other, and nothing stays when the person says no" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let base = "${std.sys.temp_dir()}/quick-${std.enc.hex_str(std.sys.Random.bytes(6)?)}"
+        std.sys.Fs.create_dir(base)?
+        defer { let _: Option<()> = try std.sys.Fs.remove_tree(base) }
+        let big = Vec.filled(1_300_000, 7u8)
+        std.sys.Fs.write_atomic("$base/a", big)?
+        std.sys.Fs.write_atomic("$base/b", [])?
+        let huge = std.sys.Fs.open("$base/huge", .CreateNew)?
+        defer std.sys.Fs.close_quiet(move huge)
+        std.sys.Fs.truncate(huge, 60_000_000)?
+        let items: Vec<Item> = [Item { path: "$base/a", name: "ü.png", size: big.len() }, Item { path: "$base/b", name: "ü.png", size: 0 }]
+        std.sys.Fs.write_atomic("$base/stuck.part", [])?
+        std.sys.Fs.make_dir_all("$base/trip/day 1/none")?
+        std.sys.Fs.write_atomic("$base/trip/day 1/ü", "ab")?
+        std.sys.Fs.symlink("$base/a", "$base/trip/link")?
+        if !(std.os.target() is .Windows) { std.sys.Fs.write_atomic("$base/trip/Icon\r", [])?; let odd: Option<Vec<Item>> = try samedrop.quick.items(["$base/trip/Icon\r"], { _ => false }); assert odd is .None }
+        std.sys.Fs.symlink("$base/a", "$base/direct")?
+        for i in samedrop.quick.items(["$base/trip", "$base/direct"], { n => n == "none" })? { items.push(i.clone()) }
+        for (case, end) in [("good", ""), ("refused", "refused"), ("stuck", "the other side cancelled"), ("unsure", "the code was not confirmed"), ("stopped", "cancelled"), ("left", "the other side cancelled"), ("early", "the other side cancelled"), ("unreadable", base.clone())] {
+            let (to, good) = ("$base/$case", case == "good")
+            let marks = std.sync.Mutex.new(Vec<u64>.new())
+            defer { let _ = std.sync.Mutex.into_inner(move marks) }
+            let sending: Vec<Item> = if case == "unreadable" { [Item { path: base.clone(), name: "a", size: 1 }, Item { path: base.clone(), name: "b", size: 1 }] } else if case == "early" { [Item { path: "$base/huge", name: "a", size: 60_000_000 }] } else { items.clone() }
+            let door = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+            defer std.sys.Net.close_quiet(move door)
+            let port = std.sys.Net.local_port(door)?
+            scope {
+                let guest = fork {
+                    let why = ""
+                    try {
+                        let fd = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, port), .None)?
+                        defer std.sys.Net.close_quiet(move fd)
+                        send(fd, "Me", 3, sending, { => case != "unsure" }, { at => std.sync.Mutex.with(marks) { mut m => m.push(at) }; if case == "early" { std.sys.Clock.sleep(std.time.millis(40)) }; case != "stopped" || at < 50 }) { _ => }?
+                    } catch { Broken { why: said } => why = said, std.sys.IoError { path, .. } => why = path, _ => why = "lost" }
+                    why
+                }
+                let got: Option<Vec<str>> = try {
+                    let fd = std.sys.Net.accept(door)?
+                    defer std.sys.Net.close_quiet(move fd)
+                    receive(fd, to, { who, what, code, size => (size == 2 || size > 2 * big.len()) && case != "refused" && who == "Me" && what == (if case == "unreadable" { "2 files" } else if case == "early" { "a" } else { "4 files" }) && code.len() == 4 }, { at => std.sync.Mutex.with(marks) { mut m => m.push(at) }; case != "early" && (case != "left" || at < 50) }) { _ => }?
+                }
+                let sent = guest.join_ok()
+                let seen = std.sync.Mutex.with(marks) { mut m => m.clone() }
+                assert !good || (seen.count({ p => p == 100 }) == 2 && seen.len() > 6)
+                assert sent == end && got is .Some(_) == good
+            }
+            if good { assert std.sys.Fs.read("$to/ü.png")? == big && std.sys.Fs.read("$to/2 ü.png")?.is_empty() && std.sys.Fs.read_text("$to/trip/day 1/ü")? == "ab" && std.sys.Fs.read("$to/direct")? == big && std.sys.Fs.list("$to/trip")?.len() == 1 } else { assert (try std.sys.Fs.stat(to)).is_err() }
+        }
+    }
+}
+
+
+priv fn changes(fd: std.os.Fd) needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock } fails { std.sys.IoError, std.tasks.Timeout, std.os.Errno, Broken } {
+    let p = answer(fd)?
+    let out = std.sync.Mutex.new(p.out)
+    defer { let _ = std.sync.Mutex.into_inner(move out) }
+    let talk = Talk { into: p.into, parts: Map.new() }
+    let files = listed(meet(fd, out, mut talk)?)?
+    share(fd, out, offline(2, 3, put([(1, .N { it: 1 })])))?
+    loop { if hear(fd, mut talk, files, samedrop.wire.within(5))? is .Data { last, .. } { if last { break } } }
+    tell(fd, out, offline(3, 4, put([(1, .N { it: 2 })])))?
+    farewell(fd)
+}
+
+test "a receiver that cancels after the last byte did not get the files" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let path = "${std.sys.temp_dir()}/quick-${std.enc.hex_str(std.sys.Random.bytes(6)?)}"
+        std.sys.Fs.write_atomic(path, "x")?
+        defer { let _: Option<()> = try std.sys.Fs.remove(path) }
+        let door = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move door)
+        let port = std.sys.Net.local_port(door)?
+        let why = ""
+        scope {
+            let host = fork { let _: Option<()> = try { let fd = std.sys.Net.accept(door)?; defer std.sys.Net.close_quiet(move fd); changes(fd)? } }
+            let _: Option<()> = try {
+                let fd = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, port), .None)?
+                defer std.sys.Net.close_quiet(move fd)
+                send(fd, "Me", 3, [Item { path: path.clone(), name: "x", size: 1 }], { => true }, { _ => true }) { _ => } catch { Broken { why: said } => why = said, _ => {} }
+            }
+            host.join_ok()
+        }
+        assert why == "the other side cancelled"
+    }
+}
+
+priv fn intro(files: Vec<(str, str)>) -> Vec<u8> {
+    let id: u64 = 0
+    put([(1, .B { it: put([(1, text(f.1)), (3, .N { it: { id += 1; id } }), (4, .N { it: 1 }), (7, text(f.0))]) }) for f in files])
+}
+
+test "a folder from outside stays inside, and a file never takes the place of a folder" {
+    for bad in ["..", "a/../..", "a\\..\\..\\b", "a/./b", "a\nb", "${"a/".repeat(32)}a", "a".repeat(766)] { assert (try listed(intro([(bad.clone(), "x")]))).is_err() }
+    let got: Vec<str> = [g.name.clone() for g in listed(intro([("/etc//", "x"), ("c\\d", "x"), ("", "A"), ("a", "x"), ("a", "X"), ("", "2 a"), ("2 A", "y"), ("", "Ö"), ("ö", "x")]))?.values()]
+    got.sort()
+    assert got == ["2 2 a", "2 A/y", "2 Ö", "3 A", "a/2 X", "a/x", "c/d/x", "etc/x", "ö/x"]
+    assert words(["a/x", "a/b/y"]) == "the folder a with 2 files" && words(["a/x"]) == "the folder a with 1 file" && words(["a/x", "ab/y"]) == "2 files" && words(["x"]) == "x"
+}
+
+test "a file name cannot reach a device or a hidden stream on Windows" {
+    for (name, safe) in [("a.txt:evil", "a.txt_evil"), ("CON", "_CON"), ("nul .txt", "_nul .txt"), ("COM1.log", "_COM1.log"), ("LPT²", "_LPT²"), ("end. .", "end"), ("...", "_"), ("a?.txt", "a_.txt"), ("com.txt", "com.txt"), ("ü.jpg", "ü.jpg")] { assert tame(name) == safe }
+}

@@ -28,8 +28,8 @@ jobs:
         run: apt-get update -qq && apt-get install -yqq --no-install-recommends clang lld curl ca-certificates git
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: sh .github/blood.sh
-      - run: blood check core/ cli/ app/ tools/ film/
-      - run: for file in core/*_tests.blood cli/*_tests.blood app/keyboard_tests.blood app/model_tests.blood app/words_tests.blood; do blood test $file --engine native; done
+      - run: blood check core/ drop/ cli/ app/ tools/ film/
+      - run: for file in drop/aes.blood drop/apple.blood drop/archive.blood drop/cert.blood drop/ask.blood drop/code.blood drop/guard.blood drop/plist.blood drop/quick.blood drop/wake.blood drop/wire.blood drop/words.blood core/*_tests.blood cli/*_tests.blood app/keyboard_tests.blood app/model_tests.blood app/words_tests.blood; do blood test $file --engine native; done
       - if: runner.os == 'macOS'
         run: blood test samebox.app --engine native
       - run: blood test samebox.engine -k "no version is lost" --engine native --release --seeds 0:2000

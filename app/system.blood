@@ -83,7 +83,7 @@ fn tell(title: str, body: str) needs { ui.desktop.Host, std.sys.Process } {
     if std.os.target() is .MacOs { let _ = try ui.desktop.notify(ui.desktop.Notification { title: title.clone(), body: body.clone() }); return }
     if samebox.config.windows() { return }
     let send = std.sys.command("notify-send")
-    send.args = ["--app-name=Samebox", "--", title.clone(), body.clone()]
+    send.args = ["--app-name=Samebox", "--", title.clone(), body.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")]
     send.timeout_ns = 1_000_000_000
     let _: Option<std.sys.Output> = try std.sys.Process.run(send)
 }

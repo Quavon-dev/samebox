@@ -3,5 +3,5 @@ Package {
     version: "1.0.0"
     caps: [.Fs, .Net, .Stdio, .Env, .Clock, .Random, .Scheduler, .Process]
     ffi: Ffi { symbols: ["dispatch_*", "nw_*", "socket", "connect", "read", "write", "shutdown", "close", "_Block_copy"], macos: Link { frameworks: ["Network"] } }
-    deps: [Dep { name: "objc", source: .Blood, allow_ffi: true }, Dep { name: "watch", source: .Blood, caps: [.Clock, .Env, .Fs], allow_ffi: true }, Dep { name: "walk", source: .Blood, caps: [.Env, .Fs], allow_ffi: true }]
+    deps: [Dep { name: "samedrop", caps: [.Fs, .Net, .Stdio, .Env, .Clock, .Random, .Scheduler, .Process], allow_ffi: true }, Dep { name: "objc", source: .Blood, allow_ffi: true }, Dep { name: "watch", source: .Blood, caps: [.Clock, .Env, .Fs], allow_ffi: true }, Dep { name: "walk", source: .Blood, caps: [.Env, .Fs], allow_ffi: true }]
 }

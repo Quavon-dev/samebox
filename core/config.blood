@@ -24,7 +24,7 @@ pub struct Saved {
 }
 
 @derive(std.Json)
-pub struct Config { pub device: str, pub name: str, pub boxes: Vec<Saved>, pub updates: bool = false }
+pub struct Config { pub device: str, pub name: str, pub boxes: Vec<Saved>, pub updates: bool = false, pub near: str = "" }
 
 pub struct Bad { pub why: str }
 

@@ -458,6 +458,69 @@ priv fn by_phone(d: samebox.tools.rig.Computer)
     check(std.sys.Fs.list(into)?.len() == 3, "a cancelled phone left something behind")?
 }
 
+priv fn asked(c: samebox.tools.rig.Computer) -> samebox.control.Transfer needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError, samebox.tools.rig.Broken } {
+    for _ in 0..200 {
+        let all = c.ask("status", "", "", "window")?.transfers
+        if !all.is_empty() { return all[0].clone() }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    fail samebox.tools.rig.Broken { why: "${c.name} was not asked" }
+}
+
+priv fn ended(c: samebox.tools.rig.Computer, id: u64, state: str) needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError, samebox.tools.rig.Broken } {
+    let t = transfer(c, id)?
+    for _ in 0..300 { if t.over() { break }; std.sys.Clock.sleep(std.time.millis(50)); t = transfer(c, id)? }
+    check(t.state == state, "on ${c.name} this should be $state: ${std.json.encode(t)}")?
+}
+
+priv fn nearby(d: samebox.tools.rig.Computer, e: samebox.tools.rig.Computer)
+    needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.os.Errno, samebox.tools.rig.Broken } {
+    say("a computer nearby is found by its name and asked before anything arrives")
+    let (out, into, name) = ("${d.root}/gift", "${e.root}/nearby", "e2e ${std.enc.hex_str(std.sys.Random.bytes(4)?)}")
+    fill("$out/Trip")?
+    std.sys.Fs.remove("$out/Trip/run.sh")?
+    write("$out/note.txt", "read me")?
+    std.sys.Fs.make_dir_all(into)?
+    write("$into/note.txt", "mine")?
+    let _ = e.ask("computer", "", "", name)?
+    let _ = e.ask("nearby", "", into, "on")?
+    let to = ""
+    for _ in 0..300 {
+        for o in d.ask("nearby", "", "", "")?.nearby { if o.name == name { to = o.id.clone() } }
+        if !to.is_empty() { break }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    check(!to.is_empty(), "$name was not found nearby")?
+    let one = d.ask("give", "", to, std.json.encode<Vec<str>>(["$out/Trip", "$out/note.txt"]))?.transfers[0].id
+    let question = asked(e)?
+    check(std.sys.Fs.list(into)?.len() == 1 && question.code == transfer(d, one)?.code, "something arrived before the answer, or the codes differ")?
+    let _ = e.ask("accept", "", "", "${question.id}")?
+    for _ in 0..100 { if transfer(d, one)?.state == "comparing" { break }; std.sys.Clock.sleep(std.time.millis(50)) }
+    check(transfer(d, one)?.state == "comparing" && transfer(d, one)?.moved == 0, "something was sent before the codes were compared")?
+    let _ = d.ask("accept", "", "", "$one")?
+    ended(e, question.id, "done")?
+    ended(d, one, "done")?
+    check(samebox.tools.rig.tree("$out/Trip")? == samebox.tools.rig.tree("$into/Trip")?, "the folder arrived different")?
+    check(text("$into/note.txt") == "mine" && text("$into/note 2.txt") == "read me" && std.sys.Fs.list(into)?.len() == 3, "a file was overwritten or something was left behind")?
+
+    say("a declined offer leaves nothing, and the next one has to wait")
+    let two = d.ask("give", "", to, std.json.encode<Vec<str>>(["$out/note.txt"]))?.transfers[0].id
+    let _ = e.ask("cancel", "", "", "${asked(e)?.id}")?
+    ended(d, two, "failed")?
+    let three = d.ask("give", "", to, std.json.encode<Vec<str>>(["$out/note.txt"]))?.transfers[0].id
+    ended(d, three, "failed")?
+    check(e.ask("status", "", "", "window")?.transfers.is_empty() && std.sys.Fs.list(into)?.len() == 3, "a declined offer came through")?
+
+    say("an offer that is taken back takes the question with it")
+    let _ = e.ask("nearby", "", into, "on")?
+    let four = d.ask("give", "", to, std.json.encode<Vec<str>>(["$out/note.txt"]))?.transfers[0].id
+    let last = asked(e)?.id
+    let _ = d.ask("cancel", "", "", "$four")?
+    ended(e, last, "cancelled")?
+    check(std.sys.Fs.list(into)?.len() == 3, "an offer that was taken back left something behind")?
+    let _ = e.ask("nearby", "", "", "off")?
+}
+
 priv fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("- $line\n") }
 
 priv fn kill(c: samebox.tools.rig.Computer) needs { std.sys.Process } fails { std.sys.IoError, samebox.tools.rig.Broken } {
@@ -479,7 +542,7 @@ pub fn main() -> u8 {
         ]
         let why = ""
         for part in 0..2u64 {
-            let wrong = try { for c in all { std.sys.Fs.make_dir_all(c.root)? }; if part == 0 { meet(all[3], all[4])?; hand_over(all[4], all[3], all[0])?; by_phone(all[3])? } else if args.len() == 2 { play(all[0], all[1], all[2])? }; "" } catch {
+            let wrong = try { for c in all { std.sys.Fs.make_dir_all(c.root)? }; if part == 0 { meet(all[3], all[4])?; hand_over(all[4], all[3], all[0])?; by_phone(all[3])?; nearby(all[3], all[4])? } else if args.len() == 2 { play(all[0], all[1], all[2])? }; "" } catch {
                 samebox.tools.rig.Broken { why } => why,
                 std.sys.IoError { path, kind } => "$path: ${kind.message()}",
                 std.os.Errno { .. } => "no random numbers",

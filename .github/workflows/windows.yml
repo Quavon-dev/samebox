@@ -23,7 +23,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: sh .github/blood.sh
       - run: sh .github/windows.sh
-      - run: blood check core/ cli/ app/ tools/ film/ vendor/desktop/
+      - run: blood check core/ drop/ cli/ app/ tools/ film/ vendor/desktop/
       - id: build
         run: |
           mkdir -p dist out
@@ -38,7 +38,7 @@ jobs:
           path: out/*.zip
       - run: |
           bad=0
-          for file in core/*_tests.blood cli/*_tests.blood app/*_tests.blood; do blood test $file --engine native || bad=1; done
+          for file in drop/aes.blood drop/apple.blood drop/archive.blood drop/cert.blood drop/ask.blood drop/code.blood drop/guard.blood drop/plist.blood drop/quick.blood drop/wake.blood drop/wire.blood drop/words.blood core/*_tests.blood cli/*_tests.blood app/*_tests.blood; do blood test $file --engine native || bad=1; done
           blood test samebox.engine -k "no version is lost" --engine native --release --seeds 0:2000 || bad=1
           exit $bad
       - if: ${{ !cancelled() && steps.build.outcome == 'success' }}

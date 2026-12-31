@@ -5,9 +5,9 @@ namespace samebox.app
 @derive(Copy, Eq) enum Sheet { None, Create, Join, Pair, Linked, Offer, Phone, Forget, Reset }
 @derive(Copy, Eq) enum Link { Loading, Starting, Ready, Lost }
 @derive(Copy, Eq) enum Field { Folder, Code, Address, Search, BoxName, Extra, ComputerName, Ticket, Host }
-@derive(Copy, Eq) enum Want { Box, Into, Files, Folder, AirDrop }
+@derive(Copy, Eq) enum Want { Box, Into, Files, Folder, AirDrop, Near, NearFolder }
 
-@derive(Eq) enum About { Status, Events, Transfers, Send, Get, Phone { id: u64 }, Versions { box: str, search: str }, Create, Share, Join, Change { verb: str }, Here { name: str, on: bool }, Restore { path: str }, Resolve { path: str } }
+@derive(Eq) enum About { Status, Events, Transfers, Nearby, Visible, Give, Accept { id: u64 }, Decline, Send, Get, Phone { id: u64 }, Versions { box: str, search: str }, Create, Share, Join, Change { verb: str }, Here { name: str, on: bool }, Restore { path: str }, Resolve { path: str } }
 
 enum Act {
     Ask { about: About, ask: samebox.control.Ask }
@@ -34,6 +34,11 @@ enum Msg {
     Type { field: Field, text: str }
     Submit
     Pick { want: Want }
+    PickFor { id: str, folder: bool }
+    Same { id: u64 }
+    Visible
+    Accept
+    Decline
     Picked { want: Want, paths: Vec<str> }
     Get
     ShowCode { id: u64 }
@@ -84,6 +89,10 @@ struct Model {
     offers: Map<u64, Offer> = Map.new()
     offer: u64 = 0
     getting: u64 = 0
+    nearby: Vec<samebox.control.Near> = []
+    to: str = ""
+    incoming: samebox.control.Transfer = samebox.control.Transfer { id: 0, sending: false, state: "", name: "" }
+    answering: bool = false
     links: Vec<str> = []
     code: str = ""
     until: i64 = 0
@@ -147,6 +156,18 @@ priv fn ask_events(mut m: Model) {
 
 priv fn ask_transfers(mut m: Model) { ask(mut m, .Transfers, "transfers", "", "") }
 
+priv fn ask_nearby(mut m: Model) { ask(mut m, .Nearby, "nearby", "", "") }
+
+priv fn incoming(mut m: Model, asked: Vec<samebox.control.Transfer>) {
+    if asked.is_empty() { m.incoming.state = ""; return }
+    if asked[0].id == m.incoming.id { return }
+    m.incoming = asked[0].clone()
+    m.answering = false
+    m.acts.push(.Tell { title: "${m.incoming.with} wants to send you something", body: "${m.incoming.name}. Open Samebox to accept." })
+}
+
+fn Model.asked(m: Model) -> bool { m.incoming.state == "asking" }
+
 priv fn show_code(mut m: Model, id: u64) {
     let .Some(o) = m.offers.lookup(id) else { return }
     m.offer = id
@@ -168,6 +189,10 @@ priv fn picked(mut m: Model, want: Want, paths: Vec<str>) {
         .Files | .Folder => {
             m.busy = true
             ask(mut m, .Send, "send", "", std.json.encode(paths))
+        }
+        .Near | .NearFolder => {
+            m.busy = true
+            ask(mut m, .Give, "give", m.to, std.json.encode(paths))
         }
         .AirDrop => m.acts.push(.AirDrop { paths: paths.clone() })
     }
@@ -258,15 +283,21 @@ priv fn submit(mut m: Model) {
     }
 }
 
+priv fn decline(mut m: Model) {
+    if !m.asked() { return }
+    ask(mut m, .Decline, "cancel", "", "${m.incoming.id}")
+    m.incoming.state = ""
+}
+
 fn update(mut m: Model, move msg: Msg) {
     match move msg {
         .Tick => {
             if !m.toast.is_empty() && m.now - m.toast_at >= TOAST_SECONDS { m.toast = "" }
             if m.sheet == .Linked && m.now - m.linked_at >= 3 { m.sheet = .None }
             if m.link == .Lost { return }
-            ask(mut m, .Status, "status", "", "")
+            ask(mut m, .Status, "status", "", "window")
             if m.page == .Box && m.tab == .Activity && m.link == .Ready && !m.box.is_empty() { ask_events(mut m) }
-            if m.link == .Ready && (m.page == .Send || m.moving()) { ask_transfers(mut m) }
+            if m.link == .Ready { if m.page == .Send { ask_nearby(mut m) } else if m.moving() { ask_transfers(mut m) } }
         }
         .Readable { .. } => {}
         .Select { box } => select(mut m, box)
@@ -281,12 +312,29 @@ fn update(mut m: Model, move msg: Msg) {
         .ShowSend => {
             m.page = .Send
             m.problem = ""
-            ask_transfers(mut m)
+            ask_nearby(mut m)
         }
         .Open { sheet } => open_sheet(mut m, sheet)
-        .Close => {
+        .Close => if m.asked() { decline(mut m) } else {
             m.sheet = .None
             m.problem = ""
+        }
+        .Accept => if m.asked() && !m.answering {
+            m.answering = true
+            ask(mut m, .Accept { id: m.incoming.id }, "accept", "", "${m.incoming.id}")
+        }
+        .Same { id } => ask(mut m, .Accept { id }, "accept", "", "$id")
+        .Decline => decline(mut m)
+        .Visible => if !m.busy {
+            m.problem = ""
+            let on = m.status.near.is_empty()
+            m.busy = true
+            ask(mut m, .Visible, "nearby", if on { full_path(m.form.into, m.home) } else { "" }, if on { "on" } else { "off" })
+        }
+        .PickFor { id, folder } => if !m.busy {
+            m.problem = ""
+            m.to = move id
+            m.acts.push(.Pick { want: if folder { .NearFolder } else { .Near } })
         }
         .Type { field, text } => match field {
             .Folder => m.form.folder = move text
@@ -387,6 +435,7 @@ priv fn watch_clashes(mut m: Model) {
 priv fn take_status(mut m: Model, move reply: samebox.control.Reply) {
     m.link = .Ready
     m.status = move reply
+    incoming(mut m, m.status.transfers.clone())
     watch_clashes(mut m)
     if m.index() is .None && !(m.box.is_empty() && m.status.boxes.is_empty()) {
         if m.sheet == .Pair || m.sheet == .Forget || m.sheet == .Reset { m.sheet = .None }
@@ -411,6 +460,7 @@ priv fn take_status(mut m: Model, move reply: samebox.control.Reply) {
 }
 
 priv fn take_transfers(mut m: Model, move all: Vec<samebox.control.Transfer>) {
+    for t in all { if t.state == "comparing" && !(m.transfers.any { o => o.id == t.id && o.state == t.state }) { m.acts.push(.Tell { title: "${t.with} accepted", body: "Does it show the code ${t.code} too? Confirm in Samebox, then it is sent." }) } }
     m.transfers = move all
     m.transfers.sort_by { a, b => b.id.cmp(a.id) }
     for t in m.transfers {
@@ -433,13 +483,18 @@ priv fn take_events(mut m: Model, move events: Vec<samebox.control.Event>) {
 
 priv fn outrun(m: Model, about: About) -> bool {
     if about is .Phone { id } { if m.sheet == .Offer && m.offer == id { return false } }
-    m.sheet != .None && about is .Send | .Get | .Phone { .. }
+    m.sheet != .None && about is .Send | .Get | .Give | .Phone { .. }
 }
 
 fn receive(mut m: Model, move about: About, move reply: samebox.control.Reply) {
-    let quiet = about is .Status | .Events | .Transfers | .Versions { .. }
+    let quiet = about is .Status | .Events | .Transfers | .Nearby | .Decline | .Versions { .. }
     let late = outrun(m, about)
-    if !quiet && !late { m.busy = false }
+    if about is .Accept { id } && !reply.error.is_empty() {
+        if id == m.incoming.id { m.incoming.state = "" }
+        say(mut m, reply.error)
+        return
+    }
+    if !quiet && !late && !(about is .Accept { .. }) { m.busy = false }
     if !reply.error.is_empty() {
         if quiet || (about is .Share && m.sheet != .Pair) { return }
         if late || (m.sheet == .None && m.page != .Send) { say(mut m, reply.error) } else { m.problem = reply.error.clone() }
@@ -449,6 +504,17 @@ fn receive(mut m: Model, move about: About, move reply: samebox.control.Reply) {
         .Status => take_status(mut m, move reply)
         .Events => take_events(mut m, move reply.events)
         .Transfers => take_transfers(mut m, move reply.transfers)
+        .Nearby | .Visible => {
+            m.nearby = reply.nearby.clone()
+            m.status.near = reply.near.clone()
+            take_transfers(mut m, move reply.transfers)
+        }
+        .Give | .Decline => ask_transfers(mut m)
+        .Accept { id } => {
+            if id == m.incoming.id { m.incoming.state = "" }
+            m.page = .Send
+            ask_transfers(mut m)
+        }
         .Send => {
             let id = reply.transfers[0].id
             m.offers.insert(id, Offer { code: reply.value.clone(), until: reply.until })
@@ -512,6 +578,8 @@ fn unanswered(mut m: Model, about: About) {
                 m.transfers = []
                 m.offers = Map.new()
                 m.getting = 0
+                m.nearby = []
+                m.incoming.state = ""
                 if m.sheet == .Offer || m.sheet == .Phone { m.sheet = .None }
                 m.acts.push(.Start)
             }
@@ -520,7 +588,8 @@ fn unanswered(mut m: Model, about: About) {
         }
         return
     }
-    if about is .Events | .Transfers | .Versions { .. } || (about is .Share && m.sheet != .Pair) { return }
+    if about is .Events | .Transfers | .Nearby | .Decline | .Versions { .. } || (about is .Share && m.sheet != .Pair) { return }
+    if about is .Accept { .. } { m.answering = false; say(mut m, "Samebox did not answer. Try again."); return }
     let late = outrun(m, about)
     if !late { m.busy = false }
     let why = "Samebox did not answer. Try again."
