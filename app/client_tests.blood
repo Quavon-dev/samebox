@@ -6,22 +6,44 @@ fn say_bytes(fd: std.os.Fd, text: str) needs { std.sys.Net } fails { std.sys.IoE
     let _ = std.sys.Net.send_from(fd, b, 0)?
 }
 
+fn small_dir() -> std.r#test.TempDir needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    if samebox.config.windows() { std.r#test.TempDir.with_prefix("samebox-app")? } else { std.r#test.TempDir.new_in("/tmp", "samebox-app")? }
+}
+
+fn hear(peer: std.os.Fd, ending: str) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let heard = std.bytes.Bytes.new()
+    while !(heard.to_str() ?? "").ends_with(ending) { if std.sys.Net.recv(peer, mut heard)? == 0 { break } }
+    (heard.to_str() ?? "").clone()
+}
+
+fn question(peer: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let heard = hear(peer, "}\n")?
+    if samebox.config.windows() && heard.len() > 65 && heard.byte(64) == '\n' { heard[65..heard.len()].clone() } else { heard }
+}
+
+fn answered(mut c: Call) -> Answer needs { std.sys.Net, std.sys.Clock } {
+    let until = std.sys.Clock.now() + 5_000_000_000
+    loop {
+        let a = c.pull()
+        if !(a is .Waiting) || std.sys.Clock.now() > until { return a }
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
+}
+
 fn status_ask() -> samebox.control.Ask { samebox.control.Ask { verb: "status", box: "", path: "", value: "" } }
 
 test "a question is one line and the answer may come in pieces" {
     provide { std.sys.Host } {
-        let dir = std.r#test.TempDir.new_in("/tmp", "samebox-app")?
+        let dir = small_dir()?
         defer std.r#test.TempDir.close_quiet(move dir)
         let path = std.path.join(std.r#test.TempDir.path(dir), "c.sock")
-        let listener = std.sys.Unix.listen(path, 4)?
+        let listener = samebox.control.listen(path, "")?
         defer std.sys.Net.close_quiet(move listener)
         let c = call(path, .Status, status_ask(), 100)?
         defer Call.close(move c)
-        let peer = std.sys.Unix.accept(listener)?
+        let peer = std.sys.Net.accept(listener)?
         defer std.sys.Net.close_quiet(move peer)
-        let heard = std.bytes.Bytes.new()
-        let _ = std.sys.Net.recv(peer, mut heard)?
-        assert (heard.to_str() ?? "") == "{\"verb\":\"status\",\"box\":\"\",\"path\":\"\",\"value\":\"\",\"pass\":\"\"}\n"
+        assert question(peer)? == "{\"verb\":\"status\",\"box\":\"\",\"path\":\"\",\"value\":\"\",\"pass\":\"\"}\n"
         assert c.pull() is .Waiting
         let r = samebox.control.Reply.new()
         r.name = "Büro \"1\"\n"
@@ -29,27 +51,28 @@ test "a question is one line and the answer may come in pieces" {
         say_bytes(peer, line[0..20])?
         assert c.pull() is .Waiting
         say_bytes(peer, "${line[20..line.len()]}\n")?
-        assert c.pull() is .Whole { reply } && reply.name == "Büro \"1\"\n"
+        assert answered(mut c) is .Whole { reply } && reply.name == "Büro \"1\"\n"
         assert c.until == 110
     }
 }
 
 test "nonsense and an early goodbye are both broken" {
     provide { std.sys.Host } {
-        let dir = std.r#test.TempDir.new_in("/tmp", "samebox-app")?
+        let dir = small_dir()?
         defer std.r#test.TempDir.close_quiet(move dir)
         let path = std.path.join(std.r#test.TempDir.path(dir), "c.sock")
-        let listener = std.sys.Unix.listen(path, 4)?
+        let listener = samebox.control.listen(path, "")?
         defer std.sys.Net.close_quiet(move listener)
         for words in ["not json\n", "{\"error\":", ""] {
             let c = call(path, .Join, status_ask(), 100)?
             defer Call.close(move c)
             assert c.until == 140
-            let peer = std.sys.Unix.accept(listener)?
+            let peer = std.sys.Net.accept(listener)?
             errdefer std.sys.Net.close_quiet(move peer)
+            let _ = question(peer)?
             if !words.is_empty() { say_bytes(peer, words)? }
             std.sys.Net.close_quiet(move peer)
-            assert c.pull() is .Broken
+            assert answered(mut c) is .Broken
         }
     }
 }
@@ -86,9 +109,7 @@ test "the question waits until the service has proven itself" {
             while !broken && c.line.len() > 0 { broken = c.pull() is .Broken; std.sys.Clock.sleep(std.time.millis(2)) }
             assert broken != asked
             if !asked { assert std.sys.Net.readable(peer)? == 0; continue }
-            let heard = std.bytes.Bytes.new()
-            let _ = std.sys.Net.recv(peer, mut heard)?
-            assert (heard.to_str() ?? "") == "question"
+            assert hear(peer, "question")? == "question"
         }
     }
 }

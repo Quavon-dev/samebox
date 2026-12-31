@@ -259,10 +259,17 @@ pub fn main() -> u8 {
             samebox.tools.rig.Computer.new(args[0], args[1], "c", 47720), samebox.tools.rig.Computer.new(args[0], args[1], "d", 47820),
             samebox.tools.rig.Computer.new(args[0], args[1], "e", 47920).near(47821),
         ]
-        let why = try { for c in all { std.sys.Fs.make_dir_all(c.root)? }; meet(all[3], all[4])?; play(all[0], all[1], all[2])?; "" } catch {
-            samebox.tools.rig.Broken { why } => why,
-            std.sys.IoError { path, kind } => "$path: ${kind.message()}",
-            std.os.Errno { .. } => "no random numbers",
+        let why = ""
+        for part in 0..2u64 {
+            let wrong = try { for c in all { std.sys.Fs.make_dir_all(c.root)? }; if part == 0 { meet(all[3], all[4])? } else { play(all[0], all[1], all[2])? }; "" } catch {
+                samebox.tools.rig.Broken { why } => why,
+                std.sys.IoError { path, kind } => "$path: ${kind.message()}",
+                std.os.Errno { .. } => "no random numbers",
+            }
+            if !wrong.is_empty() {
+                why = "$why\n$wrong"
+                for c in all { let told: Option<samebox.control.Reply> = try c.ask("doctor", "", "", ""); std.sys.Stdio.eprintln("${c.name}: ${if told is .Some(r) { r.value.clone() } else { "not running" }}") }
+            }
         }
         for c in all { let _ = try c.run(["stop"]) }
         if !why.is_empty() { for c in all { let log: Option<str> = try std.sys.Fs.read_text("${c.home()}/service.log"); if !(log ?? "").is_empty() { std.sys.Stdio.eprintln("${c.name}: ${log ?? ""}") } } }

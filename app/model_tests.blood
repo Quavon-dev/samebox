@@ -8,8 +8,10 @@ fn status(boxes: Vec<str>) -> samebox.control.Reply {
     r
 }
 
+fn home() -> str { if samebox.config.windows() { "C:/Users/sample" } else { "/home/sample" } }
+
 fn ready(boxes: Vec<str>) -> Model {
-    let m = Model { home: "/home/sample", now: 100 }
+    let m = Model { home: home(), now: 100 }
     receive(mut m, .Status, status(boxes))
     m.acts = []
     m
@@ -120,11 +122,11 @@ test "joining needs a folder and a whole code, and sends both once" {
     m.form.address = "100.64.0.2:47320"
     m.form.folder = "Samebox"
     update(mut m, .Submit)
-    assert m.problem == "The folder must start with / or ~/."
+    assert m.problem == (if samebox.config.windows() { "The folder must start with a drive such as C:/ or with ~/." } else { "The folder must start with / or ~/." })
     m.form.folder = "~/Samebox"
     update(mut m, .Submit)
     update(mut m, .Submit)
-    assert asked(m) == ["join work /home/sample/Samebox k7qp-3m9x-tw4c 100.64.0.2:47320"]
+    assert asked(m) == ["join work ${home()}/Samebox k7qp-3m9x-tw4c 100.64.0.2:47320"]
 }
 
 test "a failure shows in the open sheet, or as a passing message" {

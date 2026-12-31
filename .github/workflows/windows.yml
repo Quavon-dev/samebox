@@ -1,90 +1,71 @@
 name: windows
 on:
   push:
-    branches: [windows]
+    branches: [main, windows]
+  pull_request:
+  workflow_call:
 permissions:
   contents: read
 concurrency:
-  group: windows-${{ github.ref }}
+  group: windows-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
-defaults:
-  run:
-    shell: bash
-env:
-  BLOOD_CPU: x86-64
 jobs:
-  test:
+  windows:
     runs-on: windows-2025
     timeout-minutes: 30
+    env:
+      BLOOD_CPU: x86-64
+    defaults:
+      run:
+        shell: bash
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: sh .github/blood.sh
+      - run: sh .github/windows.sh
       - run: blood check
-      - run: |
-          bad=0
-          for part in state control system session world node service engine cli; do
-            echo "== $part"
-            blood test samebox.$part --engine native > part.log 2>&1 || bad=1
-            grep -v "^  pass\|native$" part.log | cut -c1-600 | tail -60 || true
-          done
-          exit $bad
-  app:
-    runs-on: windows-2025
-    timeout-minutes: 30
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: sh .github/blood.sh
-      - run: mkdir -p dist out && sh .github/windows-app.sh dist/samebox-app.exe
-      - if: always()
-        run: blood test samebox.app --engine native 2>&1 | grep -v "^  pass" | cut -c1-600 | tail -60
-      - if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: app
-          path: dist/*.exe
-  try:
-    runs-on: windows-2025
-    timeout-minutes: 30
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: sh .github/blood.sh
-      - run: |
-          mkdir -p dist
-          blood build --release samebox.cli.main -o dist/samebox.exe
-          dist/samebox.exe --version
-          blood build samebox.tools.e2e.main -o dist/e2e.exe
-          mkdir -p "$HOME/e2e"
-          dist/e2e.exe "$(cygpath -m "$PWD/dist/samebox.exe")" "$(cygpath -m "$HOME/e2e")"
-      - if: always()
+      - id: build
         run: |
-          mkdir -p out
-          cp dist/samebox.exe dist/samebox-app.exe
+          mkdir -p dist out
+          blood build --release samebox.cli.main -o dist/samebox.exe
+          blood build --release samebox.app.main -o dist/samebox-app.exe
           blood build samebox.tools.pack.main -o dist/pack.exe
           dist/pack.exe windows dist out
-          cd out && sha256sum --text *.zip > SHA256SUMS && cat SHA256SUMS
-      - if: always()
+          cd out && sha256sum --text *.zip > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: out/*.zip
+      - run: |
+          bad=0
+          for part in state control system session world node service engine cli app; do blood test samebox.$part --engine native || bad=1; done
+          blood test samebox.engine -k "no version is lost" --engine native --release --seeds 0:2000 || bad=1
+          exit $bad
+      - if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          blood build samebox.tools.e2e.main -o dist/e2e.exe
+          powershell -Command "New-NetFirewallRule -DisplayName samebox -Direction Inbound -Action Allow -Program (Resolve-Path dist/samebox.exe) | Out-Null"
+          mkdir -p "$HOME/e2e"
+          dist/e2e.exe "$(cygpath -m "$PWD/dist/samebox.exe")" "$(cygpath -m "$HOME/e2e")"
+      - if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: powershell
         run: |
-          $env:SAMEBOX_FROM = 'file:///' + (Resolve-Path out).Path.Replace('\', '/')
           function ok { if ($LASTEXITCODE -ne 0) { throw "exit code $LASTEXITCODE" } }
-          & ./install.ps1
+          function use($folder) { $env:SAMEBOX_FROM = 'file:///' + (Resolve-Path $folder).Path.Replace('\', '/') }
+          use out
+          Get-Content -Raw install.ps1 | Invoke-Expression
           $samebox = "$env:LOCALAPPDATA\Programs\Samebox\samebox.exe"
           & $samebox --version; ok
           mkdir "$env:USERPROFILE\Box" | Out-Null
           & $samebox share "$env:USERPROFILE\Box"; ok
-          & ./install.ps1
+          Get-Content -Raw install.ps1 | Invoke-Expression
           if (-not (Get-Process samebox)) { throw 'the service did not come back' }
           & $samebox status; ok
           Copy-Item -Recurse out bad
           Add-Content bad\samebox-windows-x64.zip 'x'
-          $env:SAMEBOX_FROM = 'file:///' + (Resolve-Path bad).Path.Replace('\', '/')
+          use bad
           $refused = $false
-          try { & ./install.ps1 } catch { $refused = "$_" -match 'damaged' }
+          try { Get-Content -Raw install.ps1 | Invoke-Expression } catch { $refused = "$_" -match 'damaged' }
           if (-not $refused) { throw 'a damaged download was installed' }
           & $samebox status; ok
           & $samebox stop; ok
-          (Get-Item 'HKCU:\Environment').GetValue('Path', '', 'DoNotExpandEnvironmentNames')
-          Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" | Select-Object Name

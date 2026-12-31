@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+# Blood 0.0.28 cannot build ui.desktop on Windows as a dependency, only as part of the workspace.
 from="$(cygpath "$LOCALAPPDATA")/blood/cache/v1/pkgs"
 blood pkg fetch
 package="$(grep -l 'name: "ui.desktop"' "$from"/*/package.blood | head -1)"
@@ -13,4 +14,3 @@ pins() { grep -E '^ *(commit|hash):' package.lock | sort -u; }
 pins > pins.txt
 blood pkg lock
 if pins | grep -vxFf pins.txt; then echo "a dependency changed" >&2; exit 1; fi
-blood build --release samebox.app.main -o "$1"
