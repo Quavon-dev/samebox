@@ -112,6 +112,14 @@ Any disk that supports hard links and private permissions: APFS, Mac OS Extended
 
 Into the hidden folder `.samebox/history` inside the box, on each computer that received the change. They are removed after 90 days; change that in Settings or with `samebox keep Work 30`. Versions you replace yourself, on your own computer, are not kept there, but the other computers keep them.
 
+## Restored a computer from a backup?
+
+Start Samebox and wait until it says that everything is the same before you change files in a box. It then brings the older files up to date.
+
+Version 1.0 does not notice that a computer went back to an older state. If you change a file there before it has caught up, and another computer has a newer version of the same file, one of the two can replace the other without a conflict copy or a message. The replaced version is then in the history of one of your computers. We are working on a fix.
+
+If you want an old version from the backup back, copy that file into the box after everything is the same.
+
 ## Stop using a box, or Samebox
 
 `samebox forget Work`, or *Stop using this box* in Settings. Every file stays. To forget the history too, delete the hidden folder `.samebox` in it afterwards.
