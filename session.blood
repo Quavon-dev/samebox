@@ -1,0 +1,294 @@
+namespace samebox.session
+
+priv const MAX_FRAME: u64 = 67108864
+priv const PIECE: u64 = 1048576
+priv const HELLO: u64 = 64
+priv const MAX_CALLERS: u64 = 32
+priv const CALLER_PATIENCE: u64 = 5_000_000_000
+priv const SEARCH_TIME: u64 = 5_000_000_000
+priv const SEARCH_PORT: u16 = 47321
+priv const ALPHABET: str = "0123456789abcdefghjkmnpqrstvwxyz"
+
+pub struct Refused { pub why: str }
+
+pub linear struct Session {
+    priv fd: std.os.Fd,
+    priv send_key: [u8; 32],
+    priv recv_key: [u8; 32],
+    priv sent: u64,
+    priv received: u64,
+}
+
+pub fn new_code(random: [u8]) -> str requires random.len == 20 {
+    let out = ""
+    for i in 0..20 {
+        if i > 0 && i % 5 == 0 { out.push("-") }
+        let at = (random[i] & 31).to_u64()
+        out.push(ALPHABET[at..at + 1])
+    }
+    out
+}
+
+pub fn key_of(code: str) -> [u8; 32] fails { Refused } {
+    let plain = std.text.ascii_lower_str(code.replace("-", "").trim())
+    if plain.len() != 20 { fail Refused { why: "a pairing code has 20 letters and digits" } }
+    for i in 0..20 { if !ALPHABET.contains(plain[i..i + 1]) { fail Refused { why: "that pairing code contains an unexpected character" } } }
+    std.crypto.hkdf_sha256_extract("samebox pairing v1", plain)
+}
+
+priv fn beacon(key: [u8; 32], port: u16, random: [u8]) -> str {
+    let body = "samebox2 $port ${std.enc.hex_str(random)}"
+    "$body ${std.enc.hex_str(std.crypto.hmac_sha256(key, "beacon $body"))}"
+}
+
+priv fn beacon_port(key: [u8; 32], text: str) -> Option<u16> {
+    let words = text.split(" ")
+    if words.len() != 4 { return .None }
+    let proof = std.enc.hex_str(std.crypto.hmac_sha256(key, "beacon ${words[0]} ${words[1]} ${words[2]}"))
+    let port = std.num.parse_u64(words[1]) ?? 0
+    if words[0] != "samebox2" || port == 0 || port > 65535 || !std.crypto.ct_eq(proof, words[3]) { return .None }
+    .Some(port.to_u16())
+}
+
+pub fn discover(key: [u8; 32], avoid: Vec<str>) -> Option<std.sys.SocketAddr>
+    needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    let fd = std.sys.bind_udp(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.UNSPECIFIED, SEARCH_PORT))?
+    defer std.sys.Net.close_quiet(move fd)
+    search(fd, key, avoid, SEARCH_TIME)?
+}
+
+priv fn search(fd: std.os.Fd, key: [u8; 32], avoid: Vec<str>, limit: u64) -> Option<std.sys.SocketAddr>
+    needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    let deadline = std.sys.Clock.now() + limit
+    while std.sys.Clock.now() < deadline {
+        let (text, from) = try {
+            with_timeout(std.time.seconds(3)) {
+                let bytes = std.bytes.Bytes.new()
+                let info = std.sys.Net.recv_from(fd, mut bytes, 512)?
+                (bytes.to_str() ?? "", info.addr)
+            }
+        } catch { std.tasks.Timeout {} => return .None, _ => ? }
+        let .Some(port) = beacon_port(key, text) else { continue }
+        if from is .V4 { ip, .. } {
+            let found = std.sys.SocketAddr.v4(ip, port)
+            if !avoid.contains(found.text()) { return .Some(found) }
+        }
+    }
+    .None
+}
+
+priv fn receive(fd: std.os.Fd, count: u64) -> Vec<u8>
+    needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout } {
+    let out = std.bytes.Bytes.new()
+    while out.len() < count {
+        let piece = std.num.min(PIECE, count - out.len())
+        let part = with_timeout(std.time.seconds(10)) {
+            let got = std.bytes.Bytes.with_capacity(piece)
+            while got.len() < piece {
+                if std.sys.Net.recv_upto(fd, mut got, piece - got.len())? == 0 { fail std.sys.io(.UnexpectedEof, "connection") }
+            }
+            got
+        }
+        out.push_bytes(part.view_of())
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn transmit(fd: std.os.Fd, bytes: [u8])
+    needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout } {
+    let at: u64 = 0
+    while at < bytes.len {
+        let end = std.num.min(bytes.len, at + PIECE)
+        with_timeout(std.time.seconds(10)) { std.sys.Net.send(fd, bytes[at..end])? }
+        at = end
+    }
+}
+
+priv fn hello(key: [u8; 32], role: str, public: [u8], seen: [u8]) -> Vec<u8> {
+    let signed = std.bytes.Bytes.new()
+    signed.push_str("samebox hello v1 ")
+    signed.push_str(role)
+    signed.push_bytes(public)
+    signed.push_bytes(seen)
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(public)
+    out.push_bytes(std.crypto.hmac_sha256(key, signed.view_of()))
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn array32(bytes: [u8]) -> [u8; 32] requires bytes.len == 32 {
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32 { out[i] = bytes[i] }
+    out
+}
+
+priv fn verified(key: [u8; 32], role: str, message: Vec<u8>, seen: [u8]) -> [u8; 32] fails { Refused } {
+    if message.len() != HELLO { fail Refused { why: "malformed greeting" } }
+    let public = array32(message.view_of()[0..32])
+    if !std.crypto.ct_eq(hello(key, role, public, seen).view_of(), message.view_of()) {
+        fail Refused { why: "the other computer used a different pairing code" }
+    }
+    public
+}
+
+pub fn greet(move fd: std.os.Fd, key: [u8; 32], random: [u8], caller_hello: Option<Vec<u8>>) -> Session
+    needs { std.sys.Net, std.tasks.Tasks }
+    fails { std.sys.IoError, std.tasks.Timeout, Refused } requires random.len == 32 {
+    errdefer std.sys.Net.close_quiet(move fd)
+    let secret = array32(random)
+    defer std.mem.volatile_zero(mut secret)
+    let mine = std.crypto.x25519_public(secret)
+    let peer: [u8; 32] = [0u8; 32]
+    let hosting = caller_hello is .Some(_)
+    if caller_hello is .Some(message) {
+        peer = verified(key, "join", message, "")?
+        transmit(fd, hello(key, "host", mine, peer))?
+    } else {
+        transmit(fd, hello(key, "join", mine, ""))?
+        let answer = try { receive(fd, HELLO)? } catch {
+            std.sys.IoError { kind: .UnexpectedEof, .. } => fail Refused { why: "the pairing code was not accepted" },
+            _ => ?,
+        }
+        peer = verified(key, "host", answer, mine)?
+    }
+    let shared = std.crypto.x25519_shared(secret, peer) catch { std.crypto.X25519Error.LowOrderPoint => fail Refused { why: "invalid key from the other computer" } }
+    defer std.mem.volatile_zero(mut shared)
+    let info = std.bytes.Bytes.new()
+    info.push_str("samebox session v1")
+    info.push_bytes(if hosting { peer } else { mine })
+    info.push_bytes(if hosting { mine } else { peer })
+    let keys = std.crypto.hkdf_sha256_expand(std.crypto.hkdf_sha256_extract(key, shared), info.view_of(), 64) catch {
+        _ => fail Refused { why: "could not derive keys" },
+    }
+    let from_join = array32(keys.view_of()[0..32])
+    let from_host = array32(keys.view_of()[32..64])
+    Session {
+        fd: move fd,
+        send_key: if hosting { from_host } else { from_join },
+        recv_key: if hosting { from_join } else { from_host },
+        sent: 0, received: 0,
+    }
+}
+
+pub fn close(move s: Session) needs { std.sys.Net } {
+    let Session { fd, .. } = move s
+    std.sys.Net.close_quiet(move fd)
+}
+
+priv fn nonce(count: u64) -> [u8; 12] {
+    let out: [u8; 12] = [0u8; 12]
+    for i in 0..8 { out[4 + i] = (count >> (i * 8)).to_u8() }
+    out
+}
+
+priv fn seal(key: [u8; 32], count: u64, kind: u8, body: [u8]) -> std.bytes.Bytes fails { Refused } {
+    let size = body.len + 17
+    if size > MAX_FRAME { fail Refused { why: "this folder has too many files for the prototype" } }
+    let frame = std.bytes.Bytes.with_capacity(size + 4)
+    frame.push_u32_le(size.to_u32())
+    let plain = std.bytes.Bytes.with_capacity(body.len + 1)
+    plain.push_byte(kind)
+    plain.push_bytes(body)
+    let header = frame.view_of().to_vec()
+    std.crypto.chacha20_poly1305_seal(key, nonce(count), header, plain.view_of(), mut frame) catch {
+        _ => fail Refused { why: "could not encrypt" },
+    }
+    frame
+}
+
+priv fn unseal(key: [u8; 32], count: u64, header: [u8], sealed: [u8]) -> Vec<u8> fails { Refused } {
+    let plain = std.bytes.Bytes.new()
+    std.crypto.chacha20_poly1305_open(key, nonce(count), header, sealed, mut plain) catch {
+        _ => fail Refused { why: "a message failed its security check" },
+    }
+    std.bytes.Bytes.into_vec(move plain)
+}
+
+pub fn send(mut s: Session, kind: u8, body: [u8])
+    needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout, Refused } {
+    let frame = seal(s.send_key, s.sent, kind, body)?
+    s.sent += 1
+    transmit(s.fd, frame.view_of())?
+}
+
+pub fn recv(mut s: Session) -> Vec<u8>
+    needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout, Refused } {
+    let header = receive(s.fd, 4)?
+    let size: u64 = 0
+    for i in 0..4 { size |= header[i].to_u64() << (i * 8) }
+    if size < 17 || size > MAX_FRAME { fail Refused { why: "malformed message" } }
+    let plain = unseal(s.recv_key, s.received, header, receive(s.fd, size)?)?
+    s.received += 1
+    plain
+}
+
+priv linear struct Caller { fd: std.os.Fd, heard: std.bytes.Bytes, since: u64 }
+
+priv fn hang_up(move c: Caller) needs { std.sys.Net } {
+    let Caller { fd, .. } = move c
+    std.sys.Net.close_quiet(move fd)
+}
+
+priv fn ready(listener: std.os.Fd, callers: [Caller]) -> Set<u64> needs { std.sys.Poll } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    let readable = std.sys.Interest.of(.Readable)
+    std.sys.Poll.register_fd(mut poller, listener.borrow(), std.sys.Token { raw: MAX_CALLERS }, readable)?
+    for i in 0..callers.len { std.sys.Poll.register_fd(mut poller, callers[i].fd.borrow(), std.sys.Token { raw: i }, readable)? }
+    let events: Vec<std.sys.PollEvent> = []
+    let _ = std.sys.Poll.wait(mut poller, mut events, .Some(1_000_000_000))?
+    let out: Set<u64> = Set.new()
+    for e in events { let _ = out.insert(e.token.raw) }
+    out
+}
+
+pub fn wait_for_peer(listener: std.os.Fd, key: [u8; 32], port: u16) -> Session
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
+    fails { std.sys.IoError, std.tasks.Timeout, std.os.Errno, std.NotFound, Refused } {
+    let shout = std.sys.Net.socket(.V4, .Datagram)?
+    defer std.sys.Net.close_quiet(move shout)
+    std.sys.Net.set_broadcast(shout, true)?
+    let everyone = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([255u8, 255, 255, 255]), SEARCH_PORT)
+    let callers = Vec.new_linear<Caller>()
+    defer Vec.drain_with<Caller>(move callers) { move c => hang_up(move c) }
+    let next_shout: u64 = 0
+    let warned = false
+    loop {
+        if std.sys.Clock.now() >= next_shout {
+            let _ = try std.sys.Net.send_to(shout, everyone, beacon(key, port, std.sys.Random.bytes(16)?))
+            next_shout = std.sys.Clock.now() + 1_000_000_000
+        }
+        let events = ready(listener, callers.view_linear())?
+        let left = callers.len_linear()
+        while left > 0 {
+            left -= 1
+            let c = callers.remove(left)?
+            let alive = std.sys.Clock.now() - c.since < CALLER_PATIENCE
+            if events.contains(left) {
+                let got = try { std.sys.Net.recv_upto(c.fd, mut c.heard, HELLO - c.heard.len())? } catch { _ => 0 }
+                alive = alive && got > 0
+            }
+            if alive && c.heard.len() == HELLO {
+                let message = c.heard.view_of().to_vec()
+                if (try verified(key, "join", message, "")).is_ok() {
+                    let random = try { std.sys.Random.bytes(32)? } catch { e => { hang_up(move c); fail e } }
+                    let Caller { fd, .. } = move c
+                    return greet(move fd, key, random, .Some(message))?
+                }
+                alive = false
+                if !warned { let _ = try std.sys.Stdio.write_out("refused a computer that used a different pairing code\n") }
+                warned = true
+            }
+            if alive { callers.push_linear(move c); callers.swap(left, callers.len_linear() - 1) } else { hang_up(move c) }
+        }
+        if events.contains(MAX_CALLERS) {
+            if callers.len_linear() == MAX_CALLERS {
+                let oldest: u64 = 0
+                for i in 1..MAX_CALLERS { if callers[i].since < callers[oldest].since { oldest = i } }
+                hang_up(callers.remove(oldest)?)
+            }
+            let fd = match (try std.sys.Net.accept(listener)) { .Ok(fd) => fd, .Err(_) => continue }
+            callers.push_linear(Caller { fd: move fd, heard: std.bytes.Bytes.new(), since: std.sys.Clock.now() })
+        }
+    }
+}

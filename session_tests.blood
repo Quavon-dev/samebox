@@ -1,0 +1,114 @@
+namespace samebox.session
+
+test "pairing codes round trip and bad ones are refused" {
+    let code = new_code(Vec.filled<u8>(20, 9u8))
+    assert code == "99999-99999-99999-99999"
+    assert key_of(code)? == key_of("9999999999 9999999999".replace(" ", ""))?
+    assert (try key_of("short")).is_err()
+    assert (try key_of("99999-99999-99999-9999!")).is_err()
+}
+
+test "a beacon reveals nothing reusable and cannot be moved to another port" {
+    let key = key_of("abcde-fghjk-mnpqr-stvwx")?
+    let shout = beacon(key, 47320, Vec.filled<u8>(16, 1u8))
+    assert beacon_port(key, shout) == .Some(47320)
+    assert shout != beacon(key, 47320, Vec.filled<u8>(16, 2u8))
+    assert !shout.contains("abcde") && !shout.contains(std.enc.hex_str(key))
+    assert beacon_port(key, shout.replace("47320", "47321")) is .None
+    assert beacon_port(key_of("abcde-fghjk-mnpqr-stvwy")?, shout) is .None
+    assert beacon_port(key, "samebox2 1 2") is .None
+}
+
+test "a changed, reordered or repeated message is refused" {
+    let key = key_of("abcde-fghjk-mnpqr-stvwx")?
+    let frame = std.bytes.Bytes.into_vec(seal(key, 0, 'Q', "hello")?)
+    let (header, sealed) = (frame.view_of()[0..4].to_vec(), frame.view_of()[4..frame.len()].to_vec())
+    assert (std.text.from_utf8(unseal(key, 0, header, sealed)?) ?? "") == "Qhello"
+    assert (try unseal(key, 1, header, sealed)).is_err()
+    for i in 0..sealed.len() {
+        let changed = sealed.clone()
+        changed[i] ^= 1
+        assert (try unseal(key, 0, header, changed)).is_err()
+    }
+    header[3] ^= 1
+    assert (try unseal(key, 0, header, sealed)).is_err()
+}
+
+priv fn echo_once(listener: std.os.Fd, key: [u8; 32], port: u16) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    try {
+        let s = wait_for_peer(listener, key, port)?
+        defer close(move s)
+        let got = recv(mut s)?
+        send(mut s, 'R', got.view_of()[1..got.len()])?
+        true
+    } catch { _ => false }
+}
+
+priv fn ask(here: std.sys.SocketAddr, code: str) -> str needs { std.sys.Net, std.tasks.Tasks } {
+    try {
+        let key = key_of(code)?
+        let s = greet(std.sys.Net.connect(here, .None)?, key, Vec.filled<u8>(32, 8u8), .None)?
+        defer close(move s)
+        send(mut s, 'Q', "hello")?
+        std.text.from_utf8(recv(mut s)?) ?? "?"
+    } catch { Refused { why } => why, _ => "failed" }
+}
+
+priv fn pair(codes: Vec<str>, silent: u64) -> Vec<str>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, Refused } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener)?
+    let here = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, port)
+    let host_key = key_of("abcde-fghjk-mnpqr-stvwx")?
+    let strangers = Vec.new_linear<std.os.Fd>()
+    defer Vec.drain_with<std.os.Fd>(move strangers) { move fd => std.sys.Net.close_quiet(move fd) }
+    for _ in 0..silent { strangers.push_linear(std.sys.Net.connect(here, .None)?) }
+    scope {
+        let hosting = fork { echo_once(listener, host_key, port) }
+        let answers: Vec<str> = []
+        for code in codes { answers.push(ask(here, code)) }
+        let _ = hosting.join()
+        answers
+    }
+}
+
+test "the right code connects and messages arrive intact" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { assert pair(["abcde-fghjk-mnpqr-stvwx"], 0)? == ["Rhello"] }
+}
+test "a wrong code is refused with a clear reason and does not stop the right one" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        assert pair(["abcde-fghjk-mnpqr-stvwy", "abcde-fghjk-mnpqr-stvwx"], 0)? == ["the pairing code was not accepted", "Rhello"]
+    }
+}
+test "silent connections cannot block pairing" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { assert pair(["abcde-fghjk-mnpqr-stvwx"], 40)? == ["Rhello"] }
+}
+
+priv fn keep_shouting(from: std.os.Fd, to: std.sys.SocketAddr, text: str) needs { std.sys.Net, std.sys.Clock } {
+    for _ in 0..40 {
+        let _ = try std.sys.Net.send_to(from, to, text)
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+}
+
+test "the search gives up on computers to avoid even while they keep calling" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let key = key_of("abcde-fghjk-mnpqr-stvwx")?
+        let near = std.sys.bind_udp(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0))?
+        defer std.sys.Net.close_quiet(move near)
+        let here = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, std.sys.Net.local_port(near)?)
+        let host = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 47320)
+        scope {
+            let shouting = fork { keep_shouting(near, here, beacon(key, 47320, Vec.filled<u8>(16, 1u8))) }
+            let found = try search(near, key, [], 1_000_000_000)
+            let began = std.sys.Clock.now()
+            let avoided = try search(near, key, [host.text()], 1_000_000_000)
+            let took = std.sys.Clock.now() - began
+            shouting.join_ok()
+            assert found is .Ok(.Some(_)) && avoided is .Ok(.None)
+            assert took < 2_500_000_000
+        }
+    }
+}

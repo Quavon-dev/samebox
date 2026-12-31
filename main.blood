@@ -1,0 +1,147 @@
+namespace samebox
+
+priv const PORT: u16 = 47320
+priv const USAGE: str = "samebox keeps one folder identical on two computers.\n\n  samebox start FOLDER [PORT]        share a folder and show a pairing code\n  samebox join FOLDER [HOST:PORT]    connect a folder on the other computer\n\nRun the same command again to reconnect later.\nOld and deleted versions stay in FOLDER/.samebox/history.\n"
+
+@derive(std.Json)
+priv struct Link { code: str, hosting: bool, port: u16, address: str }
+
+struct Usage { why: str }
+
+priv fn say(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$text\n") }
+
+priv fn load_link(root: str) -> Option<Link> needs { std.sys.Fs } fails { std.sys.IoError, Usage } {
+    let path = "$root/${samebox.state.META}/link"
+    if !std.sys.Fs.exists(path)? { return .None }
+    try { .Some(std.json.decode<Link>(std.sys.Fs.read_text(path)?)?) } catch {
+        std.json.Bad { .. } | std.Malformed { .. } => fail Usage { why: "$path is damaged; remove it and pair again" },
+        _ => ?,
+    }
+}
+
+priv fn ask_code() -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("pairing code: ")?
+    let typed = std.bytes.Bytes.new()
+    while typed.len() < 256 && !(typed.to_str() ?? "").contains("\n") { if std.sys.Stdio.read_in(mut typed)? == 0 { break } }
+    (typed.to_str() ?? "").trim()
+}
+
+priv fn configure(args: Vec<str>) -> (str, Link)
+    needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, Usage, std.os.Errno } {
+    if args.len() < 2 || args.len() > 3 { fail Usage { why: USAGE } }
+    let hosting = args[0] == "start"
+    if !hosting && args[0] != "join" { fail Usage { why: USAGE } }
+    if !std.sys.Fs.exists(args[1])? {
+        let above = std.path.parent(args[1]) ?? ""
+        if !above.is_empty() { std.sys.Fs.make_dir_all(above)? }
+        std.sys.Fs.create_dir_mode(args[1], 0o700)?
+    }
+    let root = std.sys.Fs.resolve(args[1])?
+    let link = Link { code: "", hosting, port: PORT, address: "" }
+    if load_link(root)? is .Some(saved) {
+        if saved.hosting != hosting { fail Usage { why: "this folder was set up with the other command" } }
+        link = saved.clone()
+    }
+    if args.len() == 3 {
+        if hosting {
+            let given = std.num.parse_u64(args[2]) ?? 0
+            if given == 0 || given > 65535 { fail Usage { why: "the port must be between 1 and 65535" } }
+            link.port = given.to_u16()
+        } else { link.address = args[2].clone() }
+    }
+    if link.code.is_empty() { link.code = if hosting { samebox.session.new_code(std.sys.Random.bytes(20)?) } else { ask_code()? } }
+    (root, link)
+}
+
+priv fn save_link(root: str, link: Link) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "$root/${samebox.state.META}/link"
+    let text = std.json.encode(link)
+    if std.sys.Fs.exists(path)? { if std.sys.Fs.read(path)? == std.bytes.of_str(text) { return } }
+    std.sys.Fs.write_durable(path, text, .Stable)?
+}
+
+priv fn talk(mut s: samebox.session.Session, mut f: samebox.store.Folder, hosting: bool)
+    needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks }
+    fails { std.sys.IoError, std.tasks.Timeout, samebox.session.Refused } {
+    let peer = samebox.sync.Peer.new()
+    let shown: Vec<str> = []
+    say("connected")
+    while true {
+        let notes = samebox.sync.round(mut s, mut peer, mut f, hosting)?
+        for n in notes { if !shown.contains(n) { say(n) } }
+        shown = notes
+        if !hosting { std.sys.Clock.sleep(std.time.millis(150)) }
+    }
+}
+
+priv fn attempt(mut f: samebox.store.Folder, key: [u8; 32], link: Link, mut avoid: Vec<str>) -> str
+    needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    try {
+        if link.hosting {
+            let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.UNSPECIFIED, link.port), std.sys.ListenOptions {})?
+            defer std.sys.Net.close_quiet(move listener)
+            let s = samebox.session.wait_for_peer(listener, key, link.port)?
+            defer samebox.session.close(move s)
+            talk(mut s, mut f, true)?
+            return ""
+        }
+        let target = if link.address.is_empty() {
+            let .Some(found) = samebox.session.discover(key, avoid)? else {
+                avoid.clear()
+                return "looking for the other computer on this network (is the pairing code right?)"
+            }
+            avoid.push(found.text())
+            found
+        } else { std.sys.SocketAddr.parse_bytes(link.address)? }
+        let random = std.sys.Random.bytes(32)?
+        let fd = std.sys.Net.connect(target, .Some(std.os.Timespec { sec: 5, nsec: 0 }))?
+        let s = samebox.session.greet(move fd, key, random, .None)?
+        defer samebox.session.close(move s)
+        avoid.clear()
+        save_link(f.root, link)?
+        talk(mut s, mut f, false)?
+        ""
+    } catch {
+        samebox.session.Refused { why } => "refused: $why",
+        std.sys.IoError { path, kind } => "disconnected: $path ${kind.message()}",
+        std.tasks.Timeout {} => "disconnected: the other computer stopped answering",
+        std.os.Errno { .. } => "could not get secure random numbers",
+        std.Malformed { .. } => "the address must look like 192.168.1.20:47320",
+        std.NotFound {} => "disconnected",
+    }
+}
+
+priv fn run(args: Vec<str>)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
+    fails { std.sys.IoError, Usage, std.os.Errno, samebox.store.Damaged, samebox.session.Refused } {
+    let (root, link) = configure(args)?
+    let key = samebox.session.key_of(link.code)?
+    let folder = samebox.store.open(root, std.enc.hex_str(std.sys.Random.bytes(8)?))?
+    let .Some(lock) = std.sys.Fs.try_lock_path("$root/${samebox.state.META}/index")? else {
+        fail Usage { why: "samebox is already running for this folder" }
+    }
+    defer std.sys.Fs.Lock.release(move lock)
+    if link.hosting { save_link(root, link)? }
+    let _ = samebox.store.scan(mut folder)?
+    if link.hosting { say("sharing $root\n\non the other computer run:\n\n  samebox join FOLDER\n\nand type this pairing code: ${link.code}\n") } else { say("joining with $root") }
+    let shown = ""
+    let avoid: Vec<str> = []
+    while true {
+        let status = attempt(mut folder, key, link, mut avoid)
+        if status != shown { say(status) }
+        shown = status
+        std.sys.Clock.sleep(std.time.seconds(1))
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        try { run(std.os.args())?; 0 } catch {
+            Usage { why } => { std.sys.Stdio.eprintln(why); 2 }
+            samebox.session.Refused { why } => { std.sys.Stdio.eprintln(why); 2 }
+            samebox.store.Damaged { why } => { std.sys.Stdio.eprintln(why); 1 }
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("samebox: $path ${kind.message()}"); 1 }
+            std.os.Errno { .. } => { std.sys.Stdio.eprintln("samebox: no secure random numbers available"); 1 }
+        }
+    }
+}

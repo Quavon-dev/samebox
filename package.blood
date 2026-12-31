@@ -1,0 +1,7 @@
+Package {
+    name: "samebox"
+    version: "0.1.0"
+    toolchain: "0.0.28"
+    entry: "samebox.main"
+    caps: [.Fs, .Net, .Stdio, .Env, .Clock, .Random, .Scheduler]
+}
