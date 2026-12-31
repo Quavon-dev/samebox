@@ -68,4 +68,14 @@ jobs:
           try { Get-Content -Raw install.ps1 | Invoke-Expression } catch { $refused = "$_" -match 'damaged' }
           if (-not $refused) { throw 'a damaged download was installed' }
           & $samebox status; ok
+          & $samebox autostart on; ok
+          $link = (New-Object -ComObject WScript.Shell).CreateShortcut("$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup\Samebox.lnk")
+          "$($link.TargetPath) $($link.Arguments)"
+          if ($link.Arguments -notlike "*$samebox*serve") { throw 'autostart starts something else' }
+          & $samebox stop; ok
+          if (Get-Process samebox -ErrorAction SilentlyContinue) { throw 'the service did not stop' }
+          Invoke-Item $link.FullName
+          Start-Sleep 4
+          if (-not (Get-Process samebox)) { throw 'autostart did not start the service' }
+          & $samebox autostart off; ok
           & $samebox stop; ok

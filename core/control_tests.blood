@@ -9,7 +9,7 @@ test "on Windows the settings stay inside the own profile" {
     if !samebox.config.windows() { return }
     provide { std.sys.Host } {
         for home in ["C:/Users/Public/x", "//server/share", "${samebox.config.user_home()}/../Public/x"] { let done: Option<()> = try samebox.config.prepare(home); assert done is .None }
-        let base = std.r#test.TempDir.with_prefix("samebox")?
+        let base = std.r#test.TempDir.new_in(samebox.config.user_home(), "samebox")?
         defer std.r#test.TempDir.close_quiet(move base)
         let make = std.sys.command("cmd.exe")
         make.args = ["/c", "mklink", "/J", base.join("out")?.replace("/", "\\"), "C:\\Users\\Public"]

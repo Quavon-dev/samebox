@@ -40,10 +40,10 @@ fn quoted(text: str) -> str {
 
 priv fn shortcut(path: str, program: str) needs { std.sys.Process } fails { std.sys.IoError } {
     let make = std.sys.command("powershell.exe")
-    make.args = ["-NoProfile", "-NonInteractive", "-Command", "$$s = (New-Object -ComObject WScript.Shell).CreateShortcut(${quoted(path)}); $$s.TargetPath = 'conhost.exe'; $$s.Arguments = '--headless \"' + ${quoted(program)} + '\" serve'; $$s.Save()"]
+    make.args = ["-NoProfile", "-NonInteractive", "-Command", "$$ErrorActionPreference = 'Stop'; $$s = (New-Object -ComObject WScript.Shell).CreateShortcut(${quoted(path.replace("/", "\\"))}); $$s.TargetPath = 'conhost.exe'; $$s.Arguments = '--headless \"' + ${quoted(program.replace("/", "\\"))} + '\" serve'; $$s.Save()"]
     make.timeout_ns = 20_000_000_000
-    let done: Option<std.sys.Output> = try std.sys.Process.run(make)
-    if done is .None { fail std.sys.io(.Invalid, path) }
+    let done = std.sys.Process.run_status(make)?
+    if !(done.status is .Code { code: 0 }) { fail std.sys.io(.Invalid, "$path (${done.stderr.trim()})") }
 }
 
 pub fn start_itself(path: str, on: bool) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {

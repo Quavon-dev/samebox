@@ -17,7 +17,7 @@ pub fn Computer.address(c: Computer) -> str { "127.0.0.1:${c.port}" }
 priv fn command(c: Computer, args: Vec<str>) -> std.sys.Command {
     let cmd = std.sys.command(c.program)
     cmd.args = args.clone()
-    cmd.env = .Some(["HOME=${c.root}", "USERPROFILE=${c.root}", "APPDATA=${c.root}", "SystemRoot=C:/Windows", "PATH=${if samebox.config.windows() { "C:/Windows/System32;C:/Windows/System32/WindowsPowerShell/v1.0" } else { "/usr/bin:/bin" }}", "SAMEBOX_HOME=${c.home()}", "SAMEBOX_RELEASES=http://127.0.0.1:$RELEASES", "SAMEBOX_PORT=${c.port}", "SAMEBOX_SEARCH_PORT=${c.search}"])
+    cmd.env = .Some(["HOME=${c.root}", "USERPROFILE=${c.root}", "APPDATA=${c.root}", "SystemRoot=C:\\Windows", "TEMP=${c.root}", "PATH=${if samebox.config.windows() { "C:/Windows/System32;C:/Windows/System32/WindowsPowerShell/v1.0" } else { "/usr/bin:/bin" }}", "SAMEBOX_HOME=${c.home()}", "SAMEBOX_RELEASES=http://127.0.0.1:$RELEASES", "SAMEBOX_PORT=${c.port}", "SAMEBOX_SEARCH_PORT=${c.search}"])
     cmd.timeout_ns = 60_000_000_000
     cmd
 }
