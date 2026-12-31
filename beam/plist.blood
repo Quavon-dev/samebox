@@ -1,4 +1,4 @@
-namespace samedrop.plist
+namespace samebeam.plist
 
 priv const BUDGET: u64 = 8_388_608
 priv const DEEP: u64 = 4

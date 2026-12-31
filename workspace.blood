@@ -1,1 +1,1 @@
-Workspace { members: ["core", "drop", "cli", "app", "tools", "film"], toolchain: "0.0.28" }
+Workspace { members: ["core", "beam", "cli", "app", "tools", "film"], toolchain: "0.0.28" }

@@ -1,4 +1,4 @@
-namespace samedrop.radio
+namespace samebeam.radio
 
 priv const PIECE: u64 = 131_072
 priv const PATIENCE: u32 = 5
@@ -166,7 +166,7 @@ priv fn pump(connection: u64, port: u16, lanes: u64) needs { Radio, objc.BlockRu
     if fd >= 0 { let _ = Radio.option(fd, 0xffff, 0x1022, mut on, 4) }
     if fd >= 0 && Radio.connect(fd, Address { size: 16, family: 2, port: (port << 8) | (port >> 8), ip: LOOPBACK, rest: 0 }, 16) == 0 {
         let ended = Radio.gate(0)
-        let context = Radio.stream(c"samedrop")
+        let context = Radio.stream(c"samebeam")
         Radio.finite(context, true)
         pull(connection, fd, ended)
         let room = Vec.filled(PIECE, 0u8)
@@ -223,7 +223,7 @@ struct Found { offers: Vec<Offer>, gone: Vec<u64> }
 
 pub fn look(kind: str, near: bool) -> u64 needs { Radio, objc.BlockRuntime } {
     let found = std.hot.box_new_shared(Found { offers: [], gone: [] })
-    let _ = browse(found, kind, near, Radio.line(c"samedrop", 0))
+    let _ = browse(found, kind, near, Radio.line(c"samebeam", 0))
     found
 }
 
@@ -292,7 +292,7 @@ pub fn offer(kind: str, name: str, notes: [u8], who: u64, port: u16) -> u64 need
     Radio.forget(plan)
     if listener == 0 { return 0 }
     provide { std.mem.Arena } {
-        let label = Radio.label(std.ffi.CStr.from_str(name) catch { _ => c"samedrop" }, std.ffi.CStr.from_str(kind) catch { _ => c"_airdrop._tcp" }, 0)
+        let label = Radio.label(std.ffi.CStr.from_str(name) catch { _ => c"samebeam" }, std.ffi.CStr.from_str(kind) catch { _ => c"_airdrop._tcp" }, 0)
         Radio.notes(label, notes)
         Radio.show(listener, label)
         Radio.forget(label)
@@ -313,7 +313,7 @@ priv fn long(home: str, path: str) -> str {
 
 pub fn from_outside(path: str) -> bool needs { Radio, std.sys.Fs, std.sys.FsSys } {
     if std.os.target() is .MacOs {
-        provide { std.mem.Arena } { return if (try std.ffi.CStr.from_str(path)) is .Ok(p) { Radio.label_file(p, c"com.apple.quarantine", "0081;00000000;Samedrop;", 0, 0) == 0 } else { false } }
+        provide { std.mem.Arena } { return if (try std.ffi.CStr.from_str(path)) is .Ok(p) { Radio.label_file(p, c"com.apple.quarantine", "0081;00000000;Samebeam;", 0, 0) == 0 } else { false } }
     }
     if !(std.os.target() is .Windows) { return true }
     let done: Option<()> = try {

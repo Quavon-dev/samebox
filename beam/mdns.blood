@@ -1,4 +1,4 @@
-namespace samedrop.mdns
+namespace samebeam.mdns
 
 priv const PORT: u16 = 5353
 priv const LARGEST: u64 = 9000
@@ -187,7 +187,7 @@ priv fn concerns(s: Sign, p: Packet) -> bool {
 
 priv fn hear(fd: std.os.Fd, end: i64) -> Option<(std.sys.SocketAddr, std.bytes.Bytes)> needs { std.sys.Net, std.sys.Clock, std.sys.Poll } {
     let b = std.bytes.Bytes.new()
-    let got: Option<std.sys.DatagramInfo> = try { samedrop.wire.ready(fd, std.sys.Interest.of(.Readable), end)?; std.sys.Net.recv_from(fd, mut b, LARGEST)? }
+    let got: Option<std.sys.DatagramInfo> = try { samebeam.wire.ready(fd, std.sys.Interest.of(.Readable), end)?; std.sys.Net.recv_from(fd, mut b, LARGEST)? }
     if got is .Some(i) { .Some((i.addr, b)) } else { .None }
 }
 
@@ -197,7 +197,7 @@ priv fn stand(s: Sign, by: std.sys.Ipv4Addr, end: i64) needs { std.sys.Net, std.
         defer std.sys.Net.close_quiet(move fd)
         let _ = std.sys.Net.send_to(fd, everyone(), tell(s, by, 0).view_of())?
         while std.sys.Clock.now().to_i64() < end {
-            let (from, b) = hear(fd, std.num.min(end, samedrop.wire.within(1))) ?? { std.tasks.sleep(std.time.millis(1))?; continue }
+            let (from, b) = hear(fd, std.num.min(end, samebeam.wire.within(1))) ?? { std.tasks.sleep(std.time.millis(1))?; continue }
             let p: Packet = parse(b.view_of()) ?? { continue }
             if p.answer || !concerns(s, p) { continue }
             let _: Option<u64> = try std.sys.Net.send_to(fd, everyone(), tell(s, by, 0).view_of())
@@ -211,7 +211,7 @@ priv fn next(turn: std.sync.Atomic<u64>) -> u64 { turn.fetch_add(1, .Relaxed) }
 
 pub fn offer(s: Sign, until: i64) needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks, Ether } {
     while std.sys.Clock.now().to_i64() < until {
-        let (homes, end, turn) = (homes(), std.num.min(until, samedrop.wire.within(ROUND)), std.sync.Atomic.new(0u64))
+        let (homes, end, turn) = (homes(), std.num.min(until, samebeam.wire.within(ROUND)), std.sync.Atomic.new(0u64))
         scope {
             let all = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
             for _ in 0..homes.len() { all.push_linear(fork { stand(s, homes[next(turn)], end) }) }
@@ -254,7 +254,7 @@ priv fn seek(known: std.sync.Mutex<Vec<Found>>, kind: str, by: std.sys.Ipv4Addr,
         aim(fd, by)
         while std.sys.Clock.now().to_i64() < end {
             let _ = std.sys.Net.send_to(fd, everyone(), ask(kind).view_of())?
-            let pause = std.num.min(end, samedrop.wire.within(1))
+            let pause = std.num.min(end, samebeam.wire.within(1))
             loop {
                 let (from, b) = hear(fd, pause) ?? {
                     let left = pause - std.sys.Clock.now().to_i64()
@@ -269,7 +269,7 @@ priv fn seek(known: std.sync.Mutex<Vec<Found>>, kind: str, by: std.sys.Ipv4Addr,
 
 pub fn look(kind: str, seconds: i64) -> Vec<Found> needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.tasks.Tasks, Ether } {
     let known = std.sync.Mutex.new(Vec.new<Found>())
-    let end = samedrop.wire.within(seconds)
+    let end = samebeam.wire.within(seconds)
     let (homes, turn) = (homes(), std.sync.Atomic.new(0u64))
     if homes.is_empty() { std.sys.Clock.sleep(std.time.seconds(seconds)) }
     scope {
@@ -303,7 +303,7 @@ test "an offer that is written can be read, and broken packets are refused" {
 test "an offer ends on time" {
     provide { std.sys.Host, std.tasks.PoolTasks, Ether } {
         let start = std.sys.Clock.now().to_i64()
-        offer(Sign { kind: "_samedrop-test._tcp", name: "test", notes: [], port: 9 }, samedrop.wire.within(1))
+        offer(Sign { kind: "_samebeam-test._tcp", name: "test", notes: [], port: 9 }, samebeam.wire.within(1))
         assert std.sys.Clock.now().to_i64() - start < 5_000_000_000
     }
 }

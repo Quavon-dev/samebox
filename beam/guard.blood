@@ -1,4 +1,4 @@
-namespace samedrop.guard
+namespace samebeam.guard
 
 priv const FREE: u64 = 3
 priv const LONGEST: i64 = 60

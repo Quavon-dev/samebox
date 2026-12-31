@@ -99,7 +99,10 @@ test "a folder for receiving says when it is synced, and never lies in the histo
         for name in ["all/Box", "all/Box/photos", "all/Box/not/yet"] { assert note(boxes, "$root/$name").starts_with("This folder is synced.") }
         assert note(boxes, "$root/all").starts_with("One of your synced folders")
         for name in ["other", "all/new", "all/Boxes", "all/Box/.samebox/history"] { assert note(boxes, "$root/$name") == "" }
-        assert note([], "$root/all/Box") == "" && beside(boxes, "", true) == ""
+        assert note([], "$root/all/Box") == ""
+        assert bare(".samebox. .") == ".samebox" && bare("..") == "" && bare("a.b") == "a.b"
+        std.sys.Fs.make_dir_all("$root/all/Bu\u{308}cher")?
+        if std.os.target() is .MacOs { assert note([samebox.config.Saved { path: "$root/all/Bu\u{308}cher", ..boxes[0].clone() }], "$root/all/B\u{fc}cher").starts_with("This folder is synced.") }
         let w = std.sync.Shared.new_mutex<samebox.world.World>(samebox.world.World.new(samebox.world.Facts { home: "$root/home", user: "$root/user", search: 1, unit: "" }, samebox.config.Config { device: "aaaaaaaaaaaaaaaa", name: "me", boxes: boxes.clone() }, "5555555555555555"))
         defer std.sync.Shared.release_mutex(move w)
         for name in ["all/Box/.samebox", "all/Box/.samebox/history", "all/Box/.SameBox/new", "other/.samebox/deep/new"] {
@@ -119,4 +122,34 @@ test "a folder for receiving says when it is synced, and never lies in the histo
             assert landing(w, "$root/other/../all")? == "$root/all" && landing(w, "$root/other/../fresh")? == "$root/fresh" && !std.sys.Fs.exists("$root/gone")? && !std.sys.Fs.exists("$root/all/Box/.samebox/new")?
         }
     }
+}
+
+test "a folder on a disk that hangs does not hold up the status" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let w = std.sync.Shared.new_mutex<samebox.world.World>(samebox.world.World.new(samebox.world.Facts { home: "/h", user: "/u", search: 1, unit: "" }, samebox.config.Config { device: "aaaaaaaaaaaaaaaa", name: "me", boxes: [] }, "5555555555555555"))
+        defer std.sync.Shared.release_mutex(move w)
+        let began = std.sys.Clock.now()
+        assert remarks(w, ["/slow"], false).is_empty() && std.sys.Clock.now() - began < SECOND
+        assert remarks(w, ["/slow"], true).lookup("/slow") is .Some(said) && said.contains("could not check") && std.sys.Clock.now() - began < 5 * SECOND
+        scope {
+            let helper = fork { remark(w) }
+            defer helper.cancel()
+            assert remarks(w, ["/slow"], true).lookup("/slow") == .Some("")
+        }
+    }
+}
+
+test "a folder that was not checked in time says so, and old answers end with the boxes" {
+    let x = samebox.world.World.new(samebox.world.Facts { home: "/h", user: "/u", search: 1, unit: "" }, samebox.config.Config { device: "aaaaaaaaaaaaaaaa", name: "me", boxes: [] }, "5555555555555555")
+    for i in 0..40 { queue(mut x, "/f$i") }
+    assert x.look.len() == FOLDERS && x.look[0] == "/f24" && x.look[FOLDERS - 1] == "/f39"
+    assert told(mut x, ["/a"], false).is_empty() && told(mut x, ["/a"], true).lookup("/a") is .Some(said) && said.contains("could not check")
+    let found: Map<str, str> = Map.new()
+    found.insert("/a", "")
+    x.look = []
+    learn(mut x, [], found, 7)
+    assert x.looked == 7 && told(mut x, ["/a"], true).lookup("/a") == .Some("")
+    x.config.boxes = [samebox.config.Saved { id: "b", name: "Box", path: "/a", key: "", device: "aaaaaaaaaaaaaaaa", begun: true, paused: false, keep_days: 30, limit: 0, addresses: [], known: [] }]
+    learn(mut x, [], found, 8)
+    assert x.looked == 7 && x.notes.is_empty() && x.look == ["/a"]
 }

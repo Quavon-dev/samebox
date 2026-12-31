@@ -222,3 +222,76 @@ test "one code cannot take all places for connections" {
     for id in 3..40u64 { let _ = seated(w, id) }
     assert (w.with_mutex { mut x => x.serving.len() }) == SEATS
 }
+
+test "a thing that cannot be moved leaves no empty place behind" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let into = "${t.path()}/into"
+        for d in [into.clone(), "${t.path()}/dir"] { std.sys.Fs.make_dir_all(d)? }
+        std.sys.Fs.write("${t.path()}/file", std.bytes.of_str("x"))?
+        for (name, folder) in [("file", true), ("dir", false)] {
+            let to: Option<str> = try settle("${t.path()}/$name", into, name, folder)
+            assert to is .None && std.sys.Fs.list(into)?.is_empty() && std.sys.Fs.exists("${t.path()}/$name")?
+        }
+    }
+}
+
+test "files that arrived by code are kept when unpacking fails, but not after a cancel" {
+    provide { std.sys.Host } {
+        let base = std.r#test.TempDir.with_prefix("samebox")?
+        defer { let _ = try base.close() }
+        let root = base.path().clone()
+        let items = staged(root)?
+        std.sys.Fs.remove("$root/s/2")?
+        let done: Option<()> = try build("$root/s", items)
+        assert done is .None
+        let x = world()
+        for id in 1..3 { list(mut x, samebox.control.Transfer { id, sending: false, state: "moving", name: "n" }) }
+        let _ = cancel(mut x, 2)
+        let w = std.sync.Shared.new_mutex<samebox.world.World>(move x)
+        defer std.sync.Shared.release_mutex(move w)
+        assert whole(w, 1, "$root/s") && !whole(w, 2, "$root/s") && !whole(w, 1, "$root/in")
+    }
+}
+
+test "a second try with the same code never throws away files that are already here" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        for given in [true, false] {
+            let base = std.r#test.TempDir.with_prefix("samebox")?
+            defer { let _ = try base.close() }
+            let root = base.path().clone()
+            std.sys.Fs.make_dir_all("$root/in")?
+            let e = Errand { id: 1, key: [7u8; 32], address: "127.0.0.1:1", into: "$root/in" }
+            let place = staging("$root/parcels", e)?
+            std.sys.write_text("$place/0", "a")?
+            if given { std.sys.write_text("$place/given", "")? }
+            let x = samebox.world.World.new(samebox.world.Facts { home: root.clone(), user: "/u", search: 1, unit: "" }, samebox.config.Config { device: "aaaaaaaaaaaaaaaa", name: "me", boxes: [] }, "5555555555555555")
+            list(mut x, samebox.control.Transfer { id: 1, sending: false, state: "moving", name: "n" })
+            assert cancel(mut x, 1)
+            let w = std.sync.Shared.new_mutex<samebox.world.World>(move x)
+            defer std.sync.Shared.release_mutex(move w)
+            fetch(w, e)
+            assert std.sys.Fs.exists("$place/0")? == given
+        }
+    }
+}
+
+test "files that are complete stay for a second try when putting them in place fails" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let base = std.r#test.TempDir.with_prefix("samebox")?
+        defer { let _ = try base.close() }
+        let root = base.path().clone()
+        std.sys.Fs.make_dir_all("$root/in")?
+        let e = Errand { id: 1, key: [7u8; 32], address: "127.0.0.1:1", into: "$root/in" }
+        let place = staging("$root/parcels", e)?
+        std.sys.write_text("$place/0", "a")?
+        std.sys.write_text("$place/list", std.json.encode([file("a"), file("b")].to_vec()))?
+        let w = std.sync.Shared.new_mutex<samebox.world.World>(samebox.world.World.new(samebox.world.Facts { home: root.clone(), user: "/u", search: 1, unit: "" }, samebox.config.Config { device: "aaaaaaaaaaaaaaaa", name: "me", boxes: [] }, "5555555555555555"))
+        defer std.sync.Shared.release_mutex(move w)
+        w.with_mutex { mut x => list(mut x, samebox.control.Transfer { id: 1, sending: false, state: "moving", name: "n" }) }
+        fetch(w, e)
+        assert (w.with_mutex { mut x => x.transfers.lookup(1) }) is .Some(t) && t.state == "failed" && t.why.contains("the files are safe")
+        assert std.sys.Fs.exists("$place/0")? || std.sys.Fs.exists("$place/tree/a")?
+    }
+}

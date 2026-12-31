@@ -1,4 +1,4 @@
-namespace samedrop.wire
+namespace samebeam.wire
 
 priv const STALL: i64 = 60
 

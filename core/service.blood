@@ -65,6 +65,8 @@ priv fn shout(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>) needs { s
 }
 
 priv const ECHOES: u64 = 4
+priv const FOLDERS: u64 = 16
+priv const SLOW: u64 = 3
 
 priv fn heard(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, calls: std.sync.Channel<samebox.node.Target>, b: samebox.session.Beacon, from: str) needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
@@ -289,7 +291,7 @@ priv fn give(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, gifts: std
     let paths = try { std.json.decode<Vec<str>>(text)? } catch { std.json.Bad { .. } => fail No { why: "that request makes no sense" } }
     if paths.is_empty() { fail No { why: "choose a file or folder to send" } }
     for p in paths { if !samebox.config.is_full(p) { fail No { why: "give the full path of a file or folder" } } }
-    let items = samedrop.quick.items(paths, { n => samebox.state.left_out(n) }) catch { samedrop.quick.Broken { why } => fail No { why }, _ => ? }
+    let items = samebeam.quick.items(paths, { n => samebox.state.left_out(n) }) catch { samebeam.quick.Broken { why } => fail No { why }, _ => ? }
     let bytes: u64 = 0
     for i in items { bytes = bytes.saturating_add(i.size) }
     let name = std.path.file_name_in(std.path.host_flavor(), paths[0]) ?? "Files"
@@ -310,8 +312,8 @@ priv fn nearby(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, path: st
     w.with_mutex { mut x =>
         if value.is_empty() { x.near.until = samebox.near.ticks() + NEARBY } else {
             x.config.near = into.clone()
+            x.near.shy = Map.new()
             x.near.quiet = 0
-            x.near.refused = 0
             x.dirty = true
             if into.is_empty() { if x.transfers.lookup(x.near.asking) is .Some(t) { t.state = "cancelled"; x.transfers.insert(t.id, t) } }
         }
@@ -556,20 +558,62 @@ priv fn real(folder: str) -> str needs { std.sys.Fs } { samebox.config.slashes((
 
 priv fn note(boxes: Vec<samebox.config.Saved>, folder: str) -> str needs { std.sys.Fs } {
     if !samebox.config.is_full(folder) { return "" }
-    beside(boxes, real(folder), (try std.sys.Fs.resolve(folder)).is_ok())
-}
-
-priv fn beside(boxes: Vec<samebox.config.Saved>, folder: str, whole: bool) -> str {
-    if folder.is_empty() || hidden(folder) { return "" }
-    let at = alike(folder)
-    if boxes.any({ b => let box = alike(b.path); at == box || at.starts_with("$box/") }) { return "This folder is synced. What you receive here also goes to your other computers." }
-    if whole && boxes.any({ b => alike(b.path).starts_with("$at/") }) { return "One of your synced folders is inside this one. What you receive here stays on this computer." }
+    let at = real(folder)
+    if hidden(folder) || hidden(at) { return "" }
+    if boxes.any({ b => within(at, b.path) }) { return "This folder is synced. What you receive here also goes to your other computers." }
+    if (try std.sys.Fs.resolve(folder)).is_ok() && boxes.any({ b => within(b.path, at) }) { return "One of your synced folders is inside this one. What you receive here stays on this computer." }
     ""
 }
 
-priv fn alike(path: str) -> str { if std.os.target() is .Linux { path.clone() } else { std.text.lower(path) } }
+priv fn remark(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>) needs { std.sys.Fs, std.tasks.Tasks } {
+    while (try std.tasks.sleep(std.time.millis(50))).is_ok() {
+        if (w.with_mutex { mut x => x.closing }) { return }
+        let (turn, folders, boxes) = w.with_mutex { mut x => (x.wanted, std.mem.take(mut x.look), x.config.boxes.clone()) }
+        let found: Map<str, str> = Map.new()
+        for folder in folders { found.insert(folder.clone(), note(boxes, folder)) }
+        w.with_mutex { mut x => learn(mut x, [b.path.clone() for b in boxes], found, turn) }
+    }
+}
 
-priv fn hidden(folder: str) -> bool { std.text.split(folder, "/").any({ part => samebox.state.plain(part) == samebox.state.META }) }
+priv fn renew(mut x: samebox.world.World) {
+    let paths = [b.path.clone() for b in x.config.boxes]
+    if x.noted_for != paths { x.noted_for = paths; x.notes = Map.new() }
+}
+
+priv fn queue(mut x: samebox.world.World, folder: str) {
+    if x.look.contains(folder) { return }
+    x.look.push(folder.clone())
+    if x.look.len() > FOLDERS { let _ = x.look.try_remove(0) }
+}
+
+priv fn learn(mut x: samebox.world.World, paths: Vec<str>, found: Map<str, str>, turn: u64) {
+    renew(mut x)
+    if x.noted_for != paths { for folder in found.keys() { queue(mut x, folder) }; return }
+    if x.notes.len() > FOLDERS { x.notes = Map.new() }
+    for (folder, said) in found.entries() { x.notes.insert(folder.clone(), said.clone()) }
+    x.looked = turn
+}
+
+priv fn told(mut x: samebox.world.World, folders: Vec<str>, late: bool) -> Map<str, str> {
+    renew(mut x)
+    let out = x.notes.clone()
+    if late { for f in folders { if !out.contains(f) { out.insert(f.clone(), "Samebox could not check yet whether this folder is synced. If it is, what you receive here also goes to your other computers.") } } }
+    out
+}
+
+priv fn remarks(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, folders: Vec<str>, wait: bool) -> Map<str, str> needs { std.tasks.Tasks } {
+    let turn = w.with_mutex { mut x => for f in folders { queue(mut x, f) }; x.wanted += 1; x.wanted }
+    for _ in 0..40 { if !wait || folders.is_empty() || (w.with_mutex { mut x => x.looked >= turn }) || (try std.tasks.sleep(std.time.millis(50))).is_err() { break } }
+    w.with_mutex { mut x => let late = x.looked + (if wait { 0 } else { SLOW }) < turn; told(mut x, folders, late) }
+}
+
+priv fn hidden(folder: str) -> bool { std.text.split(folder, "/").any({ part => samebox.state.plain(if samebox.config.windows() { bare(part) } else { part }) == samebox.state.META }) }
+
+fn bare(part: str) -> str {
+    let end = part.len()
+    while end > 0 && (part.byte(end - 1) == '.' || part.byte(end - 1) == ' ') { end -= 1 }
+    part[0..end].clone()
+}
 
 priv fn landing(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, folder: str) -> str needs { std.sys.Fs } fails { No, std.sys.IoError } {
     if !samebox.config.is_full(folder) { fail No { why: "give the full path of a folder" } }
@@ -615,9 +659,7 @@ priv fn obey(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, errands: s
     match a.verb {
         "status" => {
             report(w, 0, true, mut r)
-            let boxes = w.with_mutex { mut x => x.config.boxes.clone() }
-            r.notes.insert(a.path.clone(), note(boxes, a.path))
-            r.notes.insert(r.near.clone(), beside(boxes, r.near, true))
+            r.notes = remarks(w, [f.clone() for f in [a.path.clone(), r.near.clone()] if !f.is_empty()], a.value != "window")
             if a.value == "window" { w.with_mutex { mut x => x.near.window = samebox.near.ticks() } }
             r.autostart = samebox.system.starts_itself(unit)
             return
@@ -841,7 +883,7 @@ priv fn open_door(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.
 }
 
 pub fn run(home: str)
-    needs { samebox.air.Radio, objc.BlockRuntime, samedrop.mdns.Ether, samedrop.radio.Radio, std.sys.Poll, std.sys.FsSys, std.os.Libc, std.sys.Unix, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks }
+    needs { samebox.air.Radio, objc.BlockRuntime, samebeam.mdns.Ether, samebeam.radio.Radio, std.sys.Poll, std.sys.FsSys, std.os.Libc, std.sys.Unix, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks }
     fails { Stopped, std.sys.IoError, std.os.Errno, samebox.config.Bad } {
     samebox.config.prepare(home)?
     let .Some(lock) = samebox.config.own("$home/service")? else { fail Stopped { why: "samebox is already running" } }
@@ -892,6 +934,7 @@ pub fn run(home: str)
         for _ in 0..samebox.phone.DESKS { helpers.push_linear(fork { answer_phones(w, phones) }) }
         for _ in 0..ERRANDS { helpers.push_linear(fork { samebox.near.give(w, gifts) }) }
         helpers.push_linear(fork { samebox.near.host(w) })
+        helpers.push_linear(fork { remark(w) })
         helpers.push_linear(fork { samebox.near.search(w) })
         helpers.push_linear(fork { samebox.near.signal(w) })
         helpers.push_linear(fork { samebox.phone.host(w, phones) })
@@ -917,6 +960,7 @@ pub fn run(home: str)
         guests.close()
         phones.close()
         asks.close()
+        w.with_mutex { mut x => save(mut x); keep_events(mut x) }
         Vec.drain_with<std.tasks.Task<(), std.tasks.NoError>>(move helpers) { move t => t.cancel() }
     }
     w.with_mutex { mut x => save(mut x); keep_events(mut x) }

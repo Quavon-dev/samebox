@@ -1,4 +1,4 @@
-namespace samedrop.cert
+namespace samebeam.cert
 
 priv const DAY: i64 = 86_400_000_000_000
 

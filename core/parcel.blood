@@ -406,7 +406,7 @@ fn settle(from: str, into: str, given: str, folder: bool) -> str needs { std.sys
         try {
             if folder { std.sys.Fs.create_dir_mode(to, 0o700)? } else { std.sys.Fs.close(std.sys.Fs.open_mode_os(std.path.OsPath.from_str(to), .CreateNew, 0o600)?)? }
         } catch { std.sys.IoError { kind: .Exists, .. } => continue, _ => ? }
-        std.sys.Fs.rename(from, to)?
+        std.sys.Fs.rename(from, to) catch { err => { if (try std.sys.Fs.lstat(from)).is_ok() && (try std.sys.Fs.lstat(to)) is .Ok(it) && (folder || it.len == 0) { let _ = try std.sys.Fs.remove(to) }; fail err } }
         return to
     }
     fail Stop { why: "there are already too many files called $name in $into", disk: true }
@@ -430,7 +430,7 @@ fn build(staging: str, items: Vec<Item>) needs { std.sys.Fs, std.sys.Process, st
     std.sys.Fs.create_dir_mode(tree, 0o700)?
     for n in 0..items.len() {
         let to = "$tree/${items[n].path}"
-        if std.sys.Fs.exists(to)? { fail Stop { why: "two files are both called ${items[n].path} on this computer" } }
+        if std.sys.Fs.exists(to)? { let _ = try std.sys.Fs.remove("$staging/list"); fail Stop { why: "two files are both called ${items[n].path} on this computer" } }
         if items[n].folder { std.sys.Fs.create_dir_mode(to, if items[n].private { 0o700 } else { 0o755 })? } else { std.sys.Fs.rename("$staging/$n", to)? }
     }
     mark(tree)?
@@ -493,6 +493,20 @@ fn drop_note(note: str) needs { std.sys.Fs } {
         if (std.sys.Fs.exists(path) ?? true) && (try std.sys.Fs.remove_tree(path)).is_err() { return }
     }
     let _ = try std.sys.Fs.remove(note)
+}
+
+fn rescue(note: str, folder: str, had: u64, why: str) -> Stop needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let left: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(folder)
+    let some = if left is .Some(l) { l.len() < had } else { false }
+    let there = std.sys.Fs.exists(folder) ?? true
+    if !there && (std.sys.Fs.exists(std.path.parent(folder) ?? "/") ?? false) { return Stop { why: why.clone(), disk: true } }
+    let late = (try std.sys.Fs.remove(note)).is_err()
+    let bare = (try mark(folder)).is_err()
+    Stop { why: "${if some { "only a part was put in place; the rest is" } else { "the files arrived and are" }} in $folder${if late { ". Move them within an hour" } else { "" }}${if bare { ". Your Mac does not know that they came from another computer, so check them before opening" } else { "" }}. The reason: ${samebox.config.sentence(why)}", disk: true }
+}
+
+fn whole(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64, place: str) -> bool needs { std.sys.Fs } {
+    !kept(place).is_empty() && !(w.with_mutex { mut x => if x.transfers.get_view(id) is .Some(t) { t.state == "cancelled" } else { false } })
 }
 
 pub fn tidy(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>) needs { std.sys.Fs, std.sys.Clock } {
@@ -623,16 +637,16 @@ pub fn fetch(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, e: Errand)
     let notes = "${w.with_mutex { mut x => x.facts.home.clone() }}/parcels"
     let name = note_name(e.key, e.into)
     defer w.with_mutex { mut x => let _ = x.receiving.remove(name) }
-    let placing = false
+    let (place, safe) = ("", false)
     let why = try {
-        let place = staging(notes, e)?
-        placing = std.sys.Fs.exists("$place/given")?
+        place = staging(notes, e)?
+        safe = std.sys.Fs.exists("$place/given")?
         let had = kept(place)
         if !had.is_empty() { build(place, had)? }
         let items = chase(w, e, place, had)?
+        safe = true
         build(place, items)?
         begin_placing(w, e.id, items)?
-        placing = true
         let to = put(place, e.into, items)?
         let _ = update(w, e.id) { mut t => t.state = "done"; t.moved = t.bytes; t.path = to.clone() }
         ""
@@ -642,6 +656,6 @@ pub fn fetch(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, e: Errand)
         std.os.Errno { .. } => "no secure random numbers available",
     }
     if why == "samebox is stopping" { return }
-    if placing && !why.is_empty() { why = "$why; the files are safe, use the same code again within an hour" } else { drop_note("$notes/$name") }
+    if !why.is_empty() && (safe || whole(w, e.id, place)) { why = "$why; the files are safe, use the same code again within an hour" } else { drop_note("$notes/$name") }
     let _ = update(w, e.id) { mut t => t.state = "failed"; t.why = why.clone() }
 }
