@@ -1,0 +1,197 @@
+namespace samebox.mobile.bridge
+
+shareable extern service Native {
+    fn answer(id: u32) -> u32 = "samebox_answer"
+    fn sure(turn: u32) -> bool = "samebox_sure"
+    fn tell(what: u32, id: u32, text: [u8]) = "samebox_tell"
+    fn act(what: u32, id: u32, text: [u8]) = "samebox_act"
+}
+
+priv const CALL: u32 = 512
+priv const PATIENCE: i64 = 50
+
+struct State { m: samebox.mobile.Model, surf: ui.ios.Surface<samebox.mobile.Msg> }
+
+priv fn on(mut m: samebox.mobile.Model, move msg: samebox.mobile.Msg, move cmds: ui.Cmds<samebox.mobile.Msg>) -> ui.Cmds<samebox.mobile.Msg> {
+    if msg is .Rename { cmds.focus(samebox.mobile.field()) }
+    samebox.mobile.update(mut m, move msg)
+    cmds
+}
+
+priv fn saved(m: samebox.mobile.Model) -> str {
+    let out = m.name.clone()
+    for k in m.known { out.push("\0${k.0}\0${k.1}") }
+    out
+}
+
+priv fn parts(text: [u8]) -> Vec<str> { [p.clone() for p in std.text.from_utf8_lossy(text).split("\0")] }
+
+priv fn heard(mut m: samebox.mobile.Model, what: i32, id: u32, text: [u8]) needs { std.sys.Fs, std.sys.Random } {
+    let all = parts(text)
+    match what {
+        1 => {
+            m.home = all[0].clone()
+            if m.name.is_empty() { m.name = samebeam.words.short(all[2]) }
+            samebox.mobile.rescue(m.home, all[1])
+        }
+        2 => {
+            samebox.mobile.refresh(mut m)
+            if !m.sharing { m.todo.push(.Publish) }
+            m.peers = []
+            m.todo.push(.Search)
+        }
+        3 => m.visible = id == 1
+        4 => m.preparing = id == 1
+        5 => {
+            m.preparing = false
+            for p in all {
+                let s = try std.sys.Fs.stat(p)
+                if !(s is .Ok(it) && (it.kind is .File || it.kind is .Dir)) { m.note = "“${samebeam.words.short(std.path.file_name_in(.Posix, p) ?? p)}” cannot be read, so it cannot be sent."; m.todo.push(.Forget { paths: all.clone() }); return }
+            }
+            samebox.mobile.choose(mut m, all, samebeam.code.fresh() catch { _ => { m.note = "Something went wrong. Try again."; return } })
+        }
+        6 => { m.preparing = false; m.note = all[0].clone() }
+        7 => {
+            let zeros = 0u64
+            for i in 0..text.len { if text[i] == 0 { zeros += 1; if zeros == 2 { samebox.mobile.found(mut m, all[0], all[1], text[i + 1..text.len]); break } } }
+        }
+        8 => samebox.mobile.lost(mut m, all[0])
+        9 => if all.len() == 3 { samebox.mobile.asked(mut m, samebox.mobile.Ask { id, sender: samebeam.words.short(all[0]), what: samebeam.words.short(all[1]), code: all[2].clone() }) }
+        10 => samebox.mobile.withdraw(mut m, id)
+        11 => samebox.mobile.land(mut m, id, all[0], all[1])
+        12 => samebox.mobile.waiting(mut m, id, all[0])
+        13 => samebox.mobile.over(mut m, id, all[0])
+        15 => samebox.mobile.went(mut m, id, all[0].parse_u64() ?? 0)
+        16 => samebox.mobile.came(mut m, id, all[0].parse_u64() ?? 0)
+        19 => samebox.mobile.knocked(mut m, id, all[0])
+        20 => samebox.mobile.left(mut m, id)
+        17 => samebox.mobile.share(mut m)
+        18 => if text.len > 0 { let now = loaded(text); m.name = now.name.clone(); m.known = now.known.clone() }
+        14 => m.dark = id == 1
+        _ => {}
+    }
+}
+
+priv fn settle(mut m: samebox.mobile.Model) -> bool needs { Native, std.sys.Fs, std.sys.Random } {
+    let save = false
+    for d in std.mem.take(mut m.todo) {
+        match d {
+            .Publish => {
+                let (own, notes) = samebeam.quick.sign(m.name, 1) catch { _ => continue }
+                let text: Vec<u8> = []
+                text.push_str("$own\0")
+                text.push_bytes(notes)
+                Native.act(1, 0, text)
+            }
+            .Answer { id, yes } => Native.act(2, id, std.bytes.of_str(if yes { "1" } else { "" }))
+            .Greet { id, yes } => Native.act(if yes { 12 } else { 13 }, id, [])
+            .Clear => Native.act(14, 0, [])
+            .HangUp { id } => Native.act(13, id, [])
+            .Pick { photos } => Native.act(3, if photos { 1 } else { 0 }, [])
+            .Unpick => Native.act(3, 2, [])
+            .Search => Native.act(4, 0, [])
+            .Send { id } => {
+                let paths = std.text.join(m.sending.paths, "\0")
+                Native.act(5, m.turn, std.bytes.of_str("$id\0${m.name}\0$paths"))
+            }
+            .Sure { turn } => Native.act(10, turn, [])
+            .Stop { turn } => Native.act(6, turn, [])
+            .Open { name } => Native.act(7, 0, std.bytes.of_str("${m.home}/$name"))
+            .Share { name } => Native.act(8, 0, std.bytes.of_str("${m.home}/$name"))
+            .Finish => Native.act(11, 0, [])
+            .Settings => Native.act(9, 0, [])
+            .Delete { name } => if !name.is_empty() {
+                std.sys.Fs.remove_tree("${m.home}/$name") catch { _ => m.note = "This file could not be deleted." }
+                samebox.mobile.refresh(mut m)
+            }
+            .Forget { paths } => for p in paths { let _: Option<()> = try std.sys.Fs.remove_tree(p) }
+            .Save => save = true
+        }
+    }
+    save
+}
+
+priv fn loaded(snapshot: [u8]) -> samebox.mobile.Model {
+    let all = parts(snapshot)
+    samebox.mobile.Model { name: all[0].clone(), known: [(all[i * 2 + 1].clone(), all[i * 2 + 2].clone()) for i in 0..(all.len() - 1) / 2] }
+}
+
+@export("blood_ios_open")
+pub fn open(snapshot: [u8]) -> u64 {
+    std.hot.try_box_new(State { m: loaded(snapshot), surf: ui.ios.Surface.new<samebox.mobile.Msg>(2048, .Light) }).ok() ?? 0
+}
+
+@export("blood_ios_close")
+pub fn close(handle: u64) -> bool { std.hot.try_box_drop<State>(handle) }
+
+@export("blood_ios_snapshot")
+pub fn snapshot(handle: u64, mut into: [u8]) -> u64 {
+    std.hot.try_with_box<State, u64>(handle) { s =>
+        let text = saved(s.m)
+        let b = std.bytes.of_str(text)
+        if b.len() <= into.len { for i in 0..b.len() { into[i] = b[i] } }
+        b.len()
+    } ?? 0
+}
+
+@export("blood_ios_event")
+pub fn event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, now: u64, calm: bool, text: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0 }
+    let out: u32 = 0
+    provide { std.sys.Host, ui.WindowHost, Native } {
+        s.surf.window.prefer(if calm { .Reduced } else { .Full })
+        s.m.now = now
+        if kind == CALL {
+            heard(mut s.m, a, b.to_u32(), text)
+            s.surf.window.invalidate()
+        } else if kind == ui.engine.EV_COMMIT || kind == ui.engine.EV_PREEDIT {
+            samebox.mobile.update(mut s.m, .Type { text: std.text.from_utf8_lossy(text) })
+            s.surf.window.invalidate()
+        } else {
+            ui.ios.route_with(mut s.surf.window, mut s.m, ui.engine.HostEvent { kind, mods, a, b, t_ns: now }, samebox.mobile.draw, on)
+        }
+        let save = settle(mut s.m)
+        s.surf.frame_with(s.m, handle, samebox.mobile.draw)
+        out = s.surf.requests(if s.m.draft is .Some(_) { 120 } else { 0 }, save)
+    }
+    let _ = std.hot.try_box_put(handle, move s)
+    out
+}
+
+priv fn trouble(kind: std.sys.IoKind, path: str) -> str { if path.starts_with("/") { "a file made trouble: ${kind.message()}" } else { "the connection was lost" } }
+
+priv fn agreed(id: u32, side: std.os.Fd, text: str) -> bool needs { Native, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } {
+    Native.tell(9, id, std.bytes.of_str(text))
+    let end = samebeam.wire.within(PATIENCE)
+    loop {
+        let said = Native.answer(id)
+        if said > 0 { return said == 1 }
+        if std.sys.Clock.now().to_i64() >= end || samebeam.wire.gone(side) || (try std.tasks.sleep(std.time.millis(100))).is_err() { break }
+    }
+    Native.tell(10, id, [])
+    false
+}
+
+@export("samebox_receive")
+pub fn receive(id: u32, fd: i32, to: [u8]) {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native } {
+        let side = std.os.from_raw(fd)
+        defer std.sys.Net.close_quiet(move side)
+        let (why, into) = ("", std.text.from_utf8_lossy(to))
+        let files: Vec<str> = samebeam.quick.receive(side, into, { sender, what, code, size => agreed(id, side, "${sender.replace("\0", "")}\0${what.replace("\0", "")} (${samebeam.words.size(size)})\0$code") && samebox.mobile.begun(into) }, { part => Native.tell(16, id, std.bytes.of_str("$part")); true }) { _ => } catch { samebeam.quick.Broken { why: said } => { why = said; [] }, std.sys.IoError { kind, path } => { why = trouble(kind, path); [] }, _ => { why = "the connection was lost"; [] } }
+        Native.tell(11, id, std.bytes.of_str("$why\0${samebox.mobile.landed(into, files)}"))
+    }
+}
+
+@export("samebox_send")
+pub fn send(turn: u32, fd: i32, text: [u8]) {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native } {
+        let side = std.os.from_raw(fd)
+        defer std.sys.Net.close_quiet(move side)
+        let (why, all) = ("", parts(text))
+        try {
+            samebeam.quick.send(side, all[0], 1, samebeam.quick.items([p.clone() for p in all[1..all.len()]], { _ => false })?, { => Native.sure(turn) }, { part => Native.tell(15, turn, std.bytes.of_str("$part")); true }) { pin => Native.tell(12, turn, std.bytes.of_str(pin)) }?
+        } catch { samebeam.quick.Broken { why: said } => why = said, std.sys.IoError { kind, path } => why = trouble(kind, path), _ => why = "the connection was lost" }
+        Native.tell(13, turn, std.bytes.of_str(why))
+    }
+}

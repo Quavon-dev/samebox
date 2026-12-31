@@ -78,5 +78,6 @@ This runs 3,000 stories of three computers. In each, files are edited, renamed, 
 | `beam/` | Samebeam, the library that speaks Quick Share and AirDrop |
 | `core/world.blood`, `core/service.blood` | boxes, computers and the background service |
 | `cli/`, `app/` | the command and the window |
+| `phone/`, `ios/` | the iPhone app: its screens in Blood, and Swift for what only Apple's own parts can do |
 | `tools/` | end-to-end test, benchmark and packager |
 | `film/` | draws the animation in the README |

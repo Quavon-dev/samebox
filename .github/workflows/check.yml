@@ -28,11 +28,12 @@ jobs:
         run: apt-get update -qq && apt-get install -yqq --no-install-recommends clang lld curl ca-certificates git
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: sh .github/blood.sh
-      - run: blood check core/ beam/ cli/ app/ tools/ film/
+      - run: blood check core/ beam/ cli/ app/ tools/ film/ phone/
       - run: for file in beam/aes.blood beam/apple.blood beam/archive.blood beam/cert.blood beam/ask.blood beam/code.blood beam/plist.blood beam/quick.blood beam/wake.blood beam/wire.blood beam/words.blood core/*_tests.blood cli/*_tests.blood app/keyboard_tests.blood app/model_tests.blood app/words_tests.blood; do blood test $file --engine native; done
-      - run: blood test "samebeam.guard.nobody can try connections until the four digits fit" "samebeam.mdns.an offer that is written can be read, and broken packets are refused" "samebeam.mdns.an offer ends on time" --engine native
+      - run: blood test "samebeam.guard.nobody can try connections until the four digits fit" "samebeam.guard.one device that keeps trying does not shut out the others" "samebeam.guard.one device cannot take every seat" "samebeam.mdns.an offer that is written can be read, and broken packets are refused" "samebeam.mdns.an offer ends on time" --engine native
       - if: runner.os == 'macOS'
         run: blood test samebox.app --engine native
+      - run: blood test "samebox.mobile.the name a device announces cannot take over a button" "samebox.mobile.arrived files never replace others, and survive a restart" "samebox.mobile.a question is answered once, and only accepted files are awaited" "samebox.mobile.a stranger who was refused or hung up has to wait, and frees the place" "samebox.mobile.files on their way can be stopped without a complaint" "samebox.mobile.only the running transfer changes the screen" "samebox.mobile.nobody has scanned a code that does not exist, and late files are thrown away" "samebox.mobile.a phone that hides its name is shown with the name it had before" "samebox.mobile.sharing from another app ends with the sheet" "samebox.mobile.a scanned phone's name is kept only after the files were sent" --engine native
       - run: blood test samebox.engine -k "no version is lost" --engine native --release --seeds 0:2000
       - run: |
           blood build --release samebox.cli.main -o dist/samebox

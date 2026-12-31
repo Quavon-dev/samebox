@@ -3,3 +3,5 @@
 /fuzz/
 /samebox
 /samebox-app
+/ios/*.xcodeproj/
+/ios/*.plist
