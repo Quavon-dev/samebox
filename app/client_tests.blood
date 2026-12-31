@@ -21,7 +21,7 @@ test "a question is one line and the answer may come in pieces" {
         defer std.sys.Net.close_quiet(move peer)
         let heard = std.bytes.Bytes.new()
         let _ = std.sys.Net.recv(peer, mut heard)?
-        assert (heard.to_str() ?? "") == "{\"verb\":\"status\",\"box\":\"\",\"path\":\"\",\"value\":\"\"}\n"
+        assert (heard.to_str() ?? "") == "{\"verb\":\"status\",\"box\":\"\",\"path\":\"\",\"value\":\"\",\"pass\":\"\"}\n"
         assert c.pull() is .Waiting
         let r = samebox.control.Reply.new()
         r.name = "Büro \"1\"\n"
@@ -63,6 +63,32 @@ test "no service is a failure at once" {
                 assert false
             }
             .Err(_) => {}
+        }
+    }
+}
+
+test "the question waits until the service has proven itself" {
+    provide { std.sys.Host } {
+        for (known, asked) in [("secret", true), ("guess", false)] {
+            let door = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+            defer std.sys.Net.close_quiet(move door)
+            let fd = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, std.sys.Net.local_port(door)?), .None)?
+            let line = std.bytes.Bytes.new()
+            line.push_str("question")
+            let c = Call { fd: move fd, about: .Status, got: std.bytes.Bytes.new(), until: 9, line: move line, pass: "secret", riddle: "riddle" }
+            defer Call.close(move c)
+            std.sys.Net.set_nonblocking(c.fd, true)?
+            let peer = std.sys.Net.accept(door)?
+            defer std.sys.Net.close_quiet(move peer)
+            assert c.pull() is .Waiting
+            say_bytes(peer, "${samebox.control.proof(known, "riddle")}\n")?
+            let broken = false
+            while !broken && c.line.len() > 0 { broken = c.pull() is .Broken; std.sys.Clock.sleep(std.time.millis(2)) }
+            assert broken != asked
+            if !asked { assert std.sys.Net.readable(peer)? == 0; continue }
+            let heard = std.bytes.Bytes.new()
+            let _ = std.sys.Net.recv(peer, mut heard)?
+            assert (heard.to_str() ?? "") == "question"
         }
     }
 }

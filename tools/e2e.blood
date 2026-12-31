@@ -13,7 +13,7 @@ priv fn settled(what: str, all: Vec<samebox.tools.rig.Computer>) needs { std.sys
     for i in 1..all.len() { check(samebox.tools.rig.same(all[0], all[i], 25), "$what: ${all[0].name} and ${all[i].name} are not the same")? }
 }
 
-priv fn until(c: samebox.tools.rig.Computer, state: str) needs { std.sys.Unix, std.sys.Net, std.sys.Clock } fails { std.sys.IoError, samebox.tools.rig.Broken } {
+priv fn until(c: samebox.tools.rig.Computer, state: str) needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError, samebox.tools.rig.Broken } {
     let last = ""
     for _ in 0..500 {
         last = c.box()?.state
@@ -115,6 +115,37 @@ priv fn play(a: samebox.tools.rig.Computer, b: samebox.tools.rig.Computer, c: sa
     settled("a rule less", all)?
     check(text(a.file("late.log")) == "wanted after all", "a file stayed away after its rule was removed")?
 
+    say("an empty folder arrives, and a folder that is turned off stays on the others")
+    std.sys.Fs.make_dir_all(a.file("empty for now"))?
+    for _ in 0..200 { if std.sys.Fs.exists(c.file("empty for now"))? { break }; std.sys.Clock.sleep(std.time.millis(30)) }
+    check(std.sys.Fs.exists(c.file("empty for now"))?, "an empty folder did not arrive")?
+    std.sys.Fs.rename(a.file("empty for now"), a.file("Empty For Now"))?
+    for _ in 0..200 { if names(c.folder())?.contains("Empty For Now") { break }; std.sys.Clock.sleep(std.time.millis(30)) }
+    check(names(c.folder())?.contains("Empty For Now") && !names(c.folder())?.contains("empty for now"), "an empty folder kept its old name")?
+    b.refuses(["folders", "Box", "Many", "off"], "no folder called Many")?
+    b.refuses(["folders", "Box", "many/Folder 1", "off"], "at the top of the box")?
+    b.refuses(["folders", "Box", "nothing", "off"], "no folder called nothing")?
+    let _ = b.say(["folders", "Box", "many", "off"])?
+    std.sys.Fs.remove_tree(b.file("many"))?
+    write(a.file("many/after.txt"), "after")?
+    write(b.file("beside.txt"), "beside")?
+    for _ in 0..200 { if std.sys.Fs.exists(a.file("beside.txt"))? && std.sys.Fs.exists(c.file("many/after.txt"))? { break }; std.sys.Clock.sleep(std.time.millis(30)) }
+    std.sys.Clock.sleep(std.time.millis(500))
+    check(text(a.file("many/folder 1/file 1.txt")) == "changed on b" && text(c.file("many/after.txt")) == "after", "turning a folder off deleted it elsewhere")?
+    check(!std.sys.Fs.exists(b.file("many"))? && b.say(["folders", "Box"])?.contains("not on this computer"), "a folder that is off came back")?
+    kill(b)?
+    let _ = b.say(["status"])?
+    std.sys.Clock.sleep(std.time.millis(700))
+    check(!std.sys.Fs.exists(b.file("many"))? && std.sys.Fs.exists(a.file("many/after.txt"))?, "a restart forgot which folder is off")?
+    let _ = b.say(["folders", "Box", "many", "on"])?
+    settled("folder is back on", all)?
+
+    say("a new version is mentioned, but only to those who asked for it")
+    announce(a)?
+    check(a.say(["status"])?.contains("samebox 9.9.9 is out") && !b.say(["status"])?.contains("9.9.9"), "the notice about a new version is wrong")?
+    let _ = a.say(["updates", "off"])?
+    check(!a.say(["status"])?.contains("9.9.9"), "the notice stayed after turning it off")?
+
     say("a crash in the middle of a big file")
     for x in [a.clone(), c.clone()].to_vec() { let _ = x.say(["limit", "Box", "60MB"])? }
     let big = noise(1 << 20)?
@@ -193,13 +224,30 @@ priv fn meet(d: samebox.tools.rig.Computer, e: samebox.tools.rig.Computer)
     settled("found", [d.clone(), e.clone()])?
 }
 
+priv fn names(folder: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.list(folder)?.map { e => e.name.clone() } }
+
+priv fn announce(a: samebox.tools.rig.Computer) needs { std.sys.Process, std.sys.Net, std.sys.Clock } fails { std.sys.IoError, samebox.tools.rig.Broken } {
+    let port = samebox.tools.rig.RELEASES
+    let door = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, port), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move door)
+    let _ = a.say(["updates", "on"])?
+    let fd = std.sys.Net.accept(door)?
+    defer std.sys.Net.close_quiet(move fd)
+    let asked = std.bytes.Bytes.new()
+    let _ = std.sys.Net.recv(fd, mut asked)?
+    check((asked.to_str() ?? "").starts_with("HEAD /latest "), "the question for a new version is wrong")?
+    std.sys.Net.send(fd, "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:$port/tag/v9.9.9\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?
+    std.sys.Clock.sleep(std.time.millis(700))
+}
+
 priv fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("- $line\n") }
 
 priv fn kill(c: samebox.tools.rig.Computer) needs { std.sys.Process } fails { std.sys.IoError, samebox.tools.rig.Broken } {
-    let cmd = std.sys.command("/bin/sh")
-    cmd.args = ["-c", "kill -9 $$(lsof -t \"$$0\" 2>/dev/null || fuser \"$$0\" 2>/dev/null)", "${c.home()}/.service.lock"]
-    let done = std.sys.Process.run_status(cmd)?
-    check(done.status is .Code { code: 0 }, "could not kill ${c.name}: ${done.stderr}")?
+    let said = c.say(["doctor"])?
+    let at = std.text.find(said, "running as process ") ?? { fail samebox.tools.rig.Broken { why: "no process in: $said" } }
+    let rest = said[at + 19..said.len()]
+    let pid = std.num.parse_u64(rest[0..std.text.find(rest, ",") ?? 0]) ?? 0
+    check(pid > 1 && (try std.sys.Process.kill(pid, 9)).is_ok(), "could not kill ${c.name}")?
 }
 
 pub fn main() -> u8 {

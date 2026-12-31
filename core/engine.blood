@@ -5,6 +5,7 @@ priv const BATCH_WEIGHT: u64 = 2_000_000
 priv const RETRY: u64 = 2_000_000_000
 priv const TELL: u64 = 500_000_000
 priv const TURN: u64 = 200
+priv const NAMES: u64 = 1000
 priv const TURN_SIZE: u64 = 67_108_864
 priv const MAX_OFFERS: u64 = 400_000_000
 priv const CROWDED: str = "the rest"
@@ -31,6 +32,7 @@ pub enum Note {
     Changed { scope: samebox.store.Scope },
     Restore { ticket: u64, path: str, version: str },
     Resolve { ticket: u64, path: str, keep: bool },
+    Skip { ticket: u64, folders: Vec<str>, device: str },
 }
 
 pub struct Peer { pub device: str, pub name: str, pub busy: u64 }
@@ -141,7 +143,11 @@ priv fn offer(mut e: Engine, path: str, offers: Vec<Offer>) {
 }
 
 priv fn consider(mut e: Engine, conn: u64, r: samebox.state.Entry) {
-    if samebox.state.ignored(e.folder.rules, r.path, false) || e.folder.refused.contains(r.path) { return }
+    if samebox.store.outside(e.folder, r.path, r.folder) || e.folder.refused.contains(r.path) { return }
+    if samebox.config.windows() && !samebox.state.windows_name(r.path) {
+        if r.deleted { let _ = e.problems.remove(r.path) } else if e.problems.len() < NAMES { e.problems.insert(r.path.clone(), "Windows does not allow this name; rename it on the other computer") }
+        return
+    }
     let offers = (e.offers.lookup(r.path) ?? []).filter { o => o.conn != conn }
     match step_for(e, r) {
         .Keep => {}
@@ -222,6 +228,15 @@ pub fn on(mut e: Engine, move note: Note) needs { std.sys.Fs, std.sys.Clock } fa
             attempt(mut e, ticket, samebox.state.folder_of(path), done)
         }
         .Resolve { ticket, path, keep } => attempt(mut e, ticket, samebox.state.folder_of(path), try samebox.store.resolve(e.folder.root, path, keep)),
+        .Skip { ticket, folders, device } => {
+            samebox.store.leave_out(mut e.folder, folders, device)?
+            for path in e.problems.keys() { if samebox.state.under(folders, path) { let _ = e.folder.refused.remove(path); let _ = e.problems.remove(path) } }
+            for path in e.offers.keys() { if samebox.state.under(folders, path) { offer(mut e, path, []); let _ = e.later.remove(path) } }
+            recount(mut e)
+            e.notes = samebox.store.scan(mut e.folder, samebox.store.Scope.all())?
+            tell_edits(mut e)
+            attempt(mut e, ticket, "", .Ok(()))
+        }
     }
 }
 
@@ -330,7 +345,7 @@ priv fn apply(mut e: Engine, offers: Vec<Offer>, now: u64) needs { std.sys.Fs, s
         let _ = e.later.remove(path)
         let kind = if r.conflict { "conflict" } else if o.entry.deleted { "deleted" } else { "received" }
         let from = if e.peers.lookup(o.conn) is .Some(p) { p.name.clone() } else { "" }
-        e.news.push(News { kind, path: path.clone(), from, size: o.entry.size })
+        if !(o.entry.deleted && o.entry.folder) { e.news.push(News { kind, path: path.clone(), from, size: o.entry.size }) }
         hold(mut e, o.entry)
         for h in o.entry.chunks { if e.have.contains(h) && e.stored.remove(h) { samebox.store.drop_piece(e.folder.root, h) } }
         let _ = best(mut e, path)
@@ -347,6 +362,8 @@ priv fn progress(mut e: Engine, now: u64) -> bool needs { std.sys.Fs, std.sys.Cl
     let size: u64 = 0
     let wants: Map<u64, Vec<str>> = Map.new()
     let coming: Vec<str> = []
+    let leaving: Set<str> = Set.new()
+    for path in e.going { let dir = samebox.state.folder_of(path); while !dir.is_empty() && leaving.insert(dir.clone()) { dir = samebox.state.folder_of(dir) } }
     let queue = std.mem.take(mut e.coming)
     let full = false
     for i in 0..queue.len() {
@@ -355,7 +372,7 @@ priv fn progress(mut e: Engine, now: u64) -> bool needs { std.sys.Fs, std.sys.Cl
         let .Some(o) = best(mut e, path) else { let _ = e.later.remove(path); let _ = e.problems.remove(path); continue }
         if o.entry.deleted { e.going.push(path.clone()); continue }
         if e.folder.refused.contains(path) { offer(mut e, path, []); continue }
-        if !wait_over(e, path, now) { coming.push(path.clone()); continue }
+        if !wait_over(e, path, now) || (o.entry.folder && leaving.contains(path)) { coming.push(path.clone()); continue }
         let complete = true
         for h in o.entry.chunks {
             if e.have.contains(h) || e.stored.contains(h) { continue }

@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-from="${SAMEBOX_FROM:-https://github.com/MadebyLeopold/samebox/releases/latest/download}"
+from="${SAMEBOX_FROM:-https://github.com/Quavon-dev/samebox/releases/latest/download}"
 bin="$HOME/.local/bin"
 
 say() { printf '%s\n' "$*"; }

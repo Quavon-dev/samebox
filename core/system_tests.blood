@@ -1,0 +1,6 @@
+namespace samebox.system
+
+test "no quotation mark ends a quoted path early" {
+    assert quoted("C:/a'b") == "'C:/a\'\'b'"
+    assert quoted("O\u{2019}Brien \u{2018}x\u{201a}\u{201b}") == "'O\u{2019}\u{2019}Brien \u{2018}\u{2018}x\u{201a}\u{201a}\u{201b}\u{201b}'"
+}

@@ -126,3 +126,14 @@ test "computers with the same version agree that it is private" {
     assert decide(open, closed) is .Adopt && decide(closed, open) is .Keep
     assert decide(open, Entry { clock: [tick("a", 2)], ..closed }) is .Take
 }
+
+test "names that Windows would change or misread are not accepted there" {
+    for p in ["a:b", "notes.txt:hidden", "what?.txt", "a*", "x|y", "end.", "end /x", "CON", "con.txt", "docs/Nul .md", "COM1", "lpt9.log", "COM\u{b9}", "SAMEBO~1/index", "sa12ab~1/index"] { assert !windows_name(p) }
+    for p in ["console.txt", "com10", "company", "sample~backup of everything", "save~1.txt", "sa~1.txt", "ünï/cödé.txt", ".sameboxignore", "a.b.c"] { assert windows_name(p) }
+}
+
+test "a folder that is turned off is meant however it is written, but not its neighbours" {
+    assert under(["Videos"], "Videos/new.mov") && under(["Äpfel"], "Äpfel")
+    assert under(["Videos"], "videos/new.mov") != (std.os.target() is .Linux) && under(["Äpfel"], "äpfel/x") != (std.os.target() is .Linux)
+    assert !under(["Videos"], "Videos 2/x") && !under(["a/b"], "a") && !under([], "a")
+}

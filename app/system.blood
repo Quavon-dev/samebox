@@ -27,6 +27,13 @@ fn taste() -> Taste needs { Foundation, std.sys.Process } {
         for object in [app, style, access, motion] { Foundation.release(object) }
         return Taste { dark: found != 0, calm }
     }
+    if samebox.config.windows() {
+        let look = std.sys.command("reg.exe")
+        look.args = ["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "/v", "AppsUseLightTheme"]
+        look.timeout_ns = 2_000_000_000
+        let said: Option<std.sys.Output> = try std.sys.Process.run(look)
+        return Taste { dark: if said is .Some(o) { o.stdout.contains("0x0") } else { false } }
+    }
     let asked = std.sys.command("gsettings")
     asked.args = ["get", "org.gnome.desktop.interface", "color-scheme"]
     asked.timeout_ns = 1_000_000_000
@@ -35,13 +42,16 @@ fn taste() -> Taste needs { Foundation, std.sys.Process } {
 }
 
 fn start_service() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc } {
-    let own = std.os.self_path() ?? ""
-    let beside = "${folder(own)}/samebox"
-    samebox.system.start_service(if std.sys.Fs.exists(beside) ?? false { beside } else { "samebox" }, samebox.config.home())
+    let own = samebox.config.slashes(std.os.self_path() ?? "")
+    let beside = "${folder(own)}/samebox${if samebox.config.windows() { ".exe" } else { "" }}"
+    let home = samebox.config.home()
+    let _: Option<()> = try samebox.config.prepare(home)
+    samebox.system.start_service(if std.sys.Fs.exists(beside) ?? false { beside } else { "samebox" }, home)
 }
 
 fn tell(title: str, body: str) needs { ui.desktop.Host, std.sys.Process } {
     if std.os.target() is .MacOs { let _ = try ui.desktop.notify(ui.desktop.Notification { title: title.clone(), body: body.clone() }); return }
+    if samebox.config.windows() { return }
     let send = std.sys.command("notify-send")
     send.args = ["--app-name=Samebox", "--", title.clone(), body.clone()]
     send.timeout_ns = 1_000_000_000

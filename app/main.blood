@@ -2,12 +2,12 @@ namespace samebox.app
 
 const DISPLAY_WEIGHT: u8 = 2
 
-fn display_family() -> str { if std.os.target() is .MacOs { "Iowan Old Style" } else { "serif" } }
+fn display_family() -> str { match std.os.target() { .MacOs => "Iowan Old Style", .Windows => "Georgia", _ => "serif" } }
 
 priv fn choose_folder(m: Model) -> Option<str> needs { ui.desktop.Host } {
     let picked = ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some("Choose a folder"), prompt: .Some("Choose"), directory: .Some(m.home.clone()), can_choose_files: false, can_choose_directories: true }) ?? .None
     let .Some(paths) = picked else { return .None }
-    if paths.is_empty() { .None } else { .Some(paths[0].clone()) }
+    if paths.is_empty() { .None } else { .Some(samebox.config.slashes(paths[0])) }
 }
 
 priv fn shell(m: Model, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
@@ -41,10 +41,10 @@ priv fn settle(mut m: Model, mut calls: Vec<Call>, mut spent: Vec<Call>) -> bool
     spent.len_linear() > 0
 }
 
-priv fn run() -> u8 needs { std.sys.Stdio, ui.WindowHost, ui.desktop.Host, Foundation, std.sys.Env, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Process, std.os.Libc } {
+priv fn run() -> u8 needs { std.sys.Stdio, ui.WindowHost, ui.desktop.Host, Foundation, std.sys.Env, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Process, std.os.Libc } {
     let look = taste()
     let socket = samebox.config.socket(samebox.config.home())
-    let m = Model { home: std.sys.Env.var("HOME") ?? "", dark: look.dark, calm: look.calm, now: std.sys.Clock.wall().ns / 1_000_000_000 }
+    let m = Model { home: samebox.config.user_home(), dark: look.dark, calm: look.calm, now: std.sys.Clock.wall().ns / 1_000_000_000 }
     update(mut m, .Tick)
     let calls: Vec<Call> = Vec.new_linear<Call>()
     let spent: Vec<Call> = Vec.new_linear<Call>()
@@ -86,7 +86,8 @@ priv fn run() -> u8 needs { std.sys.Stdio, ui.WindowHost, ui.desktop.Host, Found
                     }
                 }
                 .Pick => if choose_folder(m) is .Some(path) { m.form.folder = short_path(path, m.home) }
-                .Reveal { path } => { let _ = try ui.desktop.reveal_file(path) }
+                .Browse { url } => { let _ = try ui.desktop.open_url(url) }
+                .Reveal { path } => { let _ = try ui.desktop.reveal_file(if samebox.config.windows() { path.replace("/", "\\") } else { path }) }
                 .Copy { text } => { let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.clipboard_write(text) } }
                 .Start => start_service()
                 .Focus { .. } => {}

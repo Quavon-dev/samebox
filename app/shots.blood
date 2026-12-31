@@ -81,6 +81,12 @@ fn sample(name: str) -> Model {
         "settings" => {
             m.tab = .Settings
             m.status.boxes[0].addresses = ["100.64.0.2:47320"]
+            m.status.boxes[0].parts = [
+                samebox.control.Part { name: "Contracts", bytes: 212_000_000, here: true },
+                samebox.control.Part { name: "Plans", bytes: 1_940_000_000, here: true },
+                samebox.control.Part { name: "Videos", bytes: 0, here: false },
+                samebox.control.Part { name: "Website", bytes: 86_000_000, here: true },
+            ]
         }
         "paused" => m.status.boxes[0].state = "paused"
         "alone" => {
@@ -114,6 +120,8 @@ fn sample(name: str) -> Model {
         "computer" => {
             m.page = .Computer
             m.form.computer = "MacBook"
+            m.status.updates = true
+            m.status.update = "1.1.0"
             m.toast = "outline-old.md is back."
         }
         "lost" => m.link = .Lost

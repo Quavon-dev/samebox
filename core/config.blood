@@ -19,17 +19,32 @@ pub struct Saved {
     pub limit: u64,
     pub addresses: Vec<str>,
     pub known: Vec<Known>,
+    pub skip: Vec<str> = [],
+    pub era: u64 = 0,
 }
 
 @derive(std.Json)
-pub struct Config { pub device: str, pub name: str, pub boxes: Vec<Saved> }
+pub struct Config { pub device: str, pub name: str, pub boxes: Vec<Saved>, pub updates: bool = false }
 
 pub struct Bad { pub why: str }
 
+pub fn windows() -> bool { std.os.target() is .Windows }
+
+pub fn slashes(path: str) -> str {
+    if !windows() { return path.clone() }
+    let out = path.replace("\\", "/")
+    if out.starts_with("//?/") && !out.starts_with("//?/UNC/") { out[4..out.len()].clone() } else { out }
+}
+
+pub fn is_full(path: str) -> bool { if windows() { path.len() >= 3 && path.byte(1) == ':' && path.byte(2) == '/' } else { path.starts_with("/") } }
+
+pub fn user_home() -> str needs { std.sys.Env } { slashes(std.sys.Env.var(if windows() { "USERPROFILE" } else { "HOME" }) ?? "") }
+
 pub fn home() -> str needs { std.sys.Env } {
     let own = std.sys.Env.var("SAMEBOX_HOME") ?? ""
-    if !own.is_empty() { return own }
-    let user = std.sys.Env.var("HOME") ?? ""
+    if !own.is_empty() { return slashes(own) }
+    let user = user_home()
+    if windows() { return "${slashes(std.sys.Env.var("LOCALAPPDATA") ?? "$user/AppData/Local")}/samebox-data" }
     if std.os.target() is .MacOs { return "$user/Library/Application Support/samebox" }
     let state = std.sys.Env.var("XDG_STATE_HOME") ?? ""
     if state.is_empty() { "$user/.local/state/samebox" } else { "$state/samebox" }
@@ -46,14 +61,18 @@ pub fn key_of(b: Saved) -> [u8; 32] {
     out
 }
 
-pub fn prepare(home: str) needs { std.sys.Fs } fails { std.sys.IoError, Bad } {
+pub fn author(b: Saved) -> str { if b.era == 0 { b.device.clone() } else { "${b.device}x${b.era}" } }
+
+pub fn prepare(home: str) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Bad } {
+    let user = user_home()
+    if windows() && (user.is_empty() || home.contains("..") || !std.text.ascii_lower_str(home).starts_with("${std.text.ascii_lower_str(user)}/")) { fail Bad { why: "other users may be able to read $home; choose a folder inside $user" } }
     if !std.sys.Fs.exists(home)? {
         std.sys.Fs.make_dir_all(std.path.parent(home) ?? "/")?
         std.sys.Fs.create_dir_mode(home, 0o700)?
     }
     let st = std.sys.Fs.lstat(home)?
     if !(st.kind is .Dir) { fail Bad { why: "$home is not a folder" } }
-    if st.mode & 0o077 != 0 { fail Bad { why: "other users can read $home; run: chmod 700 \"$home\"" } }
+    if !windows() && st.mode & 0o077 != 0 { fail Bad { why: "other users can read $home; run: chmod 700 \"$home\"" } }
 }
 
 pub fn load(home: str, device: str, name: str) -> Config needs { std.sys.Fs } fails { std.sys.IoError, Bad } {

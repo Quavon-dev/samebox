@@ -2,12 +2,11 @@ namespace samebox.system
 
 priv const LABEL: str = "app.samebox.service"
 
-priv fn user_home() -> str needs { std.sys.Env } { std.sys.Env.var("HOME") ?? "" }
-
 pub fn unit() -> str needs { std.sys.Env } {
-    if std.os.target() is .MacOs { return "${user_home()}/Library/LaunchAgents/$LABEL.plist" }
+    if std.os.target() is .MacOs { return "${samebox.config.user_home()}/Library/LaunchAgents/$LABEL.plist" }
+    if samebox.config.windows() { return "${samebox.config.slashes(std.sys.Env.var("APPDATA") ?? "")}/Microsoft/Windows/Start Menu/Programs/Startup/Samebox.lnk" }
     let config = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
-    "${if config.is_empty() { "${user_home()}/.config" } else { config }}/systemd/user/samebox.service"
+    "${if config.is_empty() { "${samebox.config.user_home()}/.config" } else { config }}/systemd/user/samebox.service"
 }
 
 pub fn starts_itself(unit: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(unit) ?? false }
@@ -33,14 +32,29 @@ priv fn service(program: str) -> str {
     "[Unit]\nDescription=samebox keeps your folders the same\nAfter=network-online.target\n\n[Service]\nEnvironment=MALLOC_ARENA_MAX=1\nExecStart=\"${program.replace("%", "%%")}\" serve\nRestart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n"
 }
 
+fn quoted(text: str) -> str {
+    let out = text.clone()
+    for mark in ["'", "\u{2018}", "\u{2019}", "\u{201a}", "\u{201b}"] { out = out.replace(mark, "$mark$mark") }
+    "'$out'"
+}
+
+priv fn shortcut(path: str, program: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let make = std.sys.command("powershell.exe")
+    make.args = ["-NoProfile", "-NonInteractive", "-Command", "$$s = (New-Object -ComObject WScript.Shell).CreateShortcut(${quoted(path)}); $$s.TargetPath = 'conhost.exe'; $$s.Arguments = '--headless \"' + ${quoted(program)} + '\" serve'; $$s.Save()"]
+    make.timeout_ns = 20_000_000_000
+    let done: Option<std.sys.Output> = try std.sys.Process.run(make)
+    if done is .None { fail std.sys.io(.Invalid, path) }
+}
+
 pub fn start_itself(path: str, on: bool) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let mac = std.os.target() is .MacOs
     if on {
         std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
         let program = std.sys.Process.self_path()?
+        if samebox.config.windows() { shortcut(path, program)?; return }
         std.sys.Fs.write_durable(path, if mac { agent(program) } else { service(program) }, .Stable)?
     }
-    if !mac {
+    if !mac && !samebox.config.windows() {
         let run = std.sys.command("systemctl")
         run.args = ["--user", if on { "enable" } else { "disable" }, "samebox.service"]
         run.timeout_ns = 10_000_000_000
@@ -51,6 +65,15 @@ pub fn start_itself(path: str, on: bool) needs { std.sys.Fs, std.sys.Process } f
 }
 
 pub fn start_service(program: str, home: str) needs { std.sys.Process } {
+    if samebox.config.windows() {
+        let serve = std.sys.command(program)
+        serve.args = ["serve"]
+        let _: Option<()> = try {
+            let child = std.sys.spawn_io(serve, std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: "$home/service.log", append: true }, stderr: .MergeStdout, own_group: true, reset_sigpipe: false, detached: true })?
+            match (move child).detach() { .Ok(_) => {}, .Err(e) => { let std.sys.IoDetachError { child: left, .. } = move e; (move left).abort() } }
+        }
+        return
+    }
     let shell = std.sys.command("/bin/sh")
     shell.args = ["-c", "mkdir -p -m 700 \"$$1\"; MALLOC_ARENA_MAX=1 nohup \"$$0\" serve >>\"$$1/service.log\" 2>&1 </dev/null &", program.clone(), home.clone()]
     let _: Option<std.sys.Output> = try std.sys.Process.run(shell)

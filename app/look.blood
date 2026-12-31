@@ -10,10 +10,10 @@ struct Look {
     line: ui.Color
     ink: ui.Color
     soft: ui.Color
-    kraft: ui.Color
+    brand: ui.Color
     same: ui.Color
-    tape: ui.Color
-    on_kraft: ui.Color
+    warn: ui.Color
+    on_brand: ui.Color
     faint: ui.Color
 }
 
@@ -22,22 +22,22 @@ fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
 fn mix(under: ui.Color, over: ui.Color, amount: f32) -> ui.Color { ui.Color.over_srgb(under, over, amount) }
 
 fn Look.of(dark: bool) -> Look {
-    let paper = rgb(if dark { 0x191613 } else { 0xF7F1E6 })
-    let card = rgb(if dark { 0x221E1A } else { 0xFFFBF3 })
-    let ink = rgb(if dark { 0xF5EDE0 } else { 0x1E1914 })
-    let kraft = rgb(if dark { 0xD9A566 } else { 0xC98F4E })
+    let paper = rgb(if dark { 0x0E0C0D } else { 0xF8F6F5 })
+    let card = rgb(if dark { 0x191617 } else { 0xFFFFFF })
+    let ink = rgb(if dark { 0xF6F1F0 } else { 0x141112 })
+    let brand = rgb(if dark { 0xE5233F } else { 0xD91C37 })
     Look {
         paper
-        side: mix(paper, kraft, if dark { 0.05 } else { 0.11 })
+        side: mix(paper, brand, if dark { 0.04 } else { 0.03 })
         card
         panel: if dark { card } else { paper }
-        line: rgb(if dark { 0x38312A } else { 0xE4D9C5 })
+        line: rgb(if dark { 0x322C2E } else { 0xE4DEDD })
         ink
-        soft: rgb(if dark { 0xA99C8A } else { 0x7A6E5F })
-        kraft
+        soft: rgb(if dark { 0xA69C9D } else { 0x6E6466 })
+        brand
         same: rgb(if dark { 0x5DBB8A } else { 0x2F7D57 })
-        tape: rgb(if dark { 0xF0644F } else { 0xD8412F })
-        on_kraft: rgb(0x1E1914)
+        warn: rgb(if dark { 0xF2B03D } else { 0x9A6200 })
+        on_brand: rgb(0xFFFFFF)
         faint: mix(paper, ink, 0.26)
     }
 }
@@ -70,9 +70,9 @@ fn fit(mut v: ui.View<Msg>, words: str, f: ui.Font, room: f32) -> str {
 @derive(Copy, Eq) enum Kind { Main, Plain, Quiet, Danger }
 
 fn button(mut v: ui.View<Msg>, l: Look, key: str, label: str, kind: Kind, w: ui.Sizing, move msg: Msg) {
-    let bg = match kind { .Main => l.kraft, .Plain => l.card, .Quiet => ui.Color.clear(), .Danger => l.card }
-    let ink = match kind { .Main => l.on_kraft, .Plain => l.ink, .Quiet => l.soft, .Danger => l.tape }
-    let edge = match kind { .Main => mix(l.kraft, l.on_kraft, 0.18), .Plain | .Danger => l.line, .Quiet => ui.Color.clear() }
+    let bg = match kind { .Main => l.brand, .Plain => l.card, .Quiet => ui.Color.clear(), .Danger => l.card }
+    let ink = match kind { .Main => l.on_brand, .Plain => l.ink, .Quiet => l.soft, .Danger => l.warn }
+    let edge = match kind { .Main => mix(l.brand, l.on_brand, 0.18), .Plain | .Danger => l.line, .Quiet => ui.Color.clear() }
     let under = if kind == .Quiet { l.paper } else { bg }
     let st = v.style(ui.Style {
         font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)
@@ -233,11 +233,11 @@ fn quad(mut c: ui.canvas.Ctx, a: ui.canvas.Pt, b: ui.canvas.Pt, d: ui.canvas.Pt,
 
 fn carton(mut v: ui.View<Msg>, l: Look, key: str, scale: f32) {
     v.canvas_static(key, ui.Size { w: 120.0 * scale, h: 100.0 * scale }) { mut c =>
-        let front = l.kraft
-        let side = mix(l.kraft, rgb(0x1E1914), 0.16)
-        let inside = mix(l.kraft, rgb(0x1E1914), 0.52)
-        let flap = mix(l.kraft, rgb(0xFFFBF3), 0.26)
-        let far = mix(l.kraft, rgb(0x1E1914), 0.08)
+        let front = l.brand
+        let side = mix(l.brand, rgb(0x141112), 0.16)
+        let inside = mix(l.brand, rgb(0x141112), 0.52)
+        let flap = mix(l.brand, rgb(0xFFFFFF), 0.26)
+        let far = mix(l.brand, rgb(0x141112), 0.08)
         quad(mut c, at(18.0 * scale, 40.0 * scale), at(60.0 * scale, 22.0 * scale), at(48.0 * scale, 6.0 * scale), at(6.0 * scale, 24.0 * scale), far)
         quad(mut c, at(60.0 * scale, 22.0 * scale), at(102.0 * scale, 40.0 * scale), at(114.0 * scale, 24.0 * scale), at(72.0 * scale, 6.0 * scale), flap)
         quad(mut c, at(18.0 * scale, 40.0 * scale), at(60.0 * scale, 22.0 * scale), at(102.0 * scale, 40.0 * scale), at(60.0 * scale, 58.0 * scale), inside)
@@ -245,7 +245,7 @@ fn carton(mut v: ui.View<Msg>, l: Look, key: str, scale: f32) {
         quad(mut c, at(60.0 * scale, 58.0 * scale), at(102.0 * scale, 40.0 * scale), at(102.0 * scale, 78.0 * scale), at(60.0 * scale, 97.0 * scale), side)
         quad(mut c, at(18.0 * scale, 40.0 * scale), at(60.0 * scale, 58.0 * scale), at(47.0 * scale, 72.0 * scale), at(5.0 * scale, 54.0 * scale), flap)
         quad(mut c, at(60.0 * scale, 58.0 * scale), at(102.0 * scale, 40.0 * scale), at(115.0 * scale, 54.0 * scale), at(73.0 * scale, 72.0 * scale), far)
-        let mark = stroke(l.on_kraft, 3.6 * scale)
+        let mark = stroke(l.on_brand, 3.6 * scale)
         c.line(at(72.0 * scale, 78.0 * scale), at(91.0 * scale, 69.6 * scale), mark)
         c.line(at(72.0 * scale, 87.0 * scale), at(91.0 * scale, 78.6 * scale), mark)
     }
@@ -253,10 +253,10 @@ fn carton(mut v: ui.View<Msg>, l: Look, key: str, scale: f32) {
 }
 
 fn mark(mut v: ui.View<Msg>, l: Look, key: str, side: f32) {
-    let st = v.style(ui.Style { bg: .Some(l.kraft), radius: side * 0.24, corners: .Squircle })
+    let st = v.style(ui.Style { bg: .Some(l.brand), radius: side * 0.24, corners: .Squircle })
     v.stack(key, ui.Box { w: .Fixed(side), h: .Fixed(side), style: st }) { mut v =>
         v.canvas_static("bars", ui.Size { w: side, h: side }) { mut c =>
-            let bar = stroke(l.on_kraft, side * 0.11)
+            let bar = stroke(l.on_brand, side * 0.11)
             for y in [0.39f32, 0.61] { c.line(at(side * 0.29, side * y), at(side * 0.71, side * y), bar) }
         }
         v.decorative()

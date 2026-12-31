@@ -1,0 +1,13 @@
+namespace samebox.control
+
+test "a program that took over the port is not trusted" {
+    assert trusted("${proof("secret", "riddle")}\n", "secret", "riddle")
+    assert !trusted("${proof("guess", "riddle")}\n", "secret", "riddle") && !trusted("${proof("secret", "older")}\n", "secret", "riddle") && !trusted("", "secret", "riddle")
+}
+
+test "on Windows the settings stay inside the own profile" {
+    if !samebox.config.windows() { return }
+    provide { std.sys.Host } {
+        for home in ["C:/Users/Public/x", "//server/share", "${samebox.config.user_home()}/../Public/x"] { let done: Option<()> = try samebox.config.prepare(home); assert done is .None }
+    }
+}

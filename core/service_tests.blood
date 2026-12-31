@@ -21,8 +21,23 @@ test "a repeated call cannot shut out the real computer nor flood us" {
     }
 }
 
+test "only a higher version number is news" {
+    assert newer("1.0.1", "1.0.0") && newer("1.10.0", "1.9.9") && newer("2.0.0", "1.9.9")
+    assert !newer("1.0.0", "1.0.0") && !newer("0.9.9", "1.0.0") && !newer("", "1.0.0") && !newer("1.1.0-beta", "1.0.0") && !newer("1.x.0", "1.0.0")
+}
+
 test "an address may follow the code, with or without spaces in it" {
     assert split_code("k7qp-3m9x-tw4c") == ("k7qp-3m9x-tw4c", "")
     assert split_code(" k7qp 3m9x tw4c  my-laptop ") == ("k7qp3m9xtw4c", "my-laptop")
     assert split_code("K7QP-3M9X-TW4C 100.64.0.2:47320") == ("K7QP-3M9X-TW4C", "100.64.0.2:47320")
+}
+
+test "a question without the right password is not answered" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let world = samebox.world.World.new(samebox.world.Facts { home: "/h", user: "/u", search: 1, unit: "", pass: "right" }, samebox.config.Config { device: "aaaaaaaaaaaaaaaa", name: "me", boxes: [] }, "5555555555555555")
+        let w = std.sync.Shared.new_mutex<samebox.world.World>(move world)
+        defer std.sync.Shared.release_mutex(move w)
+        for pass in ["", "wrong", "right "] { assert reply_to(w, std.json.encode(samebox.control.Ask { verb: "events", box: "", path: "", value: "0", pass: pass.clone() })).error == "not allowed" }
+        assert reply_to(w, std.json.encode(samebox.control.Ask { verb: "events", box: "", path: "", value: "0", pass: "right" })).error.is_empty()
+    }
 }

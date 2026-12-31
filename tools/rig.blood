@@ -1,5 +1,7 @@
 namespace samebox.tools.rig
 
+pub const RELEASES: u16 = 47519
+
 pub struct Computer { pub name: str, pub root: str, pub port: u16, pub search: u16, priv program: str }
 
 pub struct Broken { pub why: str }
@@ -12,13 +14,15 @@ pub fn Computer.home(c: Computer) -> str { "${c.root}/state" }
 
 pub fn Computer.address(c: Computer) -> str { "127.0.0.1:${c.port}" }
 
-pub fn Computer.run(c: Computer, args: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+priv fn command(c: Computer, args: Vec<str>) -> std.sys.Command {
     let cmd = std.sys.command(c.program)
     cmd.args = args.clone()
-    cmd.env = .Some(["HOME=${c.root}", "PATH=/usr/bin:/bin", "SAMEBOX_HOME=${c.home()}", "SAMEBOX_PORT=${c.port}", "SAMEBOX_SEARCH_PORT=${c.search}"])
+    cmd.env = .Some(["HOME=${c.root}", "USERPROFILE=${c.root}", "APPDATA=${c.root}", "SystemRoot=C:/Windows", "PATH=${if samebox.config.windows() { "C:/Windows/System32;C:/Windows/System32/WindowsPowerShell/v1.0" } else { "/usr/bin:/bin" }}", "SAMEBOX_HOME=${c.home()}", "SAMEBOX_RELEASES=http://127.0.0.1:$RELEASES", "SAMEBOX_PORT=${c.port}", "SAMEBOX_SEARCH_PORT=${c.search}"])
     cmd.timeout_ns = 60_000_000_000
-    std.sys.Process.run_status(cmd)?
+    cmd
 }
+
+pub fn Computer.run(c: Computer, args: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } { std.sys.Process.run_status(command(c, args))? }
 
 pub fn Computer.say(c: Computer, args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, Broken } {
     let out = c.run(args)?
@@ -27,9 +31,9 @@ pub fn Computer.say(c: Computer, args: Vec<str>) -> str needs { std.sys.Process 
 }
 
 priv fn typing(c: Computer, code: str, args: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
-    let all: Vec<str> = ["-c", "code=\"$$1\"; shift; printf '%s\\n' \"$$code\" | \"$$0\" \"$$@\"", c.program.clone(), code.clone()]
-    for a in args { all.push(a.clone()) }
-    Computer { program: "/bin/sh", ..c.clone() }.run(all)?
+    let child = std.sys.spawn_stdin(command(c, args))?
+    let _ = try child.write_all("$code\n")
+    (move child).close()?
 }
 
 pub fn Computer.join(c: Computer, code: str, host: str) needs { std.sys.Process } fails { std.sys.IoError, Broken } {
@@ -47,13 +51,13 @@ pub fn Computer.refuses(c: Computer, args: Vec<str>, with: str) needs { std.sys.
     if out.status is .Code { code: 0 } || !out.stderr.contains(with) { fail Broken { why: "samebox ${std.text.join(args, " ")} on ${c.name} should say \"$with\" but said: ${out.stderr}${out.stdout}" } }
 }
 
-pub fn Computer.ask(c: Computer, verb: str, box: str, path: str, value: str) -> samebox.control.Reply needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, Broken } {
+pub fn Computer.ask(c: Computer, verb: str, box: str, path: str, value: str) -> samebox.control.Reply needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError, Broken } {
     let r = samebox.control.send(samebox.config.socket(c.home()), samebox.control.Ask { verb: verb.clone(), box: box.clone(), path: path.clone(), value: value.clone() })?
     if !r.error.is_empty() { fail Broken { why: "$verb on ${c.name}: ${r.error}" } }
     r
 }
 
-pub fn Computer.box(c: Computer) -> samebox.control.Box needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, Broken } {
+pub fn Computer.box(c: Computer) -> samebox.control.Box needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError, Broken } {
     let all = c.ask("status", "", "", "")?.boxes
     if all.is_empty() { fail Broken { why: "${c.name} has no box" } }
     all[0].clone()
@@ -76,7 +80,9 @@ pub fn tree(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
 }
 
 priv fn walk(root: str, dir: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
-    for e in std.sys.Fs.list("$root/$dir")? {
+    let all = std.sys.Fs.list("$root/$dir")?
+    if all.is_empty() { out.push(dir.clone()) }
+    for e in all {
         if e.name == samebox.state.META { continue }
         let path = "$dir${e.name}"
         if e.kind is .Dir { walk(root, "$path/", mut out)?; continue }

@@ -50,9 +50,24 @@ drafts/*.tmp
 
 A rule with a slash at the end is for folders only. A rule with a slash elsewhere starts at the top of the box. `*` stands for any text and `?` for one character. `.DS_Store`, `Thumbs.db`, `desktop.ini`, half-finished downloads and lock files of office programs are always left out. Up to 1000 rules and 64 KB count.
 
+## Keep only some folders on a computer
+
+Every folder at the top of a box can be left out on a computer. In the window, open Settings and switch it off under *Folders here*, or:
+
+```sh
+samebox folders Work
+samebox folders Work Videos off
+```
+
+From then on this computer neither gets nor sends changes in that folder. What is already there stays on the disk; delete it if you need the space, the other computers keep theirs. Switch the folder on again and the missing files come back. Files that are different by then are kept in both versions, and a file still on this disk comes back even if it was deleted elsewhere. To start fresh, delete the folder here before you switch it on.
+
+## Hear about new versions
+
+Off until you want it: `samebox updates on`, or the switch on the page about this computer. Samebox then asks GitHub once a day for the newest version number and tells you. It never installs anything by itself.
+
 ## What is not synced
 
-- Links (symbolic links), empty folders, and names with control characters or a backslash.
+- Links (symbolic links), and names with control characters or a backslash.
 - File owners, tags and comments. The time of the last change and whether a file can be run are kept. A file only you can read stays that way on the other computers.
 - On a Mac, two names that differ only in capital letters cannot live in one folder. The first one stays, and the window and `samebox status` tell you about the second.
 

@@ -6,14 +6,14 @@ One idea carries everything: **the equals sign**. Two computers, `=` between the
 
 | Token | Light | Dark | Use |
 |---|---|---|---|
-| paper | `#F7F1E6` | `#191613` | window background |
-| card | `#FFFBF3` | `#221E1A` | raised surfaces |
-| line | `#E4D9C5` | `#38312A` | borders and dividers |
-| ink | `#1E1914` | `#F5EDE0` | text |
-| soft | `#7A6E5F` | `#A99C8A` | secondary text |
-| kraft | `#C98F4E` | `#D9A566` | the cardboard brand colour, primary buttons |
+| paper | `#F8F6F5` | `#0E0C0D` | window background |
+| card | `#FFFFFF` | `#191617` | raised surfaces |
+| line | `#E4DEDD` | `#322C2E` | borders and dividers |
+| ink | `#141112` | `#F6F1F0` | text |
+| soft | `#6E6466` | `#A69C9D` | secondary text |
+| brand | `#D91C37` | `#E5233F` | the red of the mark, primary buttons |
 | same | `#2F7D57` | `#5DBB8A` | everything is the same |
-| tape | `#D8412F` | `#F0644F` | the `≠` sign, conflicts, destructive actions |
+| warn | `#9A6200` | `#F2B03D` | the `≠` sign, conflicts, destructive actions |
 
 ## Voice
 
@@ -21,4 +21,4 @@ Short and plain. "Everything is the same." "3 files on their way." "Waiting for 
 
 ## Mark
 
-A rounded square of cardboard with an ink equals sign. No gradients, no glow, no shadows inside the mark.
+A red rounded square with a white equals sign. One drop runs from the lower bar.

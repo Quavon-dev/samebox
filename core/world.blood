@@ -46,12 +46,13 @@ pub struct Live {
     pub moved: u64,
     pub counted: u64,
     pub speed: u64,
+    pub parts: Map<str, u64>,
 }
 
 pub fn Live.new() -> Live {
     Live {
         inbox: [], large: false, changed: Set.new(), rescan: false, watched: false, running: false, ready: false, retry: 0, error: "", files: 0, bytes: 0, history_bytes: 0, left_files: 0, left_bytes: 0,
-        conflicts: [], problems: [], moved: 0, counted: 0, speed: 0,
+        conflicts: [], problems: [], moved: 0, counted: 0, speed: 0, parts: Map.new(),
     }
 }
 
@@ -59,7 +60,7 @@ pub struct Pairing { pub box: str, pub code: str, pub key: [u8; 32], pub until: 
 
 pub struct Try { pub next: u64, pub wait: u64, pub device: str }
 
-pub struct Facts { pub home: str, pub user: str, pub search: u16, pub unit: str }
+pub struct Facts { pub home: str, pub user: str, pub search: u16, pub unit: str, pub pass: str = "" }
 
 pub struct World {
     pub facts: Facts,
@@ -79,12 +80,13 @@ pub struct World {
     pub closing: bool,
     pub dirty: bool,
     pub noted: bool,
+    pub update: str,
 }
 
 pub fn World.new(facts: Facts, config: samebox.config.Config, instance: str) -> World {
     let w = World {
         facts: facts.clone(), config: config.clone(), instance: instance.clone(), port: 0, live: Map.new(), links: Map.new(), last: 0, events: [],
-        answers: Map.new(), pairings: [], tries: Map.new(), seeking: [], sought: Map.new(), trouble: Map.new(), closing: false, dirty: false, noted: false,
+        answers: Map.new(), pairings: [], tries: Map.new(), seeking: [], sought: Map.new(), trouble: Map.new(), closing: false, dirty: false, noted: false, update: "",
     }
     for b in config.boxes { w.live.insert(b.id.clone(), Live.new()) }
     w
@@ -239,9 +241,12 @@ priv fn shown(w: World, b: samebox.config.Saved, l: Live, now: i64) -> samebox.c
         computers.push(c)
     }
     computers.sort_by { (one: samebox.control.Computer, two: samebox.control.Computer) -> Ordering => one.name.cmp(two.name) }
+    let parts: Vec<samebox.control.Part> = [samebox.control.Part { name: f.clone(), bytes: 0, here: false } for f in b.skip]
+    for name in l.parts.keys() { if !b.skip.contains(name) { parts.push(samebox.control.Part { name: name.clone(), bytes: l.parts.lookup(name) ?? 0, here: true }) } }
+    parts.sort_by { (one: samebox.control.Part, two: samebox.control.Part) -> Ordering => one.name.cmp(two.name) }
     samebox.control.Box {
         id: b.id.clone(), name: b.name.clone(), path: b.path.clone(), state: state_of(w, b, l), detail: l.error.clone(), files: l.files, bytes: l.bytes,
         ready: l.ready, history_bytes: l.history_bytes, left_files: l.left_files, left_bytes: l.left_bytes, speed: l.speed, keep_days: b.keep_days, limit: b.limit,
-        conflicts: l.conflicts.clone(), problems: l.problems.clone(), addresses: b.addresses.clone(), computers,
+        conflicts: l.conflicts.clone(), problems: l.problems.clone(), addresses: b.addresses.clone(), computers, parts,
     }
 }

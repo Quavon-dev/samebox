@@ -57,7 +57,7 @@ fn short_path(path: str, home: str) -> str {
 }
 
 fn full_path(path: str, home: str) -> str {
-    let p = path.trim()
+    let p = samebox.config.slashes(path.trim())
     if p == "~" { home.clone() } else if p.starts_with("~/") { "$home${p[1..p.len()]}" } else { p }
 }
 

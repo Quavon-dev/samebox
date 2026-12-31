@@ -1,6 +1,6 @@
 namespace samebox.cli
 
-extern service Session { fn detach() -> i32 = "setsid" }
+extern service Session { @target(os = "linux", os = "macos") fn detach() -> i32 = "setsid" }
 
 priv const USAGE: str = "samebox keeps your folders the same on all your computers. No cloud, no account.
 
@@ -14,6 +14,9 @@ priv const USAGE: str = "samebox keeps your folders the same on all your compute
   samebox conflicts [BOX]           files that were changed in two places at once
   samebox resolve BOX COPY keep|drop
 
+  samebox folders BOX               which folders are on this computer
+  samebox folders BOX NAME on|off   keep a folder on the other computers only
+
   samebox pause [BOX]               stop syncing for now
   samebox resume [BOX]
   samebox limit BOX RATE            for example 2MB; 0 for no limit
@@ -25,6 +28,7 @@ priv const USAGE: str = "samebox keeps your folders the same on all your compute
 
   samebox autostart on|off          start with this computer
   samebox name NAME                 what this computer is called
+  samebox updates on|off            ask GitHub once a day for a new version
   samebox doctor                    find out why something does not connect
   samebox stop                      stop the background service
 "
@@ -45,13 +49,13 @@ priv fn painted(text: str) -> str {
 
 fn files(n: u64) -> str { if n == 1 { "1 file" } else { "$n files" } }
 
-priv fn ask(home: str, verb: str, box: str, path: str, value: str) -> samebox.control.Reply needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, Wrong } {
+priv fn ask(home: str, verb: str, box: str, path: str, value: str) -> samebox.control.Reply needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError, Wrong } {
     let reply = samebox.control.send(samebox.config.socket(home), samebox.control.Ask { verb: verb.clone(), box: box.clone(), path: path.clone(), value: value.clone() })?
     if !reply.error.is_empty() { fail Wrong { why: reply.error } }
     reply
 }
 
-priv fn awake(home: str) needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { std.sys.IoError, Wrong, samebox.config.Bad } {
+priv fn awake(home: str) needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Env } fails { std.sys.IoError, Wrong, samebox.config.Bad } {
     let there: Option<samebox.control.Reply> = try ask(home, "events", "", "", "0")
     if there is .Some(_) { return }
     samebox.config.prepare(home)?
@@ -64,18 +68,18 @@ priv fn awake(home: str) needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.
     fail Wrong { why: "the background service did not start; look into $home/service.log" }
 }
 
-priv fn boxes(home: str) -> Vec<samebox.control.Box> needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, Wrong } { ask(home, "status", "", "", "")?.boxes }
+priv fn boxes(home: str) -> Vec<samebox.control.Box> needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError, Wrong } { ask(home, "status", "", "", "")?.boxes }
 
 priv fn full(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
-    if path.starts_with("/") { return path.clone() }
-    "${std.sys.Fs.resolve(".")?}/$path"
+    let given = samebox.config.slashes(path)
+    if samebox.config.is_full(given) { given } else { "${samebox.config.slashes(std.sys.Fs.resolve(".")?)}/$given" }
 }
 
-priv fn pick(home: str, name: str) -> samebox.control.Box needs { std.sys.Unix, std.sys.Net, std.sys.Fs } fails { std.sys.IoError, Wrong } {
+priv fn pick(home: str, name: str) -> samebox.control.Box needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError, Wrong } {
     let all = boxes(home)?
     let here: Option<str> = try std.sys.Fs.resolve(name)
     let hits: Vec<samebox.control.Box> = []
-    for b in all { if b.id == name || b.path == (here ?? "") { return b.clone() }; if std.text.ascii_lower_str(b.name) == std.text.ascii_lower_str(name) { hits.push(b.clone()) } }
+    for b in all { if b.id == name || b.path == samebox.config.slashes(here ?? "") { return b.clone() }; if std.text.ascii_lower_str(b.name) == std.text.ascii_lower_str(name) { hits.push(b.clone()) } }
     if hits.len() == 1 { return hits[0].clone() }
     if hits.len() > 1 { fail Wrong { why: "two boxes are called $name; use the folder path instead" } }
     fail Wrong { why: if all.is_empty() { "there is no box yet; make one with: samebox share FOLDER" } else { "there is no box called $name; you have: ${std.text.join(all.map { b => b.name.clone() }, ", ")}" } }
@@ -126,7 +130,7 @@ priv fn headline(b: samebox.control.Box, path: str) -> str {
 }
 
 priv fn show(b: samebox.control.Box, now: i64) needs { std.sys.Stdio, std.sys.Env } {
-    let path = short(b.path, std.sys.Env.var("HOME") ?? "")
+    let path = short(b.path, samebox.config.user_home())
     say("${b.name}  $path")
     say("  ${headline(b, path)}")
     say("  ${files(b.files)}, ${size(b.bytes)}; old versions take ${size(b.history_bytes)}")
@@ -149,7 +153,7 @@ priv fn line(e: samebox.control.Event) -> str {
     }
 }
 
-priv fn follow(home: str) needs { std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, Wrong } {
+priv fn follow(home: str) needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, Wrong } {
     let last: u64 = 0
     loop {
         for e in ask(home, "events", "", "", "$last")?.events { say(line(e)); last = e.id }
@@ -157,9 +161,9 @@ priv fn follow(home: str) needs { std.sys.Unix, std.sys.Net, std.sys.Clock, std.
     }
 }
 
-priv fn share(home: str, folder: str) needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, Wrong } {
+priv fn share(home: str, folder: str) needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, Wrong } {
     let known: Option<samebox.control.Box> = if std.sys.Fs.exists(folder)? {
-        let at = std.sys.Fs.resolve(folder)?
+        let at = samebox.config.slashes(std.sys.Fs.resolve(folder)?)
         let same = boxes(home)?.filter { b => b.path == at }
         if same.is_empty() { .None } else { .Some(same[0].clone()) }
     } else { try pick(home, folder) }
@@ -187,7 +191,7 @@ priv fn need(args: Vec<str>, least: u64, most: u64) fails { Wrong } { if args.le
 priv fn rest(args: Vec<str>, from: u64) -> str { std.text.join(args.view_of()[from..args.len()].to_vec(), " ") }
 
 priv fn obey(home: str, args: Vec<str>)
-    needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Process }
+    needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Process }
     fails { std.sys.IoError, Wrong, samebox.config.Bad } {
     if args[0] == "stop" {
         let _ = ask(home, "quit", "", "", "") catch { std.sys.IoError { .. } => { say("samebox was not running"); return }, _ => ? }
@@ -211,9 +215,10 @@ priv fn obey(home: str, args: Vec<str>)
                 say(starting(ask(home, "status", "", "", "")?.autostart))
                 return
             }
-            let all = boxes(home)?
-            if all.is_empty() { say("No box yet. Make one with: samebox share FOLDER") }
-            for b in all { show(b, now) }
+            let r = ask(home, "status", "", "", "")?
+            if r.boxes.is_empty() { say("No box yet. Make one with: samebox share FOLDER") }
+            for b in r.boxes { show(b, now) }
+            if !r.update.is_empty() { say("samebox ${r.update} is out: https://github.com/Quavon-dev/samebox/releases") }
         }
         "share" | "code" => { need(args, 1, 1)?; share(home, args[1])? }
         "join" => {
@@ -259,6 +264,19 @@ priv fn obey(home: str, args: Vec<str>)
             say(if any { "\nkeep the copy with: samebox resolve BOX COPY keep, or remove it with drop. Both stay in the history." } else { "no conflicts" })
         }
         "resolve" => { need(args, 3, 3)?; let _ = ask(home, "resolve", pick(home, args[1])?.id, args[2], args[3])?; say("done; the other version is in the history") }
+        "folders" => {
+            need(args, 1, 3)?
+            let b = pick(home, args[1])?
+            if args.len() == 2 {
+                if b.parts.is_empty() { say("no folders in ${b.name}") }
+                for p in b.parts { say("  ${if p.here { "=" } else { "·" }} ${p.name}  ${if p.here { size(p.bytes) } else { "not on this computer" }}") }
+                return
+            }
+            need(args, 3, 3)?
+            let _ = ask(home, "here", b.id, args[2], args[3])?
+            say(if args[3] == "on" { "${args[2]} is on its way to this computer" } else { "${args[2]} is no longer kept the same here; the others keep it\nto free the space, delete ${b.path}/${args[2]}" })
+        }
+        "updates" => { need(args, 1, 1)?; let _ = ask(home, "updates", "", "", args[1])?; say(if args[1] == "on" { "samebox asks GitHub once a day for a new version" } else { "samebox never looks for new versions" }) }
         "limit" => {
             need(args, 2, 2)?
             let n = rate(args[2]) ?? { fail Wrong { why: "give a rate like 500kB, 2MB or 0" } }
@@ -283,7 +301,7 @@ pub fn main() -> u8 {
         if args.is_empty() || args[0] == "help" || args[0] == "--help" || args[0] == "-h" { say(USAGE); return 0 }
         if args[0] == "version" || args[0] == "--version" || args[0] == "-v" { say("samebox ${samebox.control.VERSION}"); return 0 }
         let home = samebox.config.home()
-        try { if args[0] == "serve" { provide { Session } { let _ = Session.detach() }; samebox.service.run(home)? } else { obey(home, args)? }; 0 } catch {
+        try { if args[0] == "serve" { if !samebox.config.windows() { provide { Session } { let _ = Session.detach() } }; samebox.service.run(home)? } else { obey(home, args)? }; 0 } catch {
             Wrong { why } => { std.sys.Stdio.eprintln(why); if why == USAGE { 2 } else { 1 } }
             samebox.service.Stopped { why } => { std.sys.Stdio.eprintln("samebox: $why"); 1 }
             samebox.config.Bad { why } => { std.sys.Stdio.eprintln("samebox: $why"); 1 }

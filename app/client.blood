@@ -1,19 +1,22 @@
 namespace samebox.app
 
-linear struct Call { fd: std.os.Fd, about: About, got: std.bytes.Bytes, until: i64 }
+linear struct Call { fd: std.os.Fd, about: About, got: std.bytes.Bytes, until: i64, line: std.bytes.Bytes, pass: str, riddle: str }
 
 const MOST_BYTES: u64 = 67_108_864
 
-fn call(socket: str, move about: About, ask: samebox.control.Ask, now: i64) -> Call needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError } {
-    let fd = std.sys.Unix.connect(socket)?
+fn call(socket: str, move about: About, ask: samebox.control.Ask, now: i64) -> Call needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    let (fd, pass, riddle) = samebox.control.knock(socket)?
     errdefer std.sys.Net.close_quiet(move fd)
     std.sys.Net.set_nonblocking(fd, true)?
     let line = std.bytes.Bytes.new()
-    line.push_str(std.json.encode(ask))
+    line.push_str(std.json.encode(samebox.control.Ask { pass: pass.clone(), ..ask.clone() }))
     line.push_byte('\n')
-    if std.sys.Net.send_from(fd, line, 0)? != line.len() { fail std.sys.io(.BrokenPipe, socket) }
+    if pass.is_empty() {
+        if std.sys.Net.send_from(fd, line, 0)? != line.len() { fail std.sys.io(.BrokenPipe, socket) }
+        line = std.bytes.Bytes.new()
+    }
     let patience: i64 = if about is .Join { 40 } else { 10 }
-    Call { fd: move fd, about: move about, got: std.bytes.Bytes.new(), until: now + patience }
+    Call { fd: move fd, about: move about, got: std.bytes.Bytes.new(), until: now + patience, line: move line, pass, riddle }
 }
 
 enum Answer { Waiting, Broken, Whole { reply: samebox.control.Reply } }
@@ -23,6 +26,14 @@ fn Call.pull(mut c: Call) -> Answer needs { std.sys.Net } {
         let n = try { std.sys.Net.recv(c.fd, mut c.got)? } catch {
             std.sys.IoError { kind: .WouldBlock, .. } => return .Waiting
             std.sys.IoError { .. } => return .Broken
+        }
+        if c.line.len() > 0 {
+            if n == 0 { return .Broken }
+            if c.got.len() < 65 { continue }
+            if !samebox.control.trusted(c.got.view_of(), c.pass, c.riddle) || (try std.sys.Net.send_from(c.fd, c.line, 0)) != .Ok(c.line.len()) { return .Broken }
+            c.line = std.bytes.Bytes.new()
+            c.got = std.bytes.Bytes.new()
+            continue
         }
         let whole = c.got.len() > 0 && c.got.view_of()[c.got.len() - 1] == '\n'
         if whole || n == 0 {

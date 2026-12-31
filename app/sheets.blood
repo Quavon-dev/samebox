@@ -60,7 +60,7 @@ priv fn folder_field(m: Model, l: Look, mut v: ui.View<Msg>) {
 }
 
 priv fn ending(m: Model, l: Look, mut v: ui.View<Msg>, action: str, kind: Kind) {
-    if !m.problem.is_empty() { wide_text(mut v, "problem", m.problem, font(13.0, ui.FACE_REGULAR), l.tape) }
+    if !m.problem.is_empty() { wide_text(mut v, "problem", m.problem, font(13.0, ui.FACE_REGULAR), l.warn) }
     v.row("ending", ui.Box { gap: 8.0, justify: .End, pad: ui.Insets { top: 6.0 } }) { mut v =>
         button(mut v, l, "cancel", "Cancel", .Quiet, .Hug, .Close)
         button(mut v, l, "go", action, kind, .Hug, .Submit)
@@ -94,7 +94,7 @@ priv fn reset(m: Model, l: Look, mut v: ui.View<Msg>) {
 
 priv fn step(mut v: ui.View<Msg>, l: Look, number: str, words: str) {
     v.row(number, ui.Box { gap: 12.0, align: .Center }) { mut v =>
-        let ring = v.style(ui.Style { border_w: 1.4, border: .Some(l.kraft), corners: .Circle })
+        let ring = v.style(ui.Style { border_w: 1.4, border: .Some(l.brand), corners: .Circle })
         v.col("ring", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), style: ring, justify: .Center }) { mut v =>
             wide_text(mut v, "number", number, ui.Font.aligned(12.0, ui.FACE_SEMIBOLD, .Center), l.ink)
         }
@@ -106,11 +106,11 @@ priv fn pair(m: Model, l: Look, mut v: ui.View<Msg>) {
     let over = !m.code.is_empty() && m.now >= m.until
     step(mut v, l, "1", "Install Samebox on the other computer.")
     step(mut v, l, "2", "Choose “Join a box” and type this code.")
-    let sticker = v.style(ui.Style { bg: .Some(l.kraft), radius: 12.0, pad: ui.Insets.xy(20.0, 20.0) })
+    let sticker = v.style(ui.Style { bg: .Some(l.brand), radius: 12.0, pad: ui.Insets.xy(20.0, 20.0) })
     v.col("sticker", ui.Box { h: .Fixed(82.0), style: sticker, justify: .Center }) { mut v =>
         let words = if !m.problem.is_empty() { m.problem.clone() } else if over { "This code has expired." } else if m.code.is_empty() { "Making a code…" } else { m.code.clone() }
         let plain = over || m.code.is_empty() || !m.problem.is_empty()
-        wide_text(mut v, "code", words, ui.Font.aligned(if plain { 15.0 } else { 32.0 }, if plain { ui.FACE_MEDIUM } else { ui.FACE_MONO }, .Center), l.on_kraft)
+        wide_text(mut v, "code", words, ui.Font.aligned(if plain { 15.0 } else { 32.0 }, if plain { ui.FACE_MEDIUM } else { ui.FACE_MONO }, .Center), l.on_brand)
     }
     v.row("ending", ui.Box { gap: 8.0, align: .Center }) { mut v =>
         wide_text(mut v, "time", if m.code.is_empty() || over { "" } else { "Works once, for ${countdown(m.now, m.until)} more." }, font(12.5, ui.FACE_REGULAR), l.soft)

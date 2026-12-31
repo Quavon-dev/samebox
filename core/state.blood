@@ -20,6 +20,7 @@ pub struct Entry {
     pub deleted: bool,
     pub exec: bool,
     pub private: bool = false,
+    pub folder: bool = false,
     pub modified: i64,
 }
 
@@ -60,11 +61,12 @@ pub fn bump(clock: Vec<Tick>, device: str) -> Vec<Tick> {
 }
 
 pub fn same_content(left: Entry, right: Entry) -> bool {
-    left.deleted == right.deleted && left.size == right.size && left.exec == right.exec && left.chunks == right.chunks
+    left.deleted == right.deleted && (left.deleted || left.folder == right.folder) && left.size == right.size && left.exec == right.exec && left.chunks == right.chunks
 }
 
 pub fn wins(left: Entry, right: Entry) -> bool {
     if left.deleted != right.deleted { return !left.deleted }
+    if left.folder != right.folder { return !left.folder }
     let (one, two) = (std.text.join(left.chunks, ""), std.text.join(right.chunks, ""))
     one > two || (one == two && left.exec && !right.exec)
 }
@@ -78,7 +80,7 @@ pub fn decide(local: Entry, remote: Entry) -> Step {
     match relation {
         .Newer => .Take,
         .Older => .Keep,
-        .Same | .Split => if wins(local, remote) { .Keep } else if local.deleted { .Take } else { .Rescue },
+        .Same | .Split => if wins(local, remote) { .Keep } else if local.deleted || local.folder { .Take } else { .Rescue },
     }
 }
 
@@ -108,6 +110,25 @@ pub fn safe_path(path: str) -> bool {
     for part in path.split("/") {
         if part.is_empty() || part.len() > MAX_NAME || part == "." || part == ".." { return false }
         if plain(part) == META { return false }
+    }
+    true
+}
+
+pub fn windows_name(path: str) -> bool {
+    for part in path.split("/") {
+        for i in 0..part.len() {
+            let b = part.byte(i)
+            if b == ':' || b == '*' || b == '?' || b == '"' || b == '<' || b == '>' || b == '|' { return false }
+        }
+        if part.ends_with(".") || part.ends_with(" ") { return false }
+        let name = std.text.ascii_lower_str(part)
+        if name.starts_with("sa") && name.contains("~") && name.len() <= 8 && !name.contains(".") { return false }
+        let stem = name[0..std.text.find(name, ".") ?? name.len()].trim_end()
+        if ["con", "prn", "aux", "nul", "conin$$", "conout$$"].to_vec().contains(stem) { return false }
+        if stem.starts_with("com") || stem.starts_with("lpt") {
+            let rest = stem[3..stem.len()]
+            if ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "¹", "²", "³"].to_vec().contains(rest) { return false }
+        }
     }
     true
 }
@@ -160,6 +181,14 @@ pub fn ignored(rules: Vec<str>, path: str, folder: bool) -> bool {
     false
 }
 
+priv fn plain_case(text: str) -> str { if std.os.target() is .Linux { text.clone() } else { std.text.lower(text) } }
+
+pub fn under(folders: Vec<str>, path: str) -> bool {
+    if folders.is_empty() { return false }
+    let low = plain_case(path)
+    folders.any { f => let top = plain_case(f); low == top || low.starts_with("$top/") }
+}
+
 pub fn is_hash(text: str) -> bool {
     if text.len() != 64 { return false }
     for i in 0..64 {
@@ -179,7 +208,7 @@ pub fn valid(entry: Entry) -> bool {
             if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'z')) { return false }
         }
     }
-    if entry.deleted { return entry.size == 0 && !entry.exec && entry.chunks.is_empty() }
+    if entry.deleted || entry.folder { return entry.size == 0 && !entry.exec && entry.chunks.is_empty() }
     let chunk = chunk_size(entry.size)
     let whole = entry.size / chunk
     let expected = if entry.size % chunk == 0 { whole } else { whole + 1 }

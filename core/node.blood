@@ -343,9 +343,21 @@ priv fn traits(e: samebox.engine.Engine, path: str) -> (u64, i64) {
     }
 }
 
+priv const PARTS: u64 = 500
+
+priv fn add_part(mut parts: Map<str, u64>, e: samebox.state.Entry) {
+    if e.deleted || !(e.folder || e.path.contains("/")) { return }
+    let name = e.path[0..std.text.find(e.path, "/") ?? e.path.len()].clone()
+    if parts.len() < PARTS || parts.contains(name) { let before = parts.lookup(name) ?? 0; parts.insert(name, before + e.size) }
+}
+
 priv fn show(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: str, e: samebox.engine.Engine, count: bool) {
     let (files, bytes): (u64, u64) = (0, 0)
-    if count { for t in e.folder.files.values_view() { if !t.entry.deleted { files += 1; bytes += t.entry.size } } }
+    let parts: Map<str, u64> = Map.new()
+    if count {
+        for t in e.folder.files.values_view() { if !t.entry.deleted { if !t.entry.folder { files += 1 }; bytes += t.entry.size; add_part(mut parts, t.entry) } }
+        for offers in e.offers.values_view() { if !e.folder.files.contains(offers[0].entry.path) { add_part(mut parts, offers[0].entry) } }
+    }
     let problems = e.notes.clone()
     for path in e.problems.keys() { problems.push("$path: ${e.problems.lookup(path) ?? ""}") }
     let copies = e.folder.conflicts.items()
@@ -358,7 +370,7 @@ priv fn show(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: str, e
     }
     w.with_mutex { mut x =>
         samebox.world.change(mut x, id) { mut l =>
-            if count { l.files = files; l.bytes = bytes }
+            if count { l.files = files; l.bytes = bytes; l.parts = parts.clone() }
             l.left_files = e.left_files
             l.left_bytes = e.left_bytes
             l.conflicts = conflicts.clone()
@@ -389,6 +401,7 @@ priv fn work(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, b: samebox
     let folder = samebox.store.open(root, b.device)?
     let .Some(lock) = std.sys.Fs.try_lock_path("$root/${samebox.state.META}/box")? else { fail Gone { why: "another samebox already looks after $root" } }
     defer std.sys.Fs.Lock.release(move lock)
+    samebox.store.leave_out(mut folder, b.skip, samebox.config.author(b))?
     let e = samebox.engine.Engine.new(move folder)?
     samebox.engine.on(mut e, .Changed { scope: samebox.store.Scope.all() })?
     w.with_mutex { mut x =>
@@ -416,7 +429,10 @@ priv fn work(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, b: samebox
             (samebox.world.alive(x, id), notes, scope, watched, if samebox.world.find(x, id) is .Some(now) { now.keep_days } else { 0 })
         }
         if !open { return }
-        for n in notes { samebox.engine.on(mut e, n.clone())? }
+        for n in notes {
+            samebox.engine.on(mut e, n.clone())?
+            if n is .Skip { .. } { recount = true; w.with_mutex { mut x => samebox.world.part(mut x, id) } }
+        }
         let now = std.sys.Clock.now()
         if now - scanned > if watched { FULL_SCAN } else { 3 * SECOND } { let _ = scope.deep.insert(""); scanned = now }
         if !scope.shallow.is_empty() || !scope.deep.is_empty() { samebox.engine.on(mut e, .Changed { scope })?; recount = true }

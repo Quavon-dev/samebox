@@ -10,6 +10,10 @@ priv const MAX_ASK: u64 = 1_048_576
 
 pub struct Stopped { pub why: str }
 
+priv const RELEASES: str = "https://github.com/Quavon-dev/samebox/releases"
+priv const PARTS: u64 = 100
+priv const DAY: u64 = 86_400_000_000_000
+
 priv struct No { why: str }
 
 priv fn wall() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
@@ -227,15 +231,60 @@ priv fn manage(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, starts: 
     }
 }
 
+fn newer(found: str, mine: str) -> bool {
+    let (one, two) = (found.split("."), mine.split("."))
+    if one.len() != 3 || two.len() != 3 { return false }
+    let order: Ordering = .Equal
+    for i in 0..3 {
+        let (a, b) = (std.num.parse_u64(one[i]) ?? return false, std.num.parse_u64(two[i]) ?? return false)
+        if order is .Equal { order = a.cmp(b) }
+    }
+    order is .Greater
+}
+
+priv fn latest(at: str) -> Option<str> needs { std.sys.Process } {
+    let look = std.sys.command("curl")
+    look.args = ["-sSI", "--max-time", "20", "-w", "\n%{redirect_url}", "$at/latest"]
+    look.timeout_ns = 25 * SECOND
+    let said: Option<std.sys.Output> = try std.sys.Process.run_status(look)
+    let .Some(o) = said else { return .None }
+    let text = o.stdout.trim()
+    let start = std.text.rfind(text, "/tag/v") ?? return .Some("")
+    .Some(text[start + 6..text.len()].clone())
+}
+
+priv fn look_for_news(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, releases: str) needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let next: u64 = 0
+    loop {
+        if (w.with_mutex { mut x => x.config.updates }) {
+            if std.sys.Clock.now() >= next {
+                let said = latest(releases)
+                let missing = said is .None
+                let found = said ?? ""
+                next = std.sys.Clock.now() + if found.is_empty() { DAY / 24 } else { DAY }
+                w.with_mutex { mut x => if missing { x.trouble.insert("updates", "cannot look for new versions, because the program curl is missing") } else { let _ = x.trouble.remove("updates") }; if x.config.updates && newer(found, samebox.control.VERSION) { x.update = found.clone() } }
+            }
+        } else { next = 0 }
+        if (try std.tasks.sleep(std.time.seconds(1))).is_err() { return }
+    }
+}
+
+priv fn known(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, b: samebox.config.Saved, folder: str) -> bool needs { std.sys.Fs } {
+    let there: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(b.path)
+    if (there ?? []).any({ e => e.name == folder && e.kind is .Dir }) { return true }
+    let other: Option<bool> = try std.sys.Fs.exists("${b.path}/$folder")
+    other == .Some(false) && w.with_mutex { mut x => if x.live.get_view(b.id) is .Some(l) { l.parts.contains(folder) } else { false } }
+}
+
 priv fn overlaps(one: str, two: str) -> bool { one == two || one.starts_with("$two/") || two.starts_with("$one/") }
 
 priv fn place(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, path: str) -> str needs { std.sys.Fs } fails { No, std.sys.IoError } {
-    if !path.starts_with("/") { fail No { why: "give the full path of a folder" } }
+    if !samebox.config.is_full(path) { fail No { why: "give the full path of a folder" } }
     if !std.sys.Fs.exists(path)? { std.sys.Fs.make_dir_all(path)? }
-    let root = std.sys.Fs.resolve(path)?
+    let root = samebox.config.slashes(std.sys.Fs.resolve(path)?)
     if !(std.sys.Fs.stat(root)?.kind is .Dir) { fail No { why: "$root is not a folder" } }
     let (boxes, home, user) = w.with_mutex { mut x => (x.config.boxes.clone(), x.facts.home.clone(), x.facts.user.clone()) }
-    if root == "/" || root == user || overlaps(root, std.sys.Fs.resolve(home)?) { fail No { why: "choose a folder of its own, not your whole home folder" } }
+    if root.ends_with("/") || root == user || overlaps(root, samebox.config.slashes(std.sys.Fs.resolve(home)?)) { fail No { why: "choose a folder of its own, not your whole home folder" } }
     for b in boxes { if overlaps(root, b.path) { fail No { why: if b.path == root { "this folder is already a box" } else { "this folder overlaps with the box ${b.name} at ${b.path}" } } } }
     if boxes.len() >= samebox.world.BOXES { fail No { why: "one computer can hold ${samebox.world.BOXES} boxes" } }
     root
@@ -344,16 +393,19 @@ priv fn report(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, since: u
     w.with_mutex { mut x =>
         r.name = x.config.name.clone()
         r.device = x.config.device.clone()
+        r.updates = x.config.updates
+        r.update = x.update.clone()
         if all { for b in x.config.boxes { r.boxes.push(samebox.world.view(x, b, now)) } }
         r.paused = !x.config.boxes.is_empty() && !(x.config.boxes.any { b => !b.paused })
         if !all { for e in x.events { if e.id > since { r.events.push(e.clone()) } } }
     }
 }
 
-priv fn doctor(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>) -> str needs { std.sys.Net } {
+priv fn doctor(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>) -> str needs { std.sys.Net, std.sys.Process } {
+    let me = std.sys.Process.pid()
     let mine = std.text.join(samebox.node.locals(), ", ")
     w.with_mutex { mut x =>
-        let lines: Vec<str> = ["samebox ${samebox.control.VERSION} on ${x.config.name}", "listening on TCP port ${x.port}, searching on UDP port ${x.facts.search}", "addresses: ${if mine.is_empty() { "none, is the network on?" } else { mine }}"]
+        let lines: Vec<str> = ["samebox ${samebox.control.VERSION} on ${x.config.name}", "running as process $me, listening on TCP port ${x.port}, searching on UDP port ${x.facts.search}", "addresses: ${if mine.is_empty() { "none, is the network on?" } else { mine }}"]
         for b in x.config.boxes {
             let online: u64 = 0
             for l in x.links.values() { if l.box == b.id && !l.closing { online += 1 } }
@@ -379,6 +431,7 @@ priv fn obey(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, a: samebox
         "quit" => { w.with_mutex { mut x => x.closing = true }; return }
         "computer" => { w.with_mutex { mut x => x.config.name = samebox.config.plain(a.value); x.dirty = true }; return }
         "autostart" => { samebox.system.start_itself(unit, a.value == "on")?; r.autostart = samebox.system.starts_itself(unit); return }
+        "updates" => { if a.value != "on" && a.value != "off" { fail No { why: "say on or off" } }; w.with_mutex { mut x => x.config.updates = a.value == "on"; if !x.config.updates { x.update = ""; let _ = x.trouble.remove("updates") }; x.dirty = true }; return }
         "create" => {
             let root = place(w, a.path)?
             let name = if a.value.trim().is_empty() { samebox.state.leaf(root) } else { a.value.clone() }
@@ -409,6 +462,22 @@ priv fn obey(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, a: samebox
             else if !b.addresses.contains(given) { b.addresses.push(given) }
             keep(w, b)?
         }
+        "here" => {
+            let folder = a.path.trim()
+            if !samebox.state.safe_path(folder) || folder.contains("/") || (a.value != "on" && a.value != "off") { fail No { why: "name a folder at the top of the box, and on or off" } }
+            let next = b.skip.filter { f => f != folder }
+            if a.value == "off" {
+                if samebox.state.under(next, folder) { fail No { why: "$folder is already off" } }
+                if !known(w, b, folder) { fail No { why: "there is no folder called $folder in ${b.name}; capital letters matter" } }
+                next.push(folder)
+            }
+            else if next.len() == b.skip.len() { fail No { why: "$folder is not turned off" } }
+            if next.len() > PARTS { fail No { why: "too many folders are turned off" } }
+            let after = samebox.config.Saved { skip: next.clone(), era: if a.value == "on" { b.era + 1 } else { b.era }, ..b.clone() }
+            keep(w, after)?
+            let ticket = fresh_ticket(w)
+            if (w.with_mutex { mut x => samebox.world.alive(x, b.id) }) { wait_for(w, b.id, ticket, .Skip { ticket, folders: next, device: samebox.config.author(after) })? }
+        }
         "forget" => w.with_mutex { mut x =>
             samebox.world.part(mut x, b.id)
             x.config.boxes.retain { o => o.id != b.id }
@@ -424,6 +493,8 @@ priv fn obey(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, a: samebox
             fresh.begun = b.begun
             fresh.keep_days = b.keep_days
             fresh.limit = b.limit
+            fresh.skip = b.skip
+            fresh.era = b.era
             w.with_mutex { mut x => samebox.world.part(mut x, b.id); x.config.boxes.retain { o => o.id != b.id }; x.pairings.retain { p => p.box != b.id }; let _ = x.live.remove(b.id) }
             keep(w, fresh)?
             r.value = fresh.id.clone()
@@ -450,7 +521,12 @@ priv fn obey(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, a: samebox
 priv fn reply_to(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, line: str) -> samebox.control.Reply
     needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.tasks.Tasks } {
     let r = samebox.control.Reply.new()
-    try { obey(w, std.json.decode<samebox.control.Ask>(line)?, mut r)? } catch {
+    try {
+        let ask = std.json.decode<samebox.control.Ask>(line)?
+        let pass = w.with_mutex { mut x => x.facts.pass.clone() }
+        if !std.crypto.ct_eq(ask.pass, pass) { fail No { why: "not allowed" } }
+        obey(w, ask, mut r)?
+    } catch {
         No { why } => r.error = why,
         std.json.Bad { .. } => r.error = "that request makes no sense",
         std.sys.IoError { path, kind } => r.error = "$path: ${kind.message()}",
@@ -459,13 +535,22 @@ priv fn reply_to(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, line: 
     r
 }
 
+priv fn line_from(fd: std.os.Fd, most: u64) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let got = std.bytes.Bytes.new()
+    while !(got.len() > 0 && got.view_of()[got.len() - 1] == '\n') && got.len() < most { if std.sys.Net.recv_upto(fd, mut got, std.num.min(65536, most - got.len()))? == 0 { break } }
+    (got.to_str() ?? "").clone()
+}
+
 priv fn hear_out(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std.os.Fd)
     needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout } {
-    let line = with_timeout(std.time.seconds(5)) {
-        let got = std.bytes.Bytes.new()
-        while !(got.len() > 0 && got.view_of()[got.len() - 1] == '\n') && got.len() < MAX_ASK { if std.sys.Net.recv_upto(fd, mut got, 65536)? == 0 { break } }
-        got.to_str() ?? ""
+    let pass = w.with_mutex { mut x => x.facts.pass.clone() }
+    if !pass.is_empty() {
+        let riddle = with_timeout(std.time.millis(500)) { line_from(fd, 65)? }.trim_end()
+        if riddle.len() != 64 { return }
+        let answer = "${samebox.control.proof(pass, riddle)}\n"
+        with_timeout(std.time.millis(500)) { std.sys.Net.send(fd, answer)? }
     }
+    let line = with_timeout(std.time.seconds(if pass.is_empty() { 5 } else { 1 })) { line_from(fd, MAX_ASK)? }
     let answer = "${std.json.encode(reply_to(w, line))}\n"
     with_timeout(std.time.seconds(10)) { std.sys.Net.send(fd, answer)? }
 }
@@ -500,7 +585,7 @@ priv fn pass_on(mut x: samebox.world.World, boxes: Vec<(str, str)>, changes: Vec
     for (id, root) in boxes {
         samebox.world.change(mut x, id) { mut l =>
             if all { l.rescan = true }
-            for c in changes { if inside(root, c.path) is .Some(rel) { let _ = l.changed.insert(samebox.state.folder_of(rel)) } }
+            for c in changes { if inside(root, samebox.config.slashes(c.path)) is .Some(rel) { let _ = l.changed.insert(samebox.state.folder_of(rel)) } }
         }
     }
 }
@@ -546,18 +631,19 @@ pub fn run(home: str)
     let host = samebox.system.computer_name()
     let config = samebox.config.load(home, std.enc.hex_str(std.sys.Random.bytes(8)?), host)?
     let facts = samebox.world.Facts {
-        home: home.clone(), user: std.sys.Env.var("HOME") ?? "", search: number("SAMEBOX_SEARCH_PORT", samebox.config.SEARCH_PORT), unit: samebox.system.unit(),
+        home: home.clone(), user: samebox.config.user_home(), search: number("SAMEBOX_SEARCH_PORT", samebox.config.SEARCH_PORT), unit: samebox.system.unit(), pass: if samebox.config.windows() { std.enc.hex_str(std.sys.Random.bytes(32)?) } else { "" },
     }
     let state = samebox.world.World.new(facts, config, std.enc.hex_str(std.sys.Random.bytes(8)?))
     state.dirty = true
     state.events = old_events(home)
     if !state.events.is_empty() { state.last = state.events[state.events.len() - 1].id }
+    let releases = std.sys.Env.var("SAMEBOX_RELEASES") ?? RELEASES
     let door = open_door(number("SAMEBOX_PORT", samebox.config.PORT))?
     defer std.sys.Net.close_quiet(move door)
     state.port = std.sys.Net.local_port(door)?
     let path = samebox.config.socket(home)
     if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
-    let desk = std.sys.Unix.listen_with_mode(path, 16, 0o600)?
+    let desk = samebox.control.listen(path, facts.pass)?
     defer { std.sys.Net.close_quiet(move desk); let _ = try std.sys.Fs.remove(path) }
     let w = std.sync.Shared.new_mutex<samebox.world.World>(move state)
     defer std.sync.Shared.release_mutex(move w)
@@ -579,6 +665,7 @@ pub fn run(home: str)
         helpers.push_linear(fork { admit(w, desk, asks) })
         helpers.push_linear(fork { shout(w) })
         helpers.push_linear(fork { overhear(w, calls) })
+        helpers.push_linear(fork { look_for_news(w, releases) })
         helpers.push_linear(fork { manage(w, starts, calls) })
         while !(w.with_mutex { mut x => x.closing }) {
             let _: Option<()> = try look(w, bell, watched(w))

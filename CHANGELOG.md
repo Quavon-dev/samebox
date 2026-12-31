@@ -9,4 +9,7 @@ The first release.
 - Pairing with a code that works once
 - A history of replaced and deleted files, 90 days by default
 - Conflicts keep both versions, tell you about it and let you choose
+- Choose which folders each computer keeps
+- Empty folders are synced too
+- An optional notice about new versions, off until you switch it on
 - Pause, speed limits, ignore rules, addresses outside your network, starting with the computer

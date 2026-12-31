@@ -27,10 +27,10 @@ Samebox is a 4 MB download for macOS and 5 MB for Linux. It is free, open source
 ## Install
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/MadebyLeopold/samebox/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/Quavon-dev/samebox/main/install.sh | sh
 ```
 
-Works on macOS 15 or newer (Apple silicon and Intel) and on Linux with glibc 2.38 or newer (Ubuntu 24.04, Debian 13, Fedora 39). The command alone also runs on older ones, such as Debian 12. Prefer to click? Get `Samebox.dmg` from the [releases](https://github.com/MadebyLeopold/samebox/releases) and read [the note about opening it](docs/help.md#macos-says-it-cannot-check-samebox).
+Works on macOS 15 or newer (Apple silicon and Intel) and on Linux with glibc 2.38 or newer (Ubuntu 24.04, Debian 13, Fedora 39). The command alone also runs on older ones, such as Debian 12. Prefer to click? Get `Samebox.dmg` from the [releases](https://github.com/Quavon-dev/samebox/releases) and read [the note about opening it](docs/help.md#macos-says-it-cannot-check-samebox).
 
 ## A minute to set up
 
@@ -75,6 +75,7 @@ The computers find each other by themselves. The code works once and expires aft
 - **History.** Every version that gets replaced or deleted from another computer stays for 90 days, or as long as you like.
 - **Conflicts without fear.** Changed the same file twice while offline? You see both versions side by side and pick one. The other goes to the history. While the window is open, a notification tells you about new ones.
 - **Only what changed.** Change a few bytes in a 2 GB file and one piece of it travels. Renames and copies are not sent again.
+- **A big box on a small laptop.** Choose on each computer which folders it keeps. The others are not affected.
 - **Works offline.** Everything is an ordinary folder on your disk. Changes go across when the other computer is back.
 - **Pause, speed limit, ignore rules.** Put a [`.sameboxignore`](docs/help.md#leave-files-out) in the folder to leave things out.
 - **Reach home from anywhere.** Add an address, for example from Tailscale or WireGuard, and it works outside your network too.
@@ -120,7 +121,7 @@ Still, this is version 1 of a young program in a young language. And syncing is 
 
 ### And the network?
 
-Everything between your computers is encrypted (X25519, ChaCha20-Poly1305), and a computer without the key gets nothing. There is no telemetry, no update check and no connection to anyone but your own computers. The encryption comes from Blood's standard library, which has not had an independent audit. [SECURITY.md](SECURITY.md) explains exactly what is protected and what is not.
+Everything between your computers is encrypted (X25519, ChaCha20-Poly1305), and a computer without the key gets nothing. There is no telemetry and no connection to anyone but your own computers, unless you switch on the notice about new versions, which asks GitHub once a day. The encryption comes from Blood's standard library, which has not had an independent audit. [SECURITY.md](SECURITY.md) explains exactly what is protected and what is not.
 
 ## Prefer the terminal?
 

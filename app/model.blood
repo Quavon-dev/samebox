@@ -6,12 +6,13 @@ namespace samebox.app
 @derive(Copy, Eq) enum Link { Loading, Starting, Ready, Lost }
 @derive(Copy, Eq) enum Field { Folder, Code, Address, Search, BoxName, Extra, ComputerName }
 
-@derive(Eq) enum About { Status, Events, Versions { box: str, search: str }, Create, Share, Join, Change { verb: str }, Restore { path: str }, Resolve { path: str } }
+@derive(Eq) enum About { Status, Events, Versions { box: str, search: str }, Create, Share, Join, Change { verb: str }, Here { name: str, on: bool }, Restore { path: str }, Resolve { path: str } }
 
 enum Act {
     Ask { about: About, ask: samebox.control.Ask }
     Pick
     Reveal { path: str }
+    Browse { url: str }
     Copy { text: str }
     Start
     Focus { path: str }
@@ -38,6 +39,9 @@ enum Msg {
     Autostart
     Keep { days: u64 }
     Limit { bytes: u64 }
+    Here { name: str, on: bool }
+    Updates
+    GetUpdate
     RenameBox
     RenameComputer
     AddAddress
@@ -173,8 +177,8 @@ priv fn submit(mut m: Model) {
                 m.problem = "Choose a folder first."
                 return
             }
-            if !path.starts_with("/") {
-                m.problem = "The folder must start with / or ~/."
+            if !samebox.config.is_full(path) {
+                m.problem = if samebox.config.windows() { "The folder must start with a drive such as C:/ or with ~/." } else { "The folder must start with / or ~/." }
                 return
             }
             if m.sheet == .Create {
@@ -245,6 +249,12 @@ fn update(mut m: Model, move msg: Msg) {
         .Autostart => change(mut m, "autostart", if m.status.autostart { "off" } else { "on" })
         .Keep { days } => change(mut m, "keep", "$days")
         .Limit { bytes } => change(mut m, "limit", "$bytes")
+        .Here { name, on } => if !m.busy {
+            m.busy = true
+            ask(mut m, .Here { name: name.clone(), on }, "here", name, if on { "on" } else { "off" })
+        }
+        .Updates => change(mut m, "updates", if m.status.updates { "off" } else { "on" })
+        .GetUpdate => m.acts.push(.Browse { url: "https://github.com/Quavon-dev/samebox/releases/latest" })
         .RenameBox => if !m.form.box_name.trim().is_empty() { change(mut m, "rename", m.form.box_name.trim()) }
         .RenameComputer => if !m.form.computer.trim().is_empty() { change(mut m, "computer", m.form.computer.trim()) }
         .AddAddress => if !m.form.extra.trim().is_empty() {
@@ -341,6 +351,10 @@ fn receive(mut m: Model, move about: About, move reply: samebox.control.Reply) {
                 say(mut m, "The new key is ready. Add your other computers again.")
             }
             if (verb == "forget" && m.sheet == .Forget) || (verb == "reset" && m.sheet == .Reset) { m.sheet = .None }
+            ask(mut m, .Status, "status", "", "")
+        }
+        .Here { name, on } => {
+            say(mut m, if on { "$name is on its way to this computer." } else { "$name stays on your other computers. To free the space, delete it from this folder." })
             ask(mut m, .Status, "status", "", "")
         }
         .Restore { path } => {
