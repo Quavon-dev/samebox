@@ -38,8 +38,7 @@ jobs:
           path: out/*.zip
       - run: |
           bad=0
-          blood test core/control_tests.blood --engine native || bad=1
-          for part in state system session world node service engine cli app; do blood test samebox.$part --engine native || bad=1; done
+          for file in core/*_tests.blood cli/*_tests.blood app/*_tests.blood; do blood test $file --engine native || bad=1; done
           blood test samebox.engine -k "no version is lost" --engine native --release --seeds 0:2000 || bad=1
           exit $bad
       - if: ${{ !cancelled() && steps.build.outcome == 'success' }}

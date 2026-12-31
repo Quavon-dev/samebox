@@ -122,7 +122,7 @@ test "a transfer says where it stands" {
     t.state = "moving"
     t.with = "Studio"
     t.moved = 500_000
-    assert transfer_text(t) == "500 KB of 2 MB to Studio"
+    assert transfer_text(t) == "500 kB of 2 MB to Studio"
     t.sending = false
     t.state = "done"
     assert transfer_text(t) == "1 file, 2 MB, arrived from Studio"
