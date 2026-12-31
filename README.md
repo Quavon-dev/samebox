@@ -9,6 +9,7 @@
 <p align="center">
   <a href="#install">Install</a> ·
   <a href="#a-minute-to-set-up">Set up</a> ·
+  <a href="#send-something-once">Send</a> ·
   <a href="#what-it-does">Features</a> ·
   <a href="#can-i-trust-it-with-my-files">Can I trust it?</a> ·
   <a href="docs/help.md">Help</a>
@@ -16,9 +17,11 @@
 
 Pick a folder. It is now the same on every computer you own. Save a file on the laptop and it is on the desktop a tenth of a second later, straight across your own network. There is no server to rent, no account to make and nobody in the middle who could read, lose or bill you for your files.
 
-Samebox is a 4 MB download for macOS, 5 MB for Linux and 2 MB for Windows. It is free, open source, and written in [Blood](https://blood-lang.org), window included.
+And when you only want to hand something over, send it: to another computer, or to the phone next to you. The phone needs no app.
 
-<img alt="The Samebox window. A laptop, an equals sign and a desktop, and below them: Everything is the same." src="assets/window-same.png" width="100%">
+Samebox is a download of about 6 MB for macOS and Linux and 3 MB for Windows. It is free, open source, and written in [Blood](https://blood-lang.org), window included.
+
+<img alt="The Samebox window. A laptop, an equals sign and a desktop, a second laptop that is offline, and below them: Everything is the same." src="assets/window-same.png" width="100%">
 
 ## Install
 
@@ -46,6 +49,18 @@ Works on macOS 15 or newer (Apple silicon and Intel) and on Linux with glibc 2.3
 
 The computers find each other by themselves. The code works once and expires after ten minutes. A third, fourth or tenth computer joins the same way, and from then on they all know each other.
 
+## Send something once
+
+<img alt="A window asks: Accept this? Galaxy S20+ wants to send you 48 files. Below it the code 4805, and buttons to decline or accept." src="assets/window-incoming.png" width="100%">
+
+Not everything belongs in a shared folder. Choose *Send or receive*:
+
+- **An Android phone** with Quick Share appears under *Nearby*. If it is missing, open Quick Share on it. Computers with Samebox appear too, once *Let devices nearby send to this computer* is switched on there. Switch it on here to receive. Nothing arrives before you say yes.
+- **An iPhone, or any other phone,** scans a QR code. On the same Wi-Fi, it opens a small page in the browser, for both directions. From a Mac you can also send with AirDrop.
+- **Any computer with Samebox** gets it with a code that works once. Two Macs close together do not even need a network.
+
+The files go straight from one device to the other, encrypted. With *Nearby*, compare the four digits on both devices. Use the QR code only on a network you trust; [SECURITY.md](SECURITY.md) says why. [How to use all of it](docs/help.md#send-something-once).
+
 ## Why not just use a cloud?
 
 <img alt="The usual way: your files travel to a company and back. Samebox: your files travel across the room." src="assets/ways.png" width="100%">
@@ -58,7 +73,8 @@ The computers find each other by themselves. The code works once and expires aft
 | Account | yes | no |
 | Syncs without internet | no | yes, your own network is enough |
 | Syncs when your other computers are off | yes | no, unless one of yours [stays on](docs/help.md#a-computer-that-is-always-on) |
-| Phone app, sharing links | yes | no |
+| Keeps a folder the same on a phone | yes, with an app | no, but you can [send to it](#send-something-once) |
+| Sharing links | yes | no |
 
 [Syncthing](https://syncthing.net) has the same idea and is the established choice: it has had many more years of use, runs on more systems and has far more settings. Samebox is for people who want one window, one code and nothing to configure.
 
@@ -89,7 +105,7 @@ The computers find each other by themselves. The code works once and expires aft
 
 ## How fast?
 
-<img alt="0.1 seconds until a saved file is on the other computer. 270 MB per second for a 2 GB file. 4 MB to download the whole app. 0 servers, accounts and subscriptions." src="assets/numbers.png" width="100%">
+<img alt="0.1 seconds until a saved file is on the other computer. 270 MB per second for a 2 GB file. 6 MB to download the whole app. 0 servers, accounts and subscriptions." src="assets/numbers.png" width="100%">
 
 | | |
 |---|---|
@@ -113,11 +129,11 @@ Still, this is version 1 of a young program in a young language. And syncing is 
 
 ### And the network?
 
-Everything between your computers is encrypted (X25519, ChaCha20-Poly1305), and a computer without the key gets nothing. There is no telemetry and no connection to anyone but your own computers and the devices you send to or accept from, unless you switch on the notice about new versions, which asks GitHub once a day. The encryption comes from Blood's standard library, which has not had an independent audit. [SECURITY.md](SECURITY.md) explains exactly what is protected and what is not.
+Your boxes, and what you send with a code, are encrypted with X25519 and ChaCha20-Poly1305, and a computer without the key gets nothing. *Nearby* uses the encryption of Quick Share (P-256, AES-256) and four digits that you compare. There is no telemetry and no connection to anyone but your own computers and the devices you send to or accept from, unless you switch on the notice about new versions, which asks GitHub once a day. None of the encryption has had an independent audit. [SECURITY.md](SECURITY.md) explains exactly what is protected and what is not.
 
 ## Prefer the terminal?
 
-Everything in the window is also a command.
+Everything in the window except AirDrop is also a command.
 
 ```console
 $ samebox share ~/Work
@@ -139,7 +155,7 @@ $ samebox history Work budget
 $ samebox restore Work "Budget 2027.xlsx"
 ```
 
-To hand something over once, without a shared folder, choose *Send or receive* in the app, or use a terminal. Android phones with Quick Share and other computers appear under *Nearby*, no app or code needed. Two Macs can do it even without a network. For a phone, scan the QR code: it opens a small page in the browser, so the phone needs no app.
+[Sending something once](#send-something-once) works from here too:
 
 ```console
 $ samebox send ~/Movies/holiday.mov

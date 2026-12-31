@@ -129,7 +129,7 @@ fn sample(name: str) -> Model {
             m.offers.insert(4, Offer { code: "k7qp-3m9x-tw4c", until: NOW + 581 })
             if name == "phone" { m.offers.insert(4, Offer { code: "k7qp-3m9x-tw4c", until: NOW + 581, links: ["http://192.168.0.12:47322/#00112233445566778899aabbccddeeff", "http://10.0.0.2:47322/#00112233445566778899aabbccddeeff"] }) }
             if name == "incoming" {
-                m.incoming = samebox.control.Transfer { id: 9, sending: false, state: "asking", name: "the folder “Holiday” with 48 files", with: "Galaxy S20+", bytes: 214_000_000, near: true, code: "4805" }
+                m.incoming = samebox.control.Transfer { id: 9, sending: false, state: "asking", name: "48 files", with: "Galaxy S20+", bytes: 214_000_000, near: true, code: "4805" }
                 return m
             }
             if name != "send" { show_code(mut m, 4) } else { m.problem = "The code has 12 letters and digits." }
