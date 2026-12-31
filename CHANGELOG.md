@@ -5,7 +5,7 @@
 The first release.
 
 - Folders that stay the same on any number of computers, straight across your network
-- A window for macOS and Linux, and a command that can do everything the window can
+- A window for macOS, Linux and Windows (beta), and a command that can do everything the window can
 - Pairing with a code that works once
 - A history of replaced and deleted files, 90 days by default
 - Conflicts keep both versions, tell you about it and let you choose

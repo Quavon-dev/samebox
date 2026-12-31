@@ -9,5 +9,14 @@ test "on Windows the settings stay inside the own profile" {
     if !samebox.config.windows() { return }
     provide { std.sys.Host } {
         for home in ["C:/Users/Public/x", "//server/share", "${samebox.config.user_home()}/../Public/x"] { let done: Option<()> = try samebox.config.prepare(home); assert done is .None }
+        let base = std.r#test.TempDir.with_prefix("samebox")?
+        defer std.r#test.TempDir.close_quiet(move base)
+        let make = std.sys.command("cmd.exe")
+        make.args = ["/c", "mklink", "/J", base.join("out")?.replace("/", "\\"), "C:\\Users\\Public"]
+        assert std.sys.Process.run_status(make)?.status is .Code { code: 0 }
+        let led: Option<()> = try samebox.config.prepare("${samebox.config.slashes(base.join("out")?)}/samebox-test")
+        assert led is .None
+        let fine: Option<()> = try samebox.config.prepare("${samebox.config.slashes(std.r#test.TempDir.path(base))}/state")
+        assert fine is .Some(_)
     }
 }

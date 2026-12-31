@@ -1,6 +1,6 @@
 # Help
 
-The commands below need `samebox` in your terminal. The install command puts it there. If you used the disk image, it is `/Applications/Samebox.app/Contents/MacOS/samebox`.
+The commands below need `samebox` in your terminal. The install command puts it there. If you used the disk image, it is `/Applications/Samebox.app/Contents/MacOS/samebox`. On Windows, open a new terminal after installing.
 
 ## The computers do not find each other
 
@@ -65,15 +65,26 @@ From then on this computer neither gets nor sends changes in that folder. What i
 
 Off until you want it: `samebox updates on`, or the switch on the page about this computer. Samebox then asks GitHub once a day for the newest version number and tells you. It never installs anything by itself.
 
+## Samebox on Windows
+
+Windows is the newest home of Samebox. Its tests run on every change, but far fewer people have used it there, so keep a backup and [tell us](https://github.com/Quavon-dev/samebox/issues) what breaks.
+
+- **Windows asks about the network.** When Samebox starts for the first time, allow it on private networks. Without that, other computers cannot reach this one.
+- **Keep private boxes inside your user folder.** Other people who use the same PC may be able to open a folder such as `D:\Box`, and a file that only you can read elsewhere is not special there. [More about it](../SECURITY.md#what-is-not).
+- **No notifications yet.** The window shows conflicts and everything else.
+- **The programs are not signed yet.** If you download the zip yourself, Windows may warn about an unknown publisher. The install command from the README avoids this.
+- **Some names do not exist on Windows**, such as `a:b.txt`, `con.txt` or a name with a dot at the end. They stay on your other computers, and the window and `samebox status` tell you about them.
+- **Two names that differ only in capital letters** cannot live in one folder, like on a Mac.
+
 ## What is not synced
 
 - Links (symbolic links), and names with control characters or a backslash.
-- File owners, tags and comments. The time of the last change and whether a file can be run are kept. A file only you can read stays that way on the other computers.
-- On a Mac, two names that differ only in capital letters cannot live in one folder. The first one stays, and the window and `samebox status` tell you about the second.
+- File owners, tags and comments. The time of the last change and whether a file can be run are kept. A file only you can read stays that way on other Macs and Linux computers.
+- On a Mac and on Windows, two names that differ only in capital letters cannot live in one folder. The first one stays, and the window and `samebox status` tell you about the second.
 
 ## Which disks work?
 
-Any disk that supports hard links and private permissions: APFS, Mac OS Extended, ext4, Btrfs, XFS, ZFS. FAT and exFAT sticks do not. A new version is written completely before it replaces the old one, so there must be room for a second copy of the largest file.
+Any disk that supports hard links and private permissions: APFS, Mac OS Extended, NTFS, ext4, Btrfs, XFS, ZFS. FAT and exFAT sticks do not. A new version is written completely before it replaces the old one, so there must be room for a second copy of the largest file.
 
 ## Where do old versions go?
 
@@ -95,7 +106,9 @@ samebox stop
 rm -f ~/.local/bin/samebox ~/.local/bin/samebox-app
 ```
 
-Then delete `Samebox.app`, or `~/.local/share/samebox` and `~/.local/share/applications/samebox.desktop` on Linux. Settings are in `~/Library/Application Support/samebox` on a Mac and in `~/.local/state/samebox` on Linux.
+On Windows close the window, run the first two commands, then delete the folder `%LOCALAPPDATA%\Programs\Samebox` and the shortcut in the Start menu, and remove that folder from `Path` in your environment variables. Your settings are in `%LOCALAPPDATA%\samebox-data`.
+
+On a Mac or Linux delete `Samebox.app`, or `~/.local/share/samebox` and `~/.local/share/applications/samebox.desktop` on Linux. Settings are in `~/Library/Application Support/samebox` on a Mac and in `~/.local/state/samebox` on Linux.
 
 ## A computer was lost or stolen
 

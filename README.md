@@ -2,7 +2,7 @@
 
 <p align="center">
   <a href="https://blood-lang.org"><img alt="Written in Blood" src="assets/badge-blood.svg" height="28"></a>
-  <a href="#install"><img alt="Runs on macOS and Linux" src="assets/badge-platforms.svg" height="28"></a>
+  <a href="#install"><img alt="Runs on macOS, Linux and Windows" src="assets/badge-platforms.svg" height="28"></a>
   <a href="LICENSE"><img alt="MIT licence" src="assets/badge-licence.svg" height="28"></a>
 </p>
 
@@ -16,7 +16,7 @@
 
 Pick a folder. It is now the same on every computer you own. Save a file on the laptop and it is on the desktop a tenth of a second later, straight across your own network. There is no server to rent, no account to make and nobody in the middle who could read, lose or bill you for your files.
 
-Samebox is a 4 MB download for macOS and 5 MB for Linux. It is free, open source, and written entirely in [Blood](https://blood-lang.org), window included.
+Samebox is a 4 MB download for macOS, 5 MB for Linux and 2 MB for Windows. It is free, open source, and written entirely in [Blood](https://blood-lang.org), window included.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/window-same-dark.png">
@@ -25,11 +25,19 @@ Samebox is a 4 MB download for macOS and 5 MB for Linux. It is free, open source
 
 ## Install
 
+On macOS and Linux:
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Quavon-dev/samebox/main/install.sh | sh
 ```
 
-Works on macOS 15 or newer (Apple silicon and Intel) and on Linux with glibc 2.38 or newer (Ubuntu 24.04, Debian 13, Fedora 39). The command alone also runs on older ones, such as Debian 12. Prefer to click? Get `Samebox.dmg` from the [releases](https://github.com/Quavon-dev/samebox/releases) and read [the note about opening it](docs/help.md#macos-says-it-cannot-check-samebox).
+On Windows, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/Quavon-dev/samebox/main/install.ps1 | iex
+```
+
+Works on macOS 15 or newer (Apple silicon and Intel) and on Linux with glibc 2.38 or newer (Ubuntu 24.04, Debian 13, Fedora 39). The command alone also runs on older ones, such as Debian 12. 64-bit Windows 10 and 11 are new here and count as a beta: [what to know](docs/help.md#samebox-on-windows). Prefer to click? Get `Samebox.dmg` from the [releases](https://github.com/Quavon-dev/samebox/releases) and read [the note about opening it](docs/help.md#macos-says-it-cannot-check-samebox).
 
 ## A minute to set up
 
@@ -72,7 +80,7 @@ The computers find each other by themselves. The code works once and expires aft
 
 - **Any number of computers.** They talk to each other directly. If one is off, the others carry on.
 - **History.** Every version that gets replaced or deleted from another computer stays for 90 days, or as long as you like.
-- **Conflicts without fear.** Changed the same file twice while offline? You see both versions side by side and pick one. The other goes to the history. While the window is open, a notification tells you about new ones.
+- **Conflicts without fear.** Changed the same file twice while offline? You see both versions side by side and pick one. The other goes to the history. While the window is open, a notification tells you about new ones (not on Windows yet).
 - **Only what changed.** Change a few bytes in a 2 GB file and one piece of it travels. Renames and copies are not sent again.
 - **A big box on a small laptop.** Choose on each computer which folders it keeps. The others are not affected.
 - **Works offline.** Everything is an ordinary folder on your disk. Changes go across when the other computer is back.
@@ -161,7 +169,7 @@ blood build --release samebox.cli.main -o samebox
 blood build --release samebox.app.main -o samebox-app
 ```
 
-Keep both next to each other. [CONTRIBUTING.md](CONTRIBUTING.md) covers the tests and the Linux packages for the window.
+Keep both next to each other. [CONTRIBUTING.md](CONTRIBUTING.md) covers the tests, the Linux packages for the window and the extra step on Windows.
 
 ## License
 

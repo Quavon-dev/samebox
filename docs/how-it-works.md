@@ -1,6 +1,6 @@
 # How Samebox works
 
-Samebox is a small service in the background and two ways to talk to it: a window (`samebox-app`) and a command (`samebox`). Both speak to the service through a private socket in your home folder.
+Samebox is a small service in the background and two ways to talk to it: a window (`samebox-app`) and a command (`samebox`). Both speak to the service through a private socket in your home folder. Windows has no such sockets for this, so there it is a port that only this computer can reach. The service and its two clients prove to each other that they know a secret from your settings folder before anything is said.
 
 ## Files become lists of fingerprints
 

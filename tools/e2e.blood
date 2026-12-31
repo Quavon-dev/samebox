@@ -163,6 +163,51 @@ priv fn play(a: samebox.tools.rig.Computer, b: samebox.tools.rig.Computer, c: sa
     for x in [a.clone(), c.clone()].to_vec() { let _ = x.say(["limit", "Box", "0"])? }
     settled("after the crash", all)?
 
+    if !samebox.config.windows() { unplug(a, b, all)? }
+
+    say("settings, doctor and starting with the computer")
+    let _ = a.say(["limit", "Box", "20MB"])?
+    let _ = a.say(["keep", "Box", "30"])?
+    let _ = a.say(["rename", "Box", "Our", "things"])?
+    let now = a.box()?
+    check(now.limit == 20_000_000 && now.keep_days == 30 && now.name == "Our things", "settings were not kept")?
+    let more = a.say(["status", "Our things"])?
+    check(more.contains("at most 20 MB per second") && more.contains("for 30 days"), "status does not show the settings: $more")?
+    if std.os.target() is .MacOs {
+        let _ = a.say(["autostart", "on"])?
+        let agent = "${a.root}/Library/LaunchAgents/app.samebox.service.plist"
+        check(text(agent).contains("<string>serve</string>") && a.say(["status", "Our things"])?.contains("starts with this computer"), "autostart is not on")?
+        let _ = a.say(["autostart", "off"])?
+        check(!std.sys.Fs.exists(agent)?, "autostart is still on")?
+    }
+    if samebox.config.windows() {
+        let _ = a.say(["autostart", "on"])?
+        let link = "${a.root}/Microsoft/Windows/Start Menu/Programs/Startup/Samebox.lnk"
+        check(std.sys.Fs.exists(link)?, "autostart is not on")?
+        let _ = a.say(["autostart", "off"])?
+        check(!std.sys.Fs.exists(link)?, "autostart is still on")?
+    }
+    a.refuses(["share", a.root.clone()], "own")?
+    a.refuses(["share", a.file("many")], "overlaps")?
+    a.refuses(["share", if samebox.config.windows() { "C:/" } else { "/" }], "own")?
+
+    say("a new key locks the others out")
+    let _ = a.say(["reset", "Our things"])?
+    write(a.file("secret.txt"), "only here")?
+    std.sys.Clock.sleep(std.time.seconds(3))
+    check(!std.sys.Fs.exists(b.file("secret.txt"))? && !std.sys.Fs.exists(c.file("secret.txt"))?, "a locked out computer still got a file")?
+    settled("the other two go on", [b.clone(), c.clone()])?
+
+    say("forgetting a box keeps every file, and it can join again")
+    let _ = c.say(["forget", "Box"])?
+    check(text(c.file("kept.txt")) == "kept" && c.say(["status"])?.contains("No box yet"), "forget did more than it should")?
+    c.join(samebox.tools.rig.code_in(a.say(["share", "Our things"])?)?, a.address())?
+    settled("back with the new key", [a.clone(), c.clone()])?
+    check(text(c.file("secret.txt")) == "only here", "the new key does not work")?
+}
+
+priv fn unplug(a: samebox.tools.rig.Computer, b: samebox.tools.rig.Computer, all: Vec<samebox.tools.rig.Computer>)
+    needs { std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, samebox.tools.rig.Broken } {
     say("an unplugged drive deletes nothing")
     std.sys.Fs.rename(b.folder(), "${b.root}/unplugged")?
     until(b, "error")?
@@ -180,39 +225,6 @@ priv fn play(a: samebox.tools.rig.Computer, b: samebox.tools.rig.Computer, c: sa
         check(std.sys.Clock.now() - back < 15_000_000_000, "the computer with the drive did not call back: ${a.say(["doctor"])?}")?
         std.sys.Clock.sleep(std.time.millis(50))
     }
-
-    say("settings, doctor and starting with the computer")
-    let _ = a.say(["limit", "Box", "20MB"])?
-    let _ = a.say(["keep", "Box", "30"])?
-    let _ = a.say(["rename", "Box", "Our", "things"])?
-    let now = a.box()?
-    check(now.limit == 20_000_000 && now.keep_days == 30 && now.name == "Our things", "settings were not kept")?
-    let more = a.say(["status", "Our things"])?
-    check(more.contains("at most 20 MB per second") && more.contains("for 30 days"), "status does not show the settings: $more")?
-    if std.os.target() is .MacOs {
-        let _ = a.say(["autostart", "on"])?
-        let agent = "${a.root}/Library/LaunchAgents/app.samebox.service.plist"
-        check(text(agent).contains("<string>serve</string>") && a.say(["status", "Our things"])?.contains("starts with this computer"), "autostart is not on")?
-        let _ = a.say(["autostart", "off"])?
-        check(!std.sys.Fs.exists(agent)?, "autostart is still on")?
-    }
-    a.refuses(["share", a.root.clone()], "own")?
-    a.refuses(["share", a.file("many")], "overlaps")?
-    a.refuses(["share", "/"], "own")?
-
-    say("a new key locks the others out")
-    let _ = a.say(["reset", "Our things"])?
-    write(a.file("secret.txt"), "only here")?
-    std.sys.Clock.sleep(std.time.seconds(3))
-    check(!std.sys.Fs.exists(b.file("secret.txt"))? && !std.sys.Fs.exists(c.file("secret.txt"))?, "a locked out computer still got a file")?
-    settled("the other two go on", [b.clone(), c.clone()])?
-
-    say("forgetting a box keeps every file, and it can join again")
-    let _ = c.say(["forget", "Box"])?
-    check(text(c.file("kept.txt")) == "kept" && c.say(["status"])?.contains("No box yet"), "forget did more than it should")?
-    c.join(samebox.tools.rig.code_in(a.say(["share", "Our things"])?)?, a.address())?
-    settled("back with the new key", [a.clone(), c.clone()])?
-    check(text(c.file("secret.txt")) == "only here", "the new key does not work")?
 }
 
 priv fn meet(d: samebox.tools.rig.Computer, e: samebox.tools.rig.Computer)
