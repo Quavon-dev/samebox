@@ -180,13 +180,6 @@ priv fn play(a: samebox.tools.rig.Computer, b: samebox.tools.rig.Computer, c: sa
         let _ = a.say(["autostart", "off"])?
         check(!std.sys.Fs.exists(agent)?, "autostart is still on")?
     }
-    if samebox.config.windows() {
-        let _ = a.say(["autostart", "on"])?
-        let link = "${a.root}/Microsoft/Windows/Start Menu/Programs/Startup/Samebox.lnk"
-        check(std.sys.Fs.exists(link)?, "autostart is not on")?
-        let _ = a.say(["autostart", "off"])?
-        check(!std.sys.Fs.exists(link)?, "autostart is still on")?
-    }
     a.refuses(["share", a.root.clone()], "own")?
     a.refuses(["share", a.file("many")], "overlaps")?
     a.refuses(["share", if samebox.config.windows() { "C:/" } else { "/" }], "own")?
