@@ -1,7 +1,7 @@
 name: windows
 on:
   push:
-    branches: [main, windows]
+    branches: [main]
   pull_request:
   workflow_call:
 permissions:
@@ -84,7 +84,8 @@ jobs:
           & $samebox stop; ok
       - if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: dist/samebox-app.exe --shot same window.png
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: window
           path: window.png
