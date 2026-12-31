@@ -36,6 +36,10 @@ test "an offer nobody fetched expires, one that is moving does not" {
     assert x.parcels.len() == 1 && x.parcels.contains(2)
     assert (x.transfers.lookup(1) ?? return).state == "failed" && (x.transfers.lookup(2) ?? return).state == "waiting"
     assert cancel(mut x, 2) && !cancel(mut x, 2) && x.parcels.is_empty()
+    x.parcels.insert(3, samebox.world.Parcel { key: [0u8; 32], until: 100, device: "+phone", load: Load { items: [], sources: [], links: 0 } })
+    list(mut x, samebox.control.Transfer { id: 3, sending: true, state: "moving", name: "n" })
+    expire(mut x, 100)
+    assert (x.transfers.lookup(3) ?? return).why == "the phone stopped answering"
 }
 
 priv fn world() -> samebox.world.World {

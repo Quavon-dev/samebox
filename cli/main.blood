@@ -8,6 +8,8 @@ priv const USAGE: str = "samebox keeps your folders the same on all your compute
   samebox join FOLDER [HOST]        fill FOLDER from another computer; asks for the code
   samebox send FILE...              send files or folders once; shows a code
   samebox get [FOLDER [HOST]]       fetch them on the other computer, into Downloads
+  samebox phone FILE...             send files to a phone that scans the QR code
+  samebox phone                     fetch files from a phone, into Downloads
 
   samebox status                    what is the same and what is on its way
   samebox watch                     live activity
@@ -191,7 +193,7 @@ priv fn typed_code() -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
 
 priv fn progress(t: samebox.control.Transfer) -> str {
     match t.state {
-        "waiting" => if t.sending { "… waiting for the other computer" } else { "… looking for the other computer" },
+        "waiting" => if t.phone && t.with.is_empty() { "… waiting for a phone" } else if t.phone && !t.sending { "… waiting for a choice on the ${t.with}" } else if t.sending { "… waiting for the other computer" } else { "… looking for the other computer" },
         "moving" => "${if t.sending { "↑" } else { "↓" }} ${t.name}, ${size(t.moved)} of ${size(t.bytes)}",
         "placing" => "… putting everything in place",
         "done" => if t.sending { "= ${t.with} has it" } else { "= ${t.name} from ${t.with} is in ${t.path}" },
@@ -200,13 +202,29 @@ priv fn progress(t: samebox.control.Transfer) -> str {
     }
 }
 
+priv fn inked(dark: Vec<bool>, x: u64, y: u64) -> bool { x >= 4 && y >= 4 && x < samebox.qr.SIDE + 4 && y < samebox.qr.SIDE + 4 && dark[(y - 4) * samebox.qr.SIDE + x - 4] }
+
+fn squares(link: str) -> str {
+    let (dark, side) = (samebox.qr.draw(link), samebox.qr.SIDE + 8)
+    let lines: Vec<str> = []
+    for half in 0..(side + 1) / 2 {
+        let line = "\u{1b}[38;5;16;48;5;231m"
+        for x in 0..side {
+            let (above, below) = (inked(dark, x, half * 2), inked(dark, x, half * 2 + 1))
+            line.push(if above && below { "█" } else if above { "▀" } else if below { "▄" } else { " " })
+        }
+        lines.push("$line\u{1b}[0m")
+    }
+    std.text.join(lines, "\n")
+}
+
 priv fn accompany(home: str, id: u64) needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, Wrong } {
     let bell = std.sys.Signals.open([.Int, .Term, .Hup])?
     defer { let _ = try std.sys.Signals.close(move bell) }
     let (last, spoken) = ("", 0u64)
     loop {
         let mine = ask(home, "transfers", "", "", "")?.transfers.filter { t => t.id == id }
-        if mine.is_empty() { fail Wrong { why: "the background service was restarted; if you were receiving, run samebox get again with the same code" } }
+        if mine.is_empty() { fail Wrong { why: "the background service was restarted; start again. samebox get carries on with the same code" } }
         if std.sys.Signals.try_recv(bell)? is .Some(_) { let _: Option<samebox.control.Reply> = try ask(home, "cancel", "", "", "$id") }
         let t = mine[0].clone()
         if t.state == "failed" { fail Wrong { why: t.why } }
@@ -278,6 +296,21 @@ priv fn obey(home: str, args: Vec<str>)
             if t.links > 0 { say("! ${if t.links == 1 { "1 link is" } else { "${t.links} links are" }} left out") }
             say("On the other computer run: samebox get\nor open the Samebox app and choose \"Send or receive\". Then type this code:\n\n  ${r.value}\n\nIt works once, for 10 minutes. Ctrl-C takes it back.")
             accompany(home, t.id)?
+        }
+        "phone" => {
+            need(args, 0, 1000)?
+            let given = ""
+            if args.len() > 1 {
+                let paths: Vec<str> = []
+                for a in args.view_of()[1..args.len()] { paths.push(full(a)?) }
+                given = "${ask(home, "send", "", "", std.json.encode(paths))?.transfers[0].id}"
+            }
+            let r = ask(home, "phone", "", "${samebox.config.user_home()}/Downloads", given) catch {
+                err => { if !given.is_empty() { let _: Option<samebox.control.Reply> = try ask(home, "cancel", "", "", given) }; fail err }
+            }
+            let id = r.transfers[0].id
+            say("${squares(r.links[0])}\n\nScan this with the camera of a phone on the same Wi-Fi, or open:\n\n  ${r.links[0]}\n${if r.links.len() > 1 { "\nIf that does not open, try:\n\n  ${std.text.join(r.links.view_of()[1..r.links.len()].to_vec(), "\n  ")}\n" } else { "" }}\nIt is for one phone, for 10 minutes. Ctrl-C takes it back.")
+            accompany(home, id)?
         }
         "get" => {
             need(args, 0, 2)?

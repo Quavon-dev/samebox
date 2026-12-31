@@ -38,6 +38,12 @@ A pairing code has 60 random bits. Both computers stretch it into a temporary ke
 
 Macs can do this without a shared network. From making the code until the files have arrived or the code has expired, the sender offers itself through Apple's Network framework, which also reaches nearby Macs over Wi-Fi directly. The offer is named after random characters and a mark that only someone with the code can recognize, so the receiver ignores all others. That connection only carries bytes to the service's usual port, so the handshake, the encryption and the checks are the same as on a network.
 
+### With a phone
+
+From showing a QR code until ten minutes after its last use, the service also answers on TCP port 47322 and gives anyone who asks a small page without secrets. The link in the QR code ends with `#` and a key, which the browser keeps to itself. The page derives a new key from it for each request and encrypts names, sizes and contents with ChaCha20-Poly1305. It brings its own implementation, because browsers offer theirs only to pages with a certificate, and a computer at home has none. A request without a valid mark is dropped before its contents are read, and none is accepted twice.
+
+Photos travel in pieces of 4 MB. The computer answers each with how much of the file it has, so a lost answer or a phone that slept carries on at the right place. The files wait in the same hidden folder as other transfers and appear together at the end.
+
 ## How it is tested
 
 Blood passes the disk, the clock, the network and randomness into a function as things it needs. The tests replace the disk with a simulated one that can fail any write, forget everything that was not made permanent and cut the power.
@@ -61,6 +67,7 @@ This runs 3,000 stories of three computers. In each, files are edited, renamed, 
 | `core/node.blood` | one connection between two computers |
 | `core/parcel.blood` | sending files once |
 | `core/air.blood` | direct Wi-Fi between Macs |
+| `core/phone.blood`, `core/page.blood`, `core/qr.blood` | sending with a phone: the service, its page and the QR code |
 | `core/world.blood`, `core/service.blood` | boxes, computers and the background service |
 | `cli/`, `app/` | the command and the window |
 | `tools/` | end-to-end test, benchmark and packager |

@@ -105,3 +105,43 @@ pub fn same(one: Computer, two: Computer, seconds: u64) -> bool needs { std.sys.
     }
     false
 }
+
+pub fn scan(link: str, who: u8, kind: u8, body: [u8]) -> (u8, Vec<u8>) needs { std.sys.Net, std.sys.Random } fails { std.sys.IoError, std.os.Errno, Broken } {
+    let at = std.text.rfind(link, "/#") ?? { fail Broken { why: "no key in $link" } }
+    let port = std.num.parse_u64(link[(std.text.rfind(link, ":") ?? 0) + 1..at]) ?? 0
+    let key = samebox.phone.key(link[at + 2..link.len()])
+    let salt = std.sys.Random.bytes(16)?
+    let nonce: [u8; 12] = [0u8; 12]
+    let plain = std.bytes.Bytes.new()
+    plain.push_byte(kind)
+    for _ in 0..16 { plain.push_byte(who % 16) }
+    for _ in 0..8 { plain.push_byte(who / 16) }
+    plain.push_bytes(body)
+    let sealed = std.bytes.Bytes.new()
+    std.crypto.chacha20_poly1305_seal(samebox.phone.part(key, "ask", salt), nonce, "", plain.view_of(), mut sealed) catch { _ => fail Broken { why: "could not encrypt" } }
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, port.to_u16()), .Some(std.os.Timespec { sec: 5, nsec: 0 }))?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, "POST /${std.enc.hex_str(salt)}${std.enc.hex_str(samebox.phone.part(key, "door", salt))[0..32]} HTTP/1.1\r\nContent-Length: ${sealed.len()}\r\n\r\n")?
+    std.sys.Net.send(fd, sealed.view_of())?
+    let got = std.bytes.Bytes.new()
+    while std.sys.Net.recv_upto(fd, mut got, 1_048_576)? > 0 {}
+    let all = got.view_of()
+    let from: u64 = 0
+    while from + 4 <= all.len && !(all[from] == '\r' && all[from + 1] == '\n' && all[from + 2] == '\r' && all[from + 3] == '\n') { from += 1 }
+    if from + 4 >= all.len { return (0, []) }
+    let open = std.bytes.Bytes.new()
+    std.crypto.chacha20_poly1305_open(samebox.phone.part(key, "answer", salt), nonce, "", all[from + 4..all.len], mut open) catch { _ => fail Broken { why: "the answer to a phone is damaged" } }
+    (open.view_of()[0], open.view_of()[1..open.len()].to_vec())
+}
+
+pub fn stranger(link: str, request: str) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let at = std.text.rfind(link, "/#") ?? 0
+    let port = std.num.parse_u64(link[(std.text.rfind(link, ":") ?? 0) + 1..at]) ?? 0
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, port.to_u16()), .Some(std.os.Timespec { sec: 5, nsec: 0 }))?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, request)?
+    std.sys.Net.shutdown_write(fd)?
+    let got = std.bytes.Bytes.new()
+    while std.sys.Net.recv_upto(fd, mut got, 65536)? > 0 {}
+    std.text.from_utf8_lossy(got.view_of())
+}

@@ -1,0 +1,67 @@
+namespace samebox.phone
+
+test "links put the address of a home network first" {
+    assert links(["100.64.0.2", "172.17.0.1", "10.0.0.2", "192.168.0.12"], 47322, "ab") == ["http://192.168.0.12:47322/#ab", "http://10.0.0.2:47322/#ab", "http://172.17.0.1:47322/#ab", "http://100.64.0.2:47322/#ab"]
+}
+
+test "names from a phone become safe names" {
+    for (given, name) in [("IMG_1.HEIC", "IMG_1.HEIC"), ("../../etc/passwd", "passwd"), ("a\\b\\c.txt", "c.txt"), ("what? <b>.txt", "what_ _b_.txt"), ("con.txt", "_con.txt"), (".samebox", "_.samebox"), ("..", "File"), ("", "File"), ("x/", "File"), ("end. . ", "end"), ("a\nb\u{202e}c", "abc")] {
+        assert clean(given) == name
+    }
+    let long = clean("${std.text.repeat("ü", 400)}.jpeg")
+    assert long.len() <= 200 && long.ends_with("ü.jpeg")
+}
+
+test "photos with the same name are all kept" {
+    let all = named([Given { name: "image.jpg", size: 1, modified: 5 }, Given { name: "Image.jpg", size: 2, modified: -9_000_000_000_000_000_000 }, Given { name: "image.jpg", size: 3, modified: std.i64.MAX }, Given { name: "É.jpg", size: 1, modified: 0 }, Given { name: "é.jpg", size: 1, modified: 0 }])
+    assert [i.path.clone() for i in all] == ["image.jpg", "Image 2.jpg", "image 3.jpg", "É.jpg", "é 2.jpg"]
+    assert all[0].modified == 5_000_000 && all[1].modified == 0 && samebox.parcel.acceptable(all)
+}
+
+test "a request must say its length once and plainly" {
+    assert length("POST / HTTP/1.1\r\nContent-Length: 17\r\n") == .Some(17)
+    assert length("POST / HTTP/1.1\r\n") is .None
+    assert length("POST / HTTP/1.1\r\nContent-Length: 17\r\ncontent-length: 18\r\n") is .None
+    assert length("POST / HTTP/1.1\r\nContent-Length: 17\r\nTransfer-Encoding: chunked\r\n") is .None
+    assert length("POST / HTTP/1.1\r\nContent-Length: -1\r\n") is .None
+    assert length("POST / HTTP/1.1\r\nContent-Length: 18446744073709551616\r\n") is .None
+}
+
+priv fn heard(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, kind: u8, phone: u8, tab: u8, body: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    let message = std.bytes.Bytes.new()
+    message.push_byte(kind)
+    for _ in 0..16 { message.push_byte(phone) }
+    for _ in 0..8 { message.push_byte(tab) }
+    message.push_str(body)
+    try { let _ = respond(w, 1, message.view_of())?; "ok" } catch {
+        Ended { why } => why,
+        Wait { .. } => "wait",
+        samebox.parcel.Stop { why, .. } => why,
+        _ => "failed",
+    }
+}
+
+priv fn until(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>) -> i64 { w.with_mutex { mut x => if x.visits.get_view(1) is .Some(v) { v.until } else { 0 } } }
+
+test "a code belongs to one phone and its newest tab, which change one thing at a time" {
+    let x = samebox.world.World.new(samebox.world.Facts { home: "/h", user: "/u", search: 1, unit: "" }, samebox.config.Config { device: "aaaaaaaaaaaaaaaa", name: "me", boxes: [] }, "5555555555555555")
+    x.visits.insert(1, samebox.world.Visit { key: [0u8; 32], until: 5, sending: false, into: "/none", place: "" })
+    x.transfers.insert(1, samebox.control.Transfer { id: 1, sending: false, state: "waiting", name: "", phone: true })
+    let w = std.sync.Shared.new_mutex<samebox.world.World>(move x)
+    defer std.sync.Shared.release_mutex(move w)
+    provide { std.sys.Host } {
+        assert heard(w, 'L', 1, 1, "[]").contains("did not understand") && heard(w, 'H', 1, 1, "nonsense").contains("did not understand")
+        assert until(w) == 5
+        assert heard(w, 'H', 1, 1, "{\"name\":\"iPhone\"}") == "ok" && until(w) > 5
+        w.with_mutex { mut x => alter(mut x, 1) { mut v => v.until = 5 } }
+        for kind in std.bytes.of_str("HLCEGD") { assert heard(w, kind, 2, 1, "{\"name\":\"b\"}") == "Another phone is already using this code." }
+        let late: Option<Vec<u8>> = try { greet(w, 1, "another", "tab", Hello { name: "b" })? }
+        assert late is .None && until(w) == 5
+        assert heard(w, 'H', 1, 2, "{\"name\":\"iPhone\"}") == "ok"
+        for kind in std.bytes.of_str("LCE") { assert heard(w, kind, 1, 1, "") == "This goes on in a newer tab." }
+        w.with_mutex { mut x => alter(mut x, 1) { mut v => v.busy = true } }
+        for kind in std.bytes.of_str("LCE") { assert heard(w, kind, 1, 2, "") == "wait" }
+        w.with_mutex { mut x => alter(mut x, 1) { mut v => v.busy = false } }
+        assert heard(w, 'C', 1, 2, "").contains("did not understand") && heard(w, 'C', 1, 2, "").contains("did not understand")
+    }
+}

@@ -374,6 +374,90 @@ priv fn hand_over(d: samebox.tools.rig.Computer, e: samebox.tools.rig.Computer, 
     }
 }
 
+priv fn place(index: u64, at: u64, piece: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u64_le(index)
+    out.push_u64_le(at)
+    out.push_bytes(piece)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn told(link: str, who: u8, kind: u8, body: [u8], sign: u8, with: str) needs { std.sys.Net, std.sys.Random } fails { std.sys.IoError, std.os.Errno, samebox.tools.rig.Broken } {
+    let (got, answer) = samebox.tools.rig.scan(link, who, kind, body)?
+    let words = std.text.from_utf8_lossy(answer)
+    check(got == sign && words.contains(with), "a phone should hear \"$with\" but heard: $got $words")?
+}
+
+priv fn by_phone(d: samebox.tools.rig.Computer)
+    needs { std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.os.Errno, samebox.tools.rig.Broken } {
+    say("a phone sends photos after scanning a code")
+    let into = "${d.root}/photos"
+    std.sys.Fs.make_dir_all(into)?
+    write("$into/image.jpg", "mine")?
+    let asked = d.ask("phone", "", into, "")?
+    let (link, id) = (asked.links[0].clone(), asked.transfers[0].id)
+    let photo = noise(3 << 20)?
+    for path in ["é${std.text.repeat("a", 63)}", "/é${std.text.repeat("a", 62)}", "/${std.text.repeat("0", 64)}", "", "é"] {
+        for more in ["", "Content-Length: 99999999999999999999\r\n", "Content-Length: 18446744073709551615\r\n", "é: é\r\n"] { let _ = samebox.tools.rig.stranger(link, "POST $path HTTP/1.1\r\n$more\r\n")? }
+        let _ = samebox.tools.rig.stranger(link, "$path\r\n\r\n")?
+    }
+    check(samebox.tools.rig.stranger(link, "GET / HTTP/1.1\r\n\r\n")?.contains("<title>Samebox</title>"), "a stranger's request stopped the page")?
+    told(link, 1, 'C', place(0, 0, "x"), 'X', "did not understand")?
+    told(link, 1, 'H', "{\"name\":\"iPhone\"}", 'K', "\"sending\":false")?
+    told(link, 2, 'H', "{\"name\":\"iPhone\"}", 'X', "Another phone")?
+    told(link, 2, 'L', "[]", 'X', "Another phone")?
+    told(link, 1, 'L', "[{\"name\":\"image.jpg\",\"size\":${photo.len()},\"modified\":1700000000000},{\"name\":\"../image.jpg\",\"size\":0,\"modified\":0}]", 'K', "")?
+    told(link, 1, 'E', "", 'X', "did not understand")?
+    told(link, 1, 'C', place(0, 5, "x"), 'X', "did not understand")?
+    told(link, 1, 'C', place(2, 0, "x"), 'X', "did not understand")?
+    let half = photo.len() / 2
+    told(link, 1, 'C', place(0, 0, photo.view_of()[0..half]), 'K', "$half")?
+    told(link, 1, 'C', place(0, 0, photo.view_of()[0..half]), 'K', "$half")?
+    check(transfer(d, id)?.moved == half, "a repeated piece was counted twice")?
+    told(link, 1, 'C', place(0, half, photo), 'X', "did not understand")?
+    told(link, 1, 'C', place(0, half, photo.view_of()[half..photo.len()]), 'K', "${photo.len()}")?
+    told(link, 17, 'H', "{\"name\":\"iPhone\"}", 'K', "\"sending\":false")?
+    told(link, 1, 'C', place(1, 0, ""), 'X', "newer tab")?
+    told(link, 17, 'E', "", 'K', "")?
+    told(link, 17, 'E', "", 'K', "")?
+    check(transfer(d, id)?.state == "done" && transfer(d, id)?.with == "iPhone", "the photos did not arrive")?
+    check(text("$into/image.jpg") == "mine" && samebox.store.hash(std.sys.Fs.read("$into/image 2.jpg")?) == samebox.store.hash(photo), "a photo was overwritten or arrived different")?
+    check(std.sys.Fs.list(into)?.len() == 3, "a phone left something behind")?
+    told("${link[0..link.len() - 1]}${if link.ends_with("0") { "1" } else { "0" }}", 1, 'H', "{}", 0, "")?
+
+    say("a phone fetches files, and only one can")
+    std.sys.Fs.make_dir_all("${d.root}/shots/Trip/empty")?
+    std.sys.Fs.write_atomic("${d.root}/shots/Trip/photo.jpg", photo)?
+    write("${d.root}/shots/note.txt", "read me")?
+    let gone = offer(d, ["${d.root}/shots/Trip", "${d.root}/shots/note.txt"])?.transfers[0].id
+    let out = d.ask("phone", "", "", "$gone")?.links[0].clone()
+    told(out, 1, 'H', "{\"name\":\"Android phone\"}", 'K', "\"Trip/photo.jpg\"")?
+    told(out, 2, 'H', "{\"name\":\"iPhone\"}", 'X', "Another phone")?
+    let (sign, first) = samebox.tools.rig.scan(out, 1, 'G', place(0, 0, ""))?
+    check(sign == 'K' && samebox.store.hash(first) == samebox.store.hash(photo), "a phone got a different photo")?
+    told(out, 2, 'G', place(0, 0, ""), 'X', "Another phone")?
+    told(out, 2, 'D', place(0, 0, ""), 'X', "Another phone")?
+    told(out, 1, 'G', place(1, 0, ""), 'K', "read me")?
+    told(out, 1, 'G', place(2, 0, ""), 'X', "did not understand")?
+    told(out, 1, 'D', place(0, 0, ""), 'K', "")?
+    check(transfer(d, gone)?.state == "moving", "a phone was done too early")?
+    told(out, 1, 'D', place(1, 0, ""), 'K', "")?
+    check(transfer(d, gone)?.state == "done", "the computer does not know that the phone has everything")?
+    told(out, 1, 'G', place(1, 0, ""), 'X', "This is over")?
+
+    say("taking a code for a phone back leaves nothing behind")
+    let back = d.ask("phone", "", into, "")?
+    let (again, stopped) = (back.links[0].clone(), back.transfers[0].id)
+    told(again, 1, 'H', "{\"name\":\"iPhone\"}", 'K', "")?
+    told(again, 1, 'L', "[{\"name\":\"film.mov\",\"size\":100,\"modified\":0}]", 'K', "")?
+    told(again, 1, 'C', place(0, 0, "half"), 'K', "4")?
+    check(std.sys.Fs.list(into)?.len() == 4, "the film is not kept aside")?
+    let _ = d.ask("cancel", "", "", "$stopped")?
+    told(again, 1, 'C', place(0, 4, "more"), 'X', "cancelled")?
+    for _ in 0..150 { if std.sys.Fs.list(into)?.len() == 3 { break }; std.sys.Clock.sleep(std.time.millis(20)) }
+    check(std.sys.Fs.list(into)?.len() == 3, "a cancelled phone left something behind")?
+}
+
 priv fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("- $line\n") }
 
 priv fn kill(c: samebox.tools.rig.Computer) needs { std.sys.Process } fails { std.sys.IoError, samebox.tools.rig.Broken } {
@@ -395,7 +479,7 @@ pub fn main() -> u8 {
         ]
         let why = ""
         for part in 0..2u64 {
-            let wrong = try { for c in all { std.sys.Fs.make_dir_all(c.root)? }; if part == 0 { meet(all[3], all[4])?; hand_over(all[4], all[3], all[0])? } else if args.len() == 2 { play(all[0], all[1], all[2])? }; "" } catch {
+            let wrong = try { for c in all { std.sys.Fs.make_dir_all(c.root)? }; if part == 0 { meet(all[3], all[4])?; hand_over(all[4], all[3], all[0])?; by_phone(all[3])? } else if args.len() == 2 { play(all[0], all[1], all[2])? }; "" } catch {
                 samebox.tools.rig.Broken { why } => why,
                 std.sys.IoError { path, kind } => "$path: ${kind.message()}",
                 std.os.Errno { .. } => "no random numbers",

@@ -137,6 +137,16 @@ priv fn welcome(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, guests:
     }
 }
 
+priv fn answer_phones(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, phones: std.sync.Channel<std.os.Fd>)
+    needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.tasks.Tasks } {
+    loop {
+        match (try phones.recv()) {
+            .Ok(fd) => { samebox.phone.attend(w, fd); std.sys.Net.close_quiet(move fd) }
+            .Err(_) => return,
+        }
+    }
+}
+
 priv fn call_out(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, calls: std.sync.Channel<samebox.node.Target>)
     needs { std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     loop {
@@ -460,6 +470,23 @@ priv fn send(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, text: str,
     r.transfers = [t]
 }
 
+priv fn phone(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, path: str, text: str, mut r: samebox.control.Reply)
+    needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { No, std.sys.IoError, std.os.Errno } {
+    let given = std.num.parse_u64(text) ?? 0
+    let into = if given > 0 { "" } else { landing(w, path)? }
+    let id = if given > 0 { given } else { fresh_ticket(w) }
+    if given == 0 {
+        let t = samebox.control.Transfer { id, sending: false, state: "waiting", name: "", phone: true }
+        w.with_mutex { mut x => samebox.parcel.list(mut x, t) }
+    }
+    r.links = try { samebox.phone.invite(w, id, into)? } catch {
+        samebox.phone.No { why } => { if given == 0 { w.with_mutex { mut x => let _ = x.transfers.remove(id) } }; fail No { why } }
+        _ => ?,
+    }
+    r.until = wall() + samebox.parcel.CODE_TIME
+    r.transfers = w.with_mutex { mut x => if x.transfers.lookup(id) is .Some(t) { [t] } else { [] } }
+}
+
 fn same_folder(one: str, two: str) -> bool needs { std.sys.Fs } {
     let (left, right): (Option<std.sys.Stat>, Option<std.sys.Stat>) = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(one)), try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(two)))
     if left is .Some(l) { if right is .Some(r) { return l.inode == r.inode && l.inode_hi == r.inode_hi && l.dev == r.dev } }
@@ -476,21 +503,26 @@ fn within(inner: str, outer: str) -> bool needs { std.sys.Fs } {
     }
 }
 
-priv fn get(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, errands: std.sync.Channel<samebox.parcel.Errand>, folder: str, text: str, mut r: samebox.control.Reply)
-    needs { std.sys.Fs } fails { No, std.sys.IoError } {
-    let (code, address) = split_code(text)
-    let key = samebox.parcel.key(code) catch { samebox.session.Refused { why } => fail No { why } }
+priv fn landing(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, folder: str) -> str needs { std.sys.Fs } fails { No, std.sys.IoError } {
     if !samebox.config.is_full(folder) { fail No { why: "give the full path of a folder" } }
     if !std.sys.Fs.exists(folder)? { std.sys.Fs.make_dir_all(folder)? }
     let into = samebox.config.slashes(std.sys.Fs.resolve(folder)?)
     if !(std.sys.Fs.stat(into)?.kind is .Dir) { fail No { why: "$into is not a folder" } }
     let (home, user) = w.with_mutex { mut x => (x.facts.home.clone(), x.facts.user.clone()) }
     if same_folder(into, user) || within(into, home) || within(home, into) { fail No { why: "choose a folder like Downloads, not your whole home folder" } }
+    into
+}
+
+priv fn get(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, errands: std.sync.Channel<samebox.parcel.Errand>, folder: str, text: str, mut r: samebox.control.Reply)
+    needs { std.sys.Fs } fails { No, std.sys.IoError } {
+    let (code, address) = split_code(text)
+    let key = samebox.parcel.key(code) catch { samebox.session.Refused { why } => fail No { why } }
+    let into = landing(w, folder)?
     let t = samebox.control.Transfer { id: fresh_ticket(w), sending: false, state: "waiting", name: "" }
     let mark = samebox.parcel.note_name(key, into)
     let trouble = w.with_mutex { mut x =>
         if x.seeking.contains(key) || x.receiving.contains(mark) { return "this code is already being used here" }
-        let arriving = x.transfers.values().filter { o => !o.sending && !o.over() }
+        let arriving = x.transfers.values().filter { o => !o.sending && !o.phone && !o.over() }
         if arriving.len() >= ERRANDS { return "$ERRANDS things are already arriving; wait for one to finish" }
         samebox.parcel.list(mut x, t)
         let _ = x.receiving.insert(mark.clone())
@@ -525,6 +557,7 @@ priv fn obey(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, errands: s
             return
         }
         "send" => { send(w, a.value, mut r)?; return }
+        "phone" => { phone(w, a.path, a.value, mut r)?; return }
         "get" => { get(w, errands, a.path, a.value, mut r)?; return }
         "transfers" => { r.transfers = w.with_mutex { mut x => x.transfers.values() }; return }
         "cancel" => {
@@ -748,6 +781,8 @@ pub fn run(home: str)
     defer std.sync.Channel.release(move errands)
     let guests = std.sync.Channel.new<std.os.Fd>(CALLERS)
     defer std.sync.Channel.close_drain(move guests) { move fd => std.sys.Net.close_quiet(move fd) }
+    let phones = std.sync.Channel.new<std.os.Fd>(2 * samebox.phone.DESKS)
+    defer std.sync.Channel.close_drain(move phones) { move fd => std.sys.Net.close_quiet(move fd) }
     let asks = std.sync.Channel.new<std.os.Fd>(16)
     defer std.sync.Channel.close_drain(move asks) { move fd => std.sys.Net.close_quiet(move fd) }
     scope {
@@ -757,6 +792,8 @@ pub fn run(home: str)
         for _ in 0..DIALERS { helpers.push_linear(fork { call_out(w, calls) }) }
         for _ in 0..4 { helpers.push_linear(fork { attend(w, asks, errands) }) }
         for _ in 0..ERRANDS { helpers.push_linear(fork { run_errands(w, errands) }) }
+        for _ in 0..samebox.phone.DESKS { helpers.push_linear(fork { answer_phones(w, phones) }) }
+        helpers.push_linear(fork { samebox.phone.host(w, phones) })
         helpers.push_linear(fork { admit(w, door, guests) })
         helpers.push_linear(fork { admit(w, desk, asks) })
         helpers.push_linear(fork { shout(w) })
@@ -776,6 +813,7 @@ pub fn run(home: str)
         calls.close()
         errands.close()
         guests.close()
+        phones.close()
         asks.close()
         Vec.drain_with<std.tasks.Task<(), std.tasks.NoError>>(move helpers) { move t => t.cancel() }
     }

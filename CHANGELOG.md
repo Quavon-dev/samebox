@@ -4,6 +4,7 @@
 
 - Send files or folders once to another computer on your network without sharing a box: choose "Send or receive" in the app, or use `samebox send` and `samebox get`. On a Mac the app also hands files to AirDrop
 - Two Macs can send to each other over Wi-Fi without a shared network, router or internet
+- Send files to a phone and get photos from it by scanning a QR code; the phone needs no app. In a terminal: `samebox phone`
 
 ## 1.0.0
 

@@ -113,7 +113,7 @@ pub fn plain(name: str) -> str { let text = short(name, 60); if text.is_empty() 
 
 pub fn sentence(text: str) -> str { let said = short(text, 300); if said.is_empty() { "the other computer stopped" } else { said } }
 
-priv fn short(name: str, most: u64) -> str {
+fn short(name: str, most: u64) -> str {
     let out = std.bytes.Bytes.new()
     let cut = name.trim()
     let (at, end): (u64, u64) = (0, cut.floor_char_boundary(std.num.min(most, cut.len())))

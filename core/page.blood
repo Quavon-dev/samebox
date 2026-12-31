@@ -1,0 +1,326 @@
+namespace samebox.phone
+
+const PAGE: str = r##"<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Samebox</title>
+<style>
+:root { color-scheme: light dark; --paper: #f6f5f1; --card: #fff; --ink: #1d1d1b; --soft: #6b6a64; --line: #dddbd3; --brand: #d91c36; --on: #fff; --warn: #b3341f }
+@media (prefers-color-scheme: dark) { :root { --paper: #171716; --card: #232321; --ink: #f1f0ea; --soft: #a3a198; --line: #3a3935; --brand: #d91c36; --on: #fff; --warn: #ff9a86 } }
+* { box-sizing: border-box }
+body { margin: 0; min-height: 100vh; background: var(--paper); color: var(--ink); font: 17px/1.45 system-ui, sans-serif }
+main { max-width: 30rem; margin: 0 auto; padding: 3.5rem 1.25rem 2rem }
+h1 { margin: 0 0 .4rem; font-size: 1.75rem; line-height: 1.2; overflow-wrap: anywhere }
+p { margin: 0 0 1.25rem; color: var(--soft); overflow-wrap: anywhere }
+p.warn { color: var(--warn) }
+label, .button { display: block; width: 100%; padding: .95rem 1rem; border: 0; border-radius: .8rem; background: var(--brand); color: var(--on); font: inherit; font-weight: 600; text-align: center; text-decoration: none; cursor: pointer }
+label:focus-within, .button:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px }
+label { position: relative }
+input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer }
+progress { width: 100%; height: .5rem; accent-color: var(--brand) }
+ul { list-style: none; margin: 0; padding: 0 }
+li { margin-bottom: .75rem; padding: 1rem; border: 1px solid var(--line); border-radius: .8rem; background: var(--card) }
+li b { display: block; font-weight: 600; overflow-wrap: anywhere }
+li span { display: block; margin-bottom: .75rem; color: var(--soft); font-size: .9rem }
+li img { display: block; max-width: 100%; margin-bottom: .75rem; border-radius: .4rem }
+[hidden] { display: none }
+</style>
+<main>
+<h1 id="title">One moment…</h1>
+<p id="words" role="status"></p>
+<label id="choose" hidden>Choose photos or files<input id="files" type="file" multiple></label>
+<progress id="bar" max="1" value="0" aria-label="Progress" hidden></progress>
+<ul id="list"></ul>
+</main>
+<script>
+'use strict'
+const PIECE = 4194304, SMALL = 209715200
+const $ = id => document.getElementById(id)
+const text = new TextEncoder(), untext = new TextDecoder()
+const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
+const unhex = word => Uint8Array.from(word.match(/../g) || [], two => parseInt(two, 16))
+const wait = time => new Promise(go => setTimeout(go, time))
+const size = n => { for (const [unit, name] of [[1e9, 'GB'], [1e6, 'MB'], [1e3, 'kB']]) if (n >= unit) return (n / unit).toFixed(1) + ' ' + name; return n + ' bytes' }
+
+const START = [], ROUND = []
+for (let n = 2; ROUND.length < 64; n++) {
+  let prime = true
+  for (let d = 2; d * d <= n; d++) if (n % d === 0) prime = false
+  if (!prime) continue
+  if (START.length < 8) START.push(Math.sqrt(n) * 4294967296 | 0)
+  ROUND.push(Math.cbrt(n) * 4294967296 | 0)
+}
+
+function join(...parts) {
+  const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0))
+  let at = 0
+  for (const part of parts) { out.set(part, at); at += part.length }
+  return out
+}
+
+function sha256(bytes) {
+  const all = new Uint8Array((bytes.length + 72 >> 6) << 6), view = new DataView(all.buffer)
+  all.set(bytes)
+  all[bytes.length] = 128
+  view.setUint32(all.length - 4, bytes.length * 8)
+  const state = START.slice(), w = new Int32Array(64)
+  const turn = (x, n) => x >>> n | x << 32 - n
+  for (let at = 0; at < all.length; at += 64) {
+    for (let i = 0; i < 64; i++) {
+      if (i < 16) { w[i] = view.getInt32(at + i * 4); continue }
+      const x = w[i - 15], y = w[i - 2]
+      w[i] = w[i - 16] + w[i - 7] + (turn(x, 7) ^ turn(x, 18) ^ x >>> 3) + (turn(y, 17) ^ turn(y, 19) ^ y >>> 10) | 0
+    }
+    let [a, b, c, d, e, f, g, h] = state
+    for (let i = 0; i < 64; i++) {
+      const one = h + (turn(e, 6) ^ turn(e, 11) ^ turn(e, 25)) + (e & f ^ ~e & g) + ROUND[i] + w[i] | 0
+      const two = (turn(a, 2) ^ turn(a, 13) ^ turn(a, 22)) + (a & b ^ a & c ^ b & c) | 0
+      h = g; g = f; f = e; e = d + one | 0; d = c; c = b; b = a; a = one + two | 0
+    }
+    ;[a, b, c, d, e, f, g, h].forEach((x, i) => { state[i] = state[i] + x | 0 })
+  }
+  const out = new DataView(new ArrayBuffer(32))
+  state.forEach((x, i) => out.setInt32(i * 4, x))
+  return new Uint8Array(out.buffer)
+}
+
+function hmac(key, word, more) {
+  const block = new Uint8Array(64)
+  block.set(key)
+  return sha256(join(block.map(b => b ^ 92), sha256(join(block.map(b => b ^ 54), text.encode(word), more))))
+}
+
+function stir(key, bytes) {
+  const words = new Uint32Array(bytes.buffer), k = new Uint32Array(key.slice().buffer), s = new Int32Array(16)
+  const quarter = (a, b, c, d) => {
+    let x = s[a], y = s[b], z = s[c], w = s[d]
+    x = x + y | 0; w ^= x; w = w << 16 | w >>> 16
+    z = z + w | 0; y ^= z; y = y << 12 | y >>> 20
+    x = x + y | 0; w ^= x; w = w << 8 | w >>> 24
+    z = z + w | 0; y ^= z; y = y << 7 | y >>> 25
+    s[a] = x; s[b] = y; s[c] = z; s[d] = w
+  }
+  const first = Int32Array.of(0x61707865, 0x3320646e, 0x79622d32, 0x6b206574, ...k, 0, 0, 0, 0)
+  for (let at = 0; at < words.length; at += 16) {
+    first[12] = at / 16
+    s.set(first)
+    for (let i = 0; i < 10; i++) {
+      quarter(0, 4, 8, 12); quarter(1, 5, 9, 13); quarter(2, 6, 10, 14); quarter(3, 7, 11, 15)
+      quarter(0, 5, 10, 15); quarter(1, 6, 11, 12); quarter(2, 7, 8, 13); quarter(3, 4, 9, 14)
+    }
+    for (let i = 0; i < 16; i++) words[at + i] ^= s[i] + first[i]
+  }
+}
+
+function seal_mark(key, bytes) {
+  const M = 4194303, view = new DataView(key.slice().buffer)
+  const limbs = (a, b, c, d) => [a & M, (a >>> 22 | b << 10) & M, (b >>> 12 | c << 20) & M, c >>> 2 & M, (c >>> 24 | d << 8) & M, d >>> 14]
+  const word = at => view.getUint32(at, true)
+  const r = limbs(word(0) & 0x0fffffff, word(4) & 0x0ffffffc, word(8) & 0x0ffffffc, word(12) & 0x0ffffffc)
+  const [r0, r1, r2, r3, r4, r5] = r, [, s1, s2, s3, s4, s5] = r.map(x => x * 20)
+  let [h0, h1, h2, h3, h4, h5] = [0, 0, 0, 0, 0, 0]
+  const take = (a, b, c, d) => {
+    h0 += a & M; h1 += (a >>> 22 | b << 10) & M; h2 += (b >>> 12 | c << 20) & M; h3 += c >>> 2 & M; h4 += (c >>> 24 | d << 8) & M; h5 += (d >>> 14) + 262144
+    let t0 = h0 * r0 + h1 * s5 + h2 * s4 + h3 * s3 + h4 * s2 + h5 * s1
+    let t1 = h0 * r1 + h1 * r0 + h2 * s5 + h3 * s4 + h4 * s3 + h5 * s2
+    let t2 = h0 * r2 + h1 * r1 + h2 * r0 + h3 * s5 + h4 * s4 + h5 * s3
+    let t3 = h0 * r3 + h1 * r2 + h2 * r1 + h3 * r0 + h4 * s5 + h5 * s4
+    let t4 = h0 * r4 + h1 * r3 + h2 * r2 + h3 * r1 + h4 * r0 + h5 * s5
+    let t5 = h0 * r5 + h1 * r4 + h2 * r3 + h3 * r2 + h4 * r1 + h5 * r0
+    let c1 = Math.floor(t0 / 4194304); t0 -= c1 * 4194304; t1 += c1
+    c1 = Math.floor(t1 / 4194304); h1 = t1 - c1 * 4194304; t2 += c1
+    c1 = Math.floor(t2 / 4194304); h2 = t2 - c1 * 4194304; t3 += c1
+    c1 = Math.floor(t3 / 4194304); h3 = t3 - c1 * 4194304; t4 += c1
+    c1 = Math.floor(t4 / 4194304); h4 = t4 - c1 * 4194304; t5 += c1
+    c1 = Math.floor(t5 / 4194304); h5 = t5 - c1 * 4194304; t0 += c1 * 20
+    c1 = Math.floor(t0 / 4194304); h0 = t0 - c1 * 4194304; h1 += c1
+  }
+  const words = new Uint32Array(bytes.buffer, 0, Math.ceil(bytes.length / 16) * 4)
+  for (let at = 0; at < words.length; at += 4) take(words[at], words[at + 1], words[at + 2], words[at + 3])
+  take(0, 0, bytes.length, 0)
+  let sum = [h0, h1, h2, h3, h4, h5].reduceRight((all, x) => (all << 22n) + BigInt(x), 0n) % ((1n << 130n) - 5n)
+  for (let i = 0; i < 4; i++) sum += BigInt(word(16 + i * 4)) << BigInt(32 * i)
+  return Uint8Array.from({ length: 16 }, (_, i) => Number(sum >> BigInt(8 * i) & 255n))
+}
+
+function lock(key, parts, length) {
+  const room = new Uint8Array(64 + Math.ceil(length / 64) * 64)
+  let at = 64
+  for (const part of parts) { room.set(part, at); at += part.length }
+  stir(key, room)
+  const mark_key = room.slice(0, 32), sealed = room.slice(64)
+  sealed.fill(0, length)
+  return { sealed, mark: seal_mark(mark_key, new Uint8Array(sealed.buffer, 0, length)) }
+}
+
+function seal(key, ...parts) {
+  const length = parts.reduce((sum, part) => sum + part.length, 0), { sealed, mark } = lock(key, parts, length)
+  return join(sealed.subarray(0, length), mark)
+}
+
+function open(key, bytes) {
+  const length = bytes.length - 16
+  if (length < 0) return null
+  const padded = new Uint8Array(Math.ceil(length / 16) * 16)
+  padded.set(bytes.subarray(0, length))
+  const plain = lock(key, [padded.subarray(0, length)], length).sealed.subarray(0, length)
+  const first = new Uint8Array(64)
+  stir(key, first)
+  const mark = seal_mark(first.slice(0, 32), new Uint8Array(padded.buffer, 0, length))
+  let wrong = 0
+  for (let i = 0; i < 16; i++) wrong |= mark[i] ^ bytes[length + i]
+  return wrong ? null : plain
+}
+
+class Over extends Error {}
+const none = new Uint8Array(0)
+const me = phone(), tab = crypto.getRandomValues(new Uint8Array(8))
+const secret = hmac(unhex(location.hash.slice(1)), 'samebox phone v1', none)
+let steady = ''
+
+function show(title, words, warn) {
+  $('title').textContent = title
+  $('words').textContent = words || ''
+  $('words').className = warn ? 'warn' : ''
+}
+
+async function once(kind, parts) {
+  const salt = crypto.getRandomValues(new Uint8Array(16)), mark = hmac(secret, 'door', salt).slice(0, 16), stop = new AbortController()
+  const timer = setTimeout(() => stop.abort(), kind === 'E' ? 180000 : 60000)
+  try {
+    const answer = await fetch('/' + hex(salt) + hex(mark), { method: 'POST', body: seal(hmac(secret, 'ask', salt), text.encode(kind), me, tab, ...parts), signal: stop.signal, cache: 'no-store' })
+    if (answer.status === 410) throw new Over('This code is no longer valid. Show a new one on the computer.')
+    const plain = open(hmac(secret, 'answer', salt), new Uint8Array(await answer.arrayBuffer()))
+    if (!plain) throw new Error('damaged')
+    if (plain[0] === 88) throw new Over(untext.decode(plain.subarray(1)))
+    return plain[0] === 87 ? null : plain.subarray(1)
+  } finally { clearTimeout(timer) }
+}
+
+async function ask(kind, ...parts) {
+  for (let turn = 0; ; turn++) {
+    try {
+      const got = await once(kind, parts)
+      if (turn > 2) $('words').textContent = steady
+      if (got) return got
+    } catch (e) {
+      if (e instanceof Over) throw e
+      if (turn === 2) $('words').textContent = 'The computer does not answer. Either this code is over, or this phone is not on the same Wi-Fi. Trying again…'
+    }
+    await wait(Math.min(3000, 300 * (turn + 1)))
+  }
+}
+
+const tell = async (kind, thing) => JSON.parse(untext.decode(await ask(kind, text.encode(JSON.stringify(thing)))))
+const place = (index, at) => { const out = new DataView(new ArrayBuffer(16)); out.setUint32(0, index, true); out.setUint32(8, at % 4294967296, true); out.setUint32(12, Math.floor(at / 4294967296), true); return new Uint8Array(out.buffer) }
+
+async function give(name, files) {
+  $('choose').hidden = true
+  $('bar').hidden = false
+  steady = 'Keep this page open.'
+  show('Sending to ' + name, steady)
+  const total = files.reduce((sum, file) => sum + file.size, 0)
+  let sent = 0
+  await tell('L', files.map(file => ({ name: file.name, size: file.size, modified: file.lastModified })))
+  for (let index = 0; index < files.length; index++) {
+    const file = files[index]
+    for (let at = 0; at < file.size;) {
+      const piece = await file.slice(at, at + PIECE).arrayBuffer().catch(() => null)
+      if (!piece || !piece.byteLength) return ask('Q', text.encode(file.name))
+      const next = JSON.parse(untext.decode(await ask('C', place(index, at), new Uint8Array(piece)))).at
+      sent += next - at
+      at = next
+      $('bar').value = sent / total
+    }
+  }
+  await ask('E')
+  $('bar').hidden = true
+  show('Done', (files.length === 1 ? files[0].name + ' is' : files.length + ' files are') + ' on ' + name + '. You can close this page.')
+}
+
+function kind_of(name) {
+  const end = name.slice(name.lastIndexOf('.') + 1).toLowerCase()
+  return { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', heic: 'image/heic', webp: 'image/webp' }[end] || 'application/octet-stream'
+}
+
+async function get(index, item, words, button) {
+  button.hidden = true
+  const bar = document.createElement('progress')
+  bar.max = 1
+  bar.value = 0
+  bar.setAttribute('aria-label', item.path)
+  words.after(bar)
+  const parts = []
+  for (let at = 0; at < item.size;) {
+    const piece = await ask('G', place(index, at))
+    parts.push(new Blob([piece]))
+    at += piece.length
+    bar.value = at / item.size
+  }
+  const type = kind_of(item.path), link = document.createElement('a')
+  link.href = URL.createObjectURL(new Blob(parts, { type }))
+  link.download = item.path.slice(item.path.lastIndexOf('/') + 1)
+  link.className = 'button'
+  link.textContent = 'Save'
+  await ask('D', place(index, item.size))
+  bar.remove()
+  if (type.startsWith('image/')) {
+    const picture = document.createElement('img')
+    picture.alt = ''
+    picture.onerror = () => picture.remove()
+    picture.src = link.href
+    words.after(picture)
+    words.textContent = size(item.size) + '. Hold the picture to add it to your photos.'
+  }
+  button.replaceWith(link)
+}
+
+let queue = Promise.resolve()
+const failed = e => {
+  $('bar').hidden = true
+  $('choose').hidden = true
+  for (const left of document.querySelectorAll('li progress, li button')) left.remove()
+  show(e instanceof Over ? 'Stopped' : 'Something went wrong', e.message[0].toUpperCase() + e.message.slice(1), true)
+}
+const then = job => { queue = queue.then(job); queue.catch(failed) }
+
+function list(name, items) {
+  const total = items.reduce((sum, item) => sum + item.size, 0)
+  steady = 'Keep this page open until everything you want is saved.'
+  show('From ' + name, steady)
+  items.forEach((item, index) => {
+    const row = document.createElement('li'), title = document.createElement('b'), words = document.createElement('span'), button = document.createElement('button')
+    title.textContent = item.path
+    words.textContent = size(item.size)
+    button.className = 'button'
+    button.textContent = 'Get'
+    row.append(title, words, button)
+    $('list').append(row)
+    const go = () => { button.disabled = true; then(() => get(index, item, words, button)) }
+    if (total <= SMALL) go(); else button.onclick = go
+  })
+}
+
+function phone() {
+  const fresh = crypto.getRandomValues(new Uint8Array(16))
+  try {
+    if (!localStorage.getItem('phone')) localStorage.setItem('phone', hex(fresh))
+    return unhex(localStorage.getItem('phone'))
+  } catch { return fresh }
+}
+
+const on = /iPhone/.test(navigator.userAgent) ? 'iPhone' : /iPad/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1) ? 'iPad' : /Android/.test(navigator.userAgent) ? 'Android phone' : 'Phone'
+$('files').onchange = e => { const files = Array.from(e.target.files); if (files.length) then(() => give($('title').dataset.name, files)) }
+onhashchange = () => location.reload()
+then(async () => {
+  const hello = await tell('H', { name: on })
+  if (hello.sending) return list(hello.name, hello.items)
+  $('title').dataset.name = hello.name
+  steady = 'They go straight to that computer, encrypted.'
+  show('Send to ' + hello.name, steady)
+  $('choose').hidden = false
+})
+</script>
+</html>
+"##

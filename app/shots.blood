@@ -1,8 +1,8 @@
 namespace samebox.app
 
-const SHOTS: [str; 21] = [
+const SHOTS: [str; 22] = [
     "first", "same", "syncing", "history", "conflict", "pair", "settings", "paused", "error"
-    "alone", "many", "create", "join", "linked", "stop", "key", "computer", "lost", "loading", "send", "offer"
+    "alone", "many", "create", "join", "linked", "stop", "key", "computer", "lost", "loading", "send", "offer", "phone"
 ]
 
 priv const NOW: i64 = 1_800_000_000
@@ -115,7 +115,7 @@ fn sample(name: str) -> Model {
             m.sheet = .Linked
             m.linked = "Studio"
         }
-        "send" | "offer" => {
+        "send" | "offer" | "phone" => {
             m.page = .Send
             m.transfers = [
                 samebox.control.Transfer { id: 4, sending: true, state: "waiting", name: "Contracts", files: 12, bytes: 9_400_000 },
@@ -124,7 +124,8 @@ fn sample(name: str) -> Model {
                 samebox.control.Transfer { id: 1, sending: false, state: "failed", name: "", why: "the other computer was not found; check that both are on the same network" },
             ]
             m.offers.insert(4, Offer { code: "k7qp-3m9x-tw4c", until: NOW + 581 })
-            if name == "offer" { show_code(mut m, 4) } else { m.problem = "The code has 12 letters and digits." }
+            if name == "phone" { m.offers.insert(4, Offer { code: "k7qp-3m9x-tw4c", until: NOW + 581, links: ["http://192.168.0.12:47322/#00112233445566778899aabbccddeeff", "http://10.0.0.2:47322/#00112233445566778899aabbccddeeff"] }) }
+            if name != "send" { show_code(mut m, 4) } else { m.problem = "The code has 12 letters and digits." }
         }
         "stop" => m.sheet = .Forget
         "key" => m.sheet = .Reset

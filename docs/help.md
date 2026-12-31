@@ -8,7 +8,7 @@ Run `samebox doctor` on both. The usual reasons:
 
 - **They are on different networks.** Guest Wi-Fi often keeps devices apart. Use the same network, or [an address](#reach-a-computer-outside-your-network).
 - **macOS blocks the local network.** Open System Settings, Privacy & Security, Local Network, and switch Samebox on. If you started it from a terminal, the terminal needs the switch.
-- **A firewall is in the way.** On Windows, [allow Samebox](#samebox-on-windows). Samebox uses TCP port 47320 for files and UDP port 47321 to find other computers.
+- **A firewall is in the way.** On Windows, [allow Samebox](#samebox-on-windows). Samebox uses TCP port 47320 for files and UDP port 47321 to find other computers. A phone uses TCP port 47322, which is open only from showing a QR code until ten minutes after its last use.
 - **The code is old.** It works once and for ten minutes. Make a new one.
 
 ## Reach a computer outside your network
@@ -26,6 +26,12 @@ When joining for the first time: `samebox join ~/Work 100.64.0.2` or fill in the
 In the app, choose "Send or receive" on both computers. Pick the files on one, type the code on the other. On a Mac, "AirDrop" hands the files to macOS instead, for an iPhone, an iPad or a Mac without Samebox.
 
 Two Macs do not need a shared network for this. With Wi-Fi switched on and both close together, they connect directly.
+
+With a phone, use the QR code. To send to it, pick the files and choose "For a phone". To get photos or files from it, choose "From a phone". Scan the code with the phone's camera and open the link; there is nothing to install. The phone must be on the same Wi-Fi as the computer. If the page does not open, press "Not opening?" to try the computer's next address, check the firewall, and switch off a VPN on the phone. Guest networks often keep devices apart.
+
+On an iPhone, "Save" puts a file in the Files app. To add a picture to Photos, hold it and choose "Save to Photos". A phone can take up to 500 files at once, each up to 2 GB; large ones may be too much for its browser. Keep the page open and the phone unlocked until it is done.
+
+In a terminal, `samebox phone FILE` shows a code for sending to a phone and `samebox phone` one for getting files from it.
 
 In a terminal, `samebox send FILE` shows a code. On the other computer `samebox get` asks for it and puts the files in Downloads. `samebox get FOLDER` puts them elsewhere; in the container, for example, `samebox get /box/Inbox`. If the computers do not find each other, add the sender's address: `samebox get FOLDER HOST`.
 
@@ -45,7 +51,7 @@ docker run -d --name samebox --restart unless-stopped --network host -v samebox-
 docker exec -it samebox samebox join /box
 ```
 
-`--network host` lets it find your other computers by itself. Without it, publish TCP port 47320 and give the server's address when joining.
+`--network host` lets it find your other computers by itself. Without it, publish TCP port 47320 and give the server's address when joining. `samebox phone` needs `--network host`.
 
 ## Leave files out
 

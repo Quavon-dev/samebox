@@ -545,7 +545,7 @@ priv fn send_page(m: Model, l: Look, room: f32, mut v: ui.View<Msg>) {
     let mac = std.os.target() is .MacOs
     text(mut v, "title", "Send or receive", font(25.0, DISPLAY), l.ink)
     v.describe_heading()
-    wide_text(mut v, "words", "Straight to another computer nearby. No box, no cloud.", font(13.5, ui.FACE_REGULAR), l.soft)
+    wide_text(mut v, "words", "Straight to another computer or phone nearby. No box, no cloud.", font(13.5, ui.FACE_REGULAR), l.soft)
     if !m.problem.is_empty() && m.sheet == .None {
         v.spacer("gap2", .Fill, .Fixed(10.0))
         wide_text(mut v, "problem", m.problem, font(13.0, ui.FACE_REGULAR), l.warn)
@@ -554,7 +554,7 @@ priv fn send_page(m: Model, l: Look, room: f32, mut v: ui.View<Msg>) {
     v.spacer("gap", .Fill, .Fixed(18.0))
     let tracks: Vec<ui.GridTrack> = if room < 560.0 { [.Fr(1.0)] } else { [.Fr(1.0), .Fr(1.0)] }
     v.grid("cards", ui.Box { gap: 16.0 }, tracks) { mut v =>
-        send_card(mut v, l, "send", "Send", "You get a code to type on the other computer.") { mut v =>
+        send_card(mut v, l, "send", "Send", "You get a code for the other device.") { mut v =>
             v.row("choose", ui.Box { gap: 8.0 }) { mut v =>
                 button(mut v, l, "files", if m.busy { "One moment…" } else if mac { "Choose files or folders…" } else { "Choose files…" }, .Main, .Fill, .Pick { want: .Files })
                 if !mac { button(mut v, l, "folder", "Folder…", .Plain, .Hug, .Pick { want: .Folder }) }
@@ -578,6 +578,7 @@ priv fn send_page(m: Model, l: Look, room: f32, mut v: ui.View<Msg>) {
                 v.space()
                 button(mut v, l, "change", "Change…", .Quiet, .Hug, .Pick { want: .Into })
             }
+            button(mut v, l, "phone", "From a phone…", .Plain, .Fill, .Phone { id: 0 })
         }
     }
     v.spacer("gap3", .Fill, .Fixed(20.0))
@@ -593,11 +594,11 @@ priv fn transfer_row(m: Model, t: samebox.control.Transfer, l: Look, room: f32, 
         glyph(mut v, "icon", if t.sending { "sent" } else { "received" }, 16.0, match t.state { "done" => l.same, "failed" => l.warn, _ => l.soft })
         v.col("words", ui.Box { gap: 3.0 }) { mut v =>
             let f = font(13.5, ui.FACE_MEDIUM)
-            text(mut v, "name", fit(mut v, if t.name.is_empty() { "From another computer" } else { t.name }, f, room - 240.0), f, l.ink)
+            text(mut v, "name", fit(mut v, if t.name.is_empty() { if t.phone { "From a phone" } else { "From another computer" } } else { t.name }, f, room - 240.0), f, l.ink)
             wide_text(mut v, "state", transfer_text(t), font(12.0, ui.FACE_REGULAR), if t.state == "failed" { l.warn } else { l.soft })
             if t.state == "moving" { bar(mut v, l, "progress", if t.bytes == 0 { 0.0 } else { t.moved.to_f32() / t.bytes.to_f32() }, room - 240.0) }
         }
-        if t.state == "waiting" && m.offers.contains(t.id) { button(mut v, l, "code", "Show code", .Plain, .Hug, .ShowCode { id: t.id }) }
+        if t.state == "waiting" && t.with.is_empty() && m.offers.contains(t.id) { button(mut v, l, "code", "Show code", .Plain, .Hug, .ShowCode { id: t.id }) }
         if t.state == "done" && !t.sending { button(mut v, l, "show", "Show", .Plain, .Hug, .Reveal { path: t.path.clone() }) }
         if !t.over() && t.state != "placing" { button(mut v, l, "cancel", "Cancel", .Quiet, .Hug, .Cancel { id: t.id }) }
     }

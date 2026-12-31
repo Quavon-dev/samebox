@@ -16,7 +16,7 @@
 
 Pick a folder. It is now the same on every computer you own. Save a file on the laptop and it is on the desktop a tenth of a second later, straight across your own network. There is no server to rent, no account to make and nobody in the middle who could read, lose or bill you for your files.
 
-Samebox is a 4 MB download for macOS, 5 MB for Linux and 2 MB for Windows. It is free, open source, and written entirely in [Blood](https://blood-lang.org), window included.
+Samebox is a 4 MB download for macOS, 5 MB for Linux and 2 MB for Windows. It is free, open source, and written in [Blood](https://blood-lang.org), window included.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/window-same-dark.png">
@@ -154,18 +154,20 @@ $ samebox history Work budget
 $ samebox restore Work "Budget 2027.xlsx"
 ```
 
-To hand something over once, without a shared folder, choose *Send or receive* in the app, or use a terminal. Two Macs can do it even without a network.
+To hand something over once, without a shared folder, choose *Send or receive* in the app, or use a terminal. Two Macs can do it even without a network. For a phone, scan the QR code: it opens a small page in the browser, so the phone needs no app.
 
 ```console
 $ samebox send ~/Movies/holiday.mov
 $ samebox get                      # on the other computer, then type the code
+$ samebox phone ~/Movies/holiday.mov   # to a phone
+$ samebox phone                    # from a phone, into Downloads
 ```
 
 `samebox help` lists the rest. On a server or NAS, use the terminal alone or [the container](docs/help.md#a-computer-that-is-always-on).
 
 ## Why is it written in Blood?
 
-Because a sync program is mostly things going wrong at the wrong moment, and Blood makes those testable. Files, clocks, networks and randomness are passed in, so the test can swap the disk for one that loses power whenever it likes, and run the same history again from its number. The window, the service, the terminal command, the tests, the benchmark and the program that draws the animation at the top are all Blood. [How it works](docs/how-it-works.md) goes through it.
+Because a sync program is mostly things going wrong at the wrong moment, and Blood makes those testable. Files, clocks, networks and randomness are passed in, so the test can swap the disk for one that loses power whenever it likes, and run the same history again from its number. The window, the service, the terminal command, the tests, the benchmark and the program that draws the animation at the top are all Blood. The one exception is the page a phone opens, because browsers only speak their own languages. [How it works](docs/how-it-works.md) goes through it.
 
 ## Build it
 

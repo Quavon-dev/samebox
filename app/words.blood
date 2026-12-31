@@ -109,7 +109,7 @@ fn seen(c: samebox.control.Computer, now: i64, same: bool) -> str {
 fn transfer_text(t: samebox.control.Transfer) -> str {
     let who = if t.with.is_empty() { "the other computer" } else { t.with.clone() }
     match t.state {
-        "waiting" => if t.sending { "Waiting for the other computer.${if t.links == 0 { "" } else if t.links == 1 { " One link is left out." } else { " ${grouped(t.links)} links are left out." }}" } else { "Looking for the other computer." }
+        "waiting" => if t.phone && t.with.is_empty() { "Waiting for a phone to scan the code." } else if t.phone && !t.sending { "Waiting for a choice on the ${t.with}." } else if t.sending { "Waiting for the other computer.${if t.links == 0 { "" } else if t.links == 1 { " One link is left out." } else { " ${grouped(t.links)} links are left out." }}" } else { "Looking for the other computer." }
         "moving" => "${size(t.moved)} of ${size(t.bytes)} ${if t.sending { "to" } else { "from" }} $who"
         "placing" => "Putting everything in place."
         "done" => "${files(t.files)}, ${size(t.bytes)}, ${if t.sending { "went to" } else { "arrived from" }} $who"

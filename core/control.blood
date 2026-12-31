@@ -53,6 +53,7 @@ pub struct Transfer {
     pub links: u64 = 0,
     pub path: str = "",
     pub why: str = "",
+    pub phone: bool = false,
 }
 
 pub fn Transfer.over(t: Transfer) -> bool { t.state == "done" || t.state == "failed" || t.state == "cancelled" }
@@ -75,6 +76,7 @@ pub struct Reply {
     pub updates: bool = false,
     pub update: str = "",
     pub transfers: Vec<Transfer> = [],
+    pub links: Vec<str> = [],
 }
 
 pub fn Reply.new() -> Reply {

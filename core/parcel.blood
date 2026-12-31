@@ -34,7 +34,7 @@ pub struct Errand { pub id: u64, pub key: [u8; 32], pub address: str, pub into: 
 
 pub struct Load { pub items: Vec<Item>, pub sources: Vec<str>, pub links: u64 }
 
-priv fn wall() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
+fn wall() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
 
 priv fn bad() -> Stop { Stop { why: "the other computer sent something unexpected" } }
 
@@ -111,7 +111,7 @@ pub fn list(mut x: samebox.world.World, t: samebox.control.Transfer) {
     }
 }
 
-priv fn update(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64, f: |mut samebox.control.Transfer| -> ()) -> bool {
+fn update(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64, f: |mut samebox.control.Transfer| -> ()) -> bool {
     w.with_mutex { mut x =>
         let .Some(t) = x.transfers.lookup(id) else { return false }
         if t.over() { return false }
@@ -125,9 +125,10 @@ pub fn expire(mut x: samebox.world.World, now: i64) {
     for id in x.parcels.keys() {
         let .Some(p) = x.parcels.get_view(id) else { continue }
         if p.until > now { continue }
+        let why = if p.device.starts_with("+") { "the phone stopped answering" } else { "nobody fetched it in time" }
         let _ = x.parcels.remove(id)
         let .Some(t) = x.transfers.lookup(id) else { continue }
-        if !t.over() { t.state = "failed"; t.why = "nobody fetched it in time"; x.transfers.insert(id, t) }
+        if !t.over() { t.state = "failed"; t.why = why; x.transfers.insert(id, t) }
     }
 }
 
@@ -198,11 +199,11 @@ priv fn digest(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64,
     sum
 }
 
-priv fn disk(path: str, kind: std.sys.IoKind) -> Stop {
+fn disk(path: str, kind: std.sys.IoKind) -> Stop {
     Stop { why: if samebox.store.no_space(kind) { "there is not enough space on the disk" } else { "$path: ${kind.message()}" }, disk: true }
 }
 
-priv fn piece(fd: std.os.Fd, at: u64, size: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Stop } {
+fn piece(fd: std.os.Fd, at: u64, size: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Stop } {
     let out = std.bytes.Bytes.with_capacity(size)
     while out.len() < size {
         let got = std.sys.Fs.read_at(fd, at + out.len(), size - out.len(), mut out) catch { std.sys.IoError { kind, .. } => fail disk("reading", kind) }
@@ -211,7 +212,7 @@ priv fn piece(fd: std.os.Fd, at: u64, size: u64) -> std.bytes.Bytes needs { std.
     out
 }
 
-priv fn unchanged(fd: std.os.Fd, i: Item) -> bool needs { std.sys.Fs } {
+fn unchanged(fd: std.os.Fd, i: Item) -> bool needs { std.sys.Fs } {
     let st: Option<std.sys.Stat> = try std.sys.Fs.stat_fd(fd)
     if st is .Some(s) { s.kind is .File && s.len == i.size && s.modified.ns == i.modified } else { false }
 }
@@ -312,7 +313,7 @@ pub fn serve(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std.os
     }
 }
 
-priv fn open_part(path: str) -> std.os.Fd needs { std.sys.Fs } fails { Stop } {
+fn open_part(path: str) -> std.os.Fd needs { std.sys.Fs } fails { Stop } {
     std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNoFollow, 0o600) catch { std.sys.IoError { path: at, kind } => fail disk(at, kind) }
 }
 
@@ -395,7 +396,7 @@ fn settle(from: str, into: str, name: str, folder: bool) -> str needs { std.sys.
         std.sys.Fs.rename(from, to)?
         return to
     }
-    fail Stop { why: "there are already too many files called $name in $into" }
+    fail Stop { why: "there are already too many files called $name in $into", disk: true }
 }
 
 priv fn mark(path: str) needs { std.sys.Process, std.sys.Clock } fails { Stop } {
@@ -409,7 +410,7 @@ priv fn mark(path: str) needs { std.sys.Process, std.sys.Clock } fails { Stop } 
     if done is .None { fail Stop { why: "could not mark the files as coming from another computer" } }
 }
 
-priv fn build(staging: str, items: Vec<Item>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, Stop } {
+fn build(staging: str, items: Vec<Item>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, Stop } {
     let tree = "$staging/tree"
     if std.sys.Fs.exists("$staging/ready")? { return }
     repack(staging, items)?
@@ -423,7 +424,7 @@ priv fn build(staging: str, items: Vec<Item>) needs { std.sys.Fs, std.sys.Proces
     std.sys.Fs.write_atomic("$staging/ready", "")?
 }
 
-priv fn put(staging: str, into: str, items: Vec<Item>) -> str needs { std.sys.Fs } fails { std.sys.IoError, Stop } {
+fn put(staging: str, into: str, items: Vec<Item>) -> str needs { std.sys.Fs } fails { std.sys.IoError, Stop } {
     let tops = items.filter { i => !i.path.contains("/") }
     let first = ""
     for i in tops {
@@ -452,7 +453,7 @@ priv fn noted(path: str) -> str needs { std.sys.Fs } {
     if name.starts_with(".samebox-") && name.ends_with(".partial") { n.path } else { "" }
 }
 
-priv fn staging(notes: str, e: Errand) -> str needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+fn staging(notes: str, e: Errand) -> str needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
     if !std.sys.Fs.exists(notes)? { std.sys.Fs.create_dir_mode(notes, 0o700)? }
     let note = "$notes/${note_name(e.key, e.into)}"
     let old = noted(note)
@@ -466,7 +467,7 @@ priv fn staging(notes: str, e: Errand) -> str needs { std.sys.Fs, std.sys.Random
     path
 }
 
-priv fn drop_note(note: str) needs { std.sys.Fs } {
+fn drop_note(note: str) needs { std.sys.Fs } {
     let path = noted(note)
     if !path.is_empty() {
         if !(std.sys.Fs.exists(std.path.parent(path) ?? "/") ?? false) { return }

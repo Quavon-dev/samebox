@@ -327,3 +327,44 @@ test "sending works without a box, and AirDrop gets the files without a code" {
     update(mut m, .Picked { want: .AirDrop, paths: ["/home/sample/film.mov"] })
     assert asked(m).is_empty() && m.acts[0] is .AirDrop { .. }
 }
+
+test "a phone gets a code of its own, for sending and for receiving" {
+    let m = ready(["work"])
+    update(mut m, .ShowSend)
+    m.acts = []
+    update(mut m, .Phone { id: 0 })
+    assert m.busy && asked(m) == ["phone work ${home()}/Downloads "]
+    let r = moved([samebox.control.Transfer { sending: false, phone: true, ..sending(8, "waiting") }])
+    r.until = 700
+    r.links = ["http://192.168.0.12:47322/#aa", "http://10.0.0.2:47322/#aa"]
+    receive(mut m, .Phone { id: 0 }, r.clone())
+    assert m.sheet == .Phone && m.code == r.links[0] && !m.busy
+    update(mut m, .NextLink)
+    assert m.code == r.links[1]
+    update(mut m, .NextLink)
+    assert m.code == r.links[0]
+    receive(mut m, .Transfers, moved([samebox.control.Transfer { with: "iPhone", ..r.transfers[0].clone() }]))
+    assert m.sheet == .None
+    let code = moved([sending(9, "waiting")])
+    code.value = "k7qp-3m9x-tw4c"
+    code.until = 700
+    receive(mut m, .Send, code)
+    m.acts = []
+    update(mut m, .Phone { id: 9 })
+    assert asked(m) == ["phone work  9"]
+    r.transfers = [sending(9, "waiting")]
+    receive(mut m, .Phone { id: 9 }, r)
+    assert m.sheet == .Phone && m.offer == 9 && m.code.starts_with("http")
+    update(mut m, .ShowTicket)
+    assert m.sheet == .Offer && m.code == "k7qp-3m9x-tw4c"
+    m.acts.clear()
+    update(mut m, .Phone { id: 9 })
+    assert m.sheet == .Phone && asked(m).is_empty()
+    update(mut m, .Close)
+    update(mut m, .Phone { id: 0 })
+    update(mut m, .Open { sheet: .Create })
+    let failed = samebox.control.Reply.new()
+    failed.error = "no network"
+    receive(mut m, .Phone { id: 0 }, failed)
+    assert m.sheet == .Create && m.problem.is_empty() && m.toast == "no network"
+}
