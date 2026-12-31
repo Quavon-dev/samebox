@@ -1,0 +1,28 @@
+namespace samebox.service
+
+test "a repeated call cannot shut out the real computer nor flood us" {
+    provide { std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        let key = std.enc.hex_str(Vec.filled<u8>(32, 1u8))
+        let b = blank(key, "Work", "/w", "0000000000000001")
+        let world = samebox.world.World.new(samebox.world.Facts { home: "/h", user: "/u", search: 1, unit: "" }, samebox.config.Config { device: "aaaaaaaaaaaaaaaa", name: "me", boxes: [b.clone()] }, "5555555555555555")
+        samebox.world.change(mut world, b.id) { mut l => l.running = true }
+        let w = std.sync.Shared.new_mutex<samebox.world.World>(move world)
+        defer std.sync.Shared.release_mutex(move w)
+        let calls = std.sync.Channel.new<samebox.node.Target>(64)
+        defer std.sync.Channel.release(move calls)
+        let text = samebox.session.beacons([samebox.config.key_of(b)], 47320, "9999999999999999", [1u8, 2, 3, 4, 5, 6, 7, 8])[0]
+        let .Some(beacon) = samebox.session.read_beacon(text) else { assert false; return }
+        for _ in 0..9 { heard(w, calls, beacon, "10.0.0.66") }
+        assert calls.len() == 1
+        heard(w, calls, beacon, "10.0.0.2")
+        assert calls.len() == 2
+        for i in 0..50 { heard(w, calls, beacon, "10.0.1.$i") }
+        assert calls.len() == 4 && w.with_mutex { mut x => x.tries.len() } == 4
+    }
+}
+
+test "an address may follow the code, with or without spaces in it" {
+    assert split_code("k7qp-3m9x-tw4c") == ("k7qp-3m9x-tw4c", "")
+    assert split_code(" k7qp 3m9x tw4c  my-laptop ") == ("k7qp3m9xtw4c", "my-laptop")
+    assert split_code("K7QP-3M9X-TW4C 100.64.0.2:47320") == ("K7QP-3M9X-TW4C", "100.64.0.2:47320")
+}

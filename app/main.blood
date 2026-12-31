@@ -1,0 +1,112 @@
+namespace samebox.app
+
+const DISPLAY_WEIGHT: u8 = 2
+
+fn display_family() -> str { if std.os.target() is .MacOs { "Iowan Old Style" } else { "serif" } }
+
+priv fn choose_folder(m: Model) -> Option<str> needs { ui.desktop.Host } {
+    let picked = ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some("Choose a folder"), prompt: .Some("Choose"), directory: .Some(m.home.clone()), can_choose_files: false, can_choose_directories: true }) ?? .None
+    let .Some(paths) = picked else { return .None }
+    if paths.is_empty() { .None } else { .Some(paths[0].clone()) }
+}
+
+priv fn shell(m: Model, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    let kind = ui.app.WindowKind.Standard { initial_size: ui.Size.new(940.0, 640.0), min: .Some(ui.Size.new(720.0, 480.0)) }
+    sh.window_with(ui.app.MAIN, "Samebox", ui.app.WindowSpec {
+        kind
+        theme: if m.dark { .Dark } else { .Light }
+        motion: if m.calm { .Reduced } else { .Full }
+        capacity: 1024
+    })
+    sh.every("tick", std.time.millis(if m.syncing() || m.link == .Starting { 400 } else { 1000 }), .Tick)
+    for fd in m.fds { sh.fd(fd, .Readable { fd }) }
+    if !m.acts.is_empty() { sh.frame() }
+}
+
+priv fn settle(mut m: Model, mut calls: Vec<Call>, mut spent: Vec<Call>) -> bool needs { std.sys.Net } {
+    let i: u64 = 0
+    while i < calls.len() {
+        let answer = calls[i].pull()
+        if answer is .Waiting && m.now < calls[i].until {
+            i += 1
+            continue
+        }
+        match move answer {
+            .Whole { reply } => receive(mut m, calls[i].about.clone(), move reply)
+            .Broken | .Waiting => unanswered(mut m, calls[i].about)
+        }
+        let .Some(done) = calls.try_remove(i) else { break }
+        spent.push_linear(move done)
+    }
+    spent.len_linear() > 0
+}
+
+priv fn run() -> u8 needs { std.sys.Stdio, ui.WindowHost, ui.desktop.Host, Foundation, std.sys.Env, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Process, std.os.Libc } {
+    let look = taste()
+    let socket = samebox.config.socket(samebox.config.home())
+    let m = Model { home: std.sys.Env.var("HOME") ?? "", dark: look.dark, calm: look.calm, now: std.sys.Clock.wall().ns / 1_000_000_000 }
+    update(mut m, .Tick)
+    let calls: Vec<Call> = Vec.new_linear<Call>()
+    let spent: Vec<Call> = Vec.new_linear<Call>()
+    defer {
+        Vec.drain_with(move calls) { move c => Call.close(move c) }
+        Vec.drain_with(move spent) { move c => Call.close(move c) }
+    }
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    r.font(DISPLAY, display_family(), DISPLAY_WEIGHT)
+    let going = true
+    while going {
+        going = r.next(mut m, shell, |_id, m, mut v| draw(m, mut v)) { mut m, move msg, mut cmds =>
+            m.now = std.sys.Clock.wall().ns / 1_000_000_000
+            if msg is .Tick && std.os.target() is .MacOs {
+                let look = taste()
+                m.dark = look.dark
+                m.calm = look.calm
+            }
+            handle(mut m, move msg, mut cmds)
+        }
+        if r.has_open_error(ui.app.MAIN) {
+            std.sys.Stdio.eprintln("Samebox cannot open a window here. Everything also works in a terminal: samebox help")
+            return 1
+        }
+        while spent.len_linear() > 0 {
+            let .Some(c) = spent.try_remove(0) else { break }
+            Call.close(move c)
+        }
+        let answered = settle(mut m, mut calls, mut spent)
+        let acts = std.mem.take(mut m.acts)
+        for act in move acts {
+            match move act {
+                .Ask { about, ask } => {
+                    if about is .Status && calls_have_status(calls) { continue }
+                    match try call(socket, about.clone(), ask, m.now) {
+                        .Ok(c) => calls.push_linear(move c)
+                        .Err(_) => unanswered(mut m, about)
+                    }
+                }
+                .Pick => if choose_folder(m) is .Some(path) { m.form.folder = short_path(path, m.home) }
+                .Reveal { path } => { let _ = try ui.desktop.reveal_file(path) }
+                .Copy { text } => { let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.clipboard_write(text) } }
+                .Start => start_service()
+                .Focus { .. } => {}
+                .Badge { count } => { let _ = try ui.desktop.set_dock_badge(if count == 0 { .None } else { .Some("$count") }) }
+                .Tell { title, body } => tell(title, body)
+            }
+        }
+        m.fds = [c.fd.borrow().raw_fd() for c in calls]
+        if !m.acts.is_empty() { r.wake_now() }
+        if answered { r.invalidate(ui.app.MAIN) }
+    }
+    0
+}
+
+priv fn calls_have_status(calls: Vec<Call>) -> bool { for c in calls { if c.about is .Status { return true } } else { false } }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, Foundation } {
+        let args = std.os.args()
+        if args.len() > 0 && args[0] == "--shot" { return shot(args) }
+        run()
+    }
+}

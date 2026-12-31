@@ -1,0 +1,367 @@
+namespace samebox.engine
+
+priv struct Lan { roots: Vec<str>, engines: Vec<Engine>, linked: Set<str>, now: u64 }
+
+priv fn put(root: str, path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let full = "$root/$path"
+    std.sys.Fs.make_dir_all(std.path.parent(full) ?? "/")?
+    std.sys.Fs.write_durable(full, text, .Stable)?
+}
+
+priv fn text_at(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(path)?
+    std.text.from_utf8(bytes) ?? "?"
+}
+
+priv fn saved_texts(dir: str, mut out: Set<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list(dir)? {
+        let path = "$dir/${e.name}"
+        if e.kind is .Dir { saved_texts(path, mut out)? } else { let _ = out.insert(text_at(path)?) }
+    }
+}
+
+priv fn same(a: Map<str, str>, b: Map<str, str>) -> bool {
+    if a.len() != b.len() { return false }
+    for k in a.keys() { if a.lookup(k) != b.lookup(k) { return false } }
+    true
+}
+
+priv fn visible(root: str) -> Map<str, str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Map<str, str> = Map.new()
+    list_files(root, "", mut out)?
+    out
+}
+
+priv fn list_files(root: str, dir: str, mut out: Map<str, str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list("$root/$dir")? {
+        if e.name == ".samebox" { continue }
+        let path = if dir.is_empty() { e.name.clone() } else { "$dir/${e.name}" }
+        match e.kind {
+            .Dir => list_files(root, path, mut out)?,
+            .File => out.insert(path.clone(), text_at("$root/$path")?),
+            _ => {}
+        }
+    }
+}
+
+priv fn all_texts(roots: Vec<str>) -> Set<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Set<str> = Set.new()
+    for root in roots {
+        for v in visible(root)?.values_view() { let _ = out.insert(v.clone()) }
+        saved_texts("$root/.samebox/history", mut out)?
+    }
+    out
+}
+
+priv fn boot(roots: Vec<str>) -> Lan needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, samebox.store.Damaged } {
+    let engines: Vec<Engine> = []
+    for root in roots {
+        std.sys.Fs.make_dir_all(root)?
+        let e = Engine.new(samebox.store.open(root, "dev${root.replace("/", "").len()}${root[root.len() - 1..root.len()]}")?)?
+        on(mut e, .Changed { scope: samebox.store.Scope.all() })?
+        engines.push(e)
+    }
+    Lan { roots: roots.clone(), engines, linked: Set.new(), now: 1_000_000_000 }
+}
+
+priv fn wire(a: u64, b: u64) -> str { if a < b { "$a-$b" } else { "$b-$a" } }
+
+priv fn plug(mut n: Lan, a: u64, b: u64) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    if a == b || !n.linked.insert(wire(a, b)) { return }
+    on(mut n.engines[a], .Joined { conn: b + 1, device: "$b", name: "computer $b" })?
+    on(mut n.engines[b], .Joined { conn: a + 1, device: "$a", name: "computer $a" })?
+}
+
+priv fn cut(mut n: Lan, a: u64, b: u64) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    if !n.linked.remove(wire(a, b)) { return }
+    on(mut n.engines[a], .Left { conn: b + 1 })?
+    on(mut n.engines[b], .Left { conn: a + 1 })?
+}
+
+priv fn carry(mut n: Lan, from: u64, to: u64, job: Job, mut moved: u64) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let conn = from + 1
+    match job {
+        .Index { entries, more } => {
+            for entry in entries { assert samebox.state.valid(entry) }
+            on(mut n.engines[to], .Index { conn, entries: entries.clone() })?
+            if more { on(mut n.engines[from], .Sent { conn: to + 1 })? }
+        }
+        .Done => {}
+        .Want { pieces } => on(mut n.engines[to], .Want { conn, pieces: pieces.clone() })?,
+        .Left { .. } => {}
+        .Give { pieces } => for g in pieces {
+            let bytes: Option<Vec<u8>> = try samebox.store.read_chunk(n.roots[from], g.places, g.piece)
+            if bytes is .Some(b) {
+                let _ = samebox.store.put_chunk(n.roots[to], b)?
+                moved += 1
+                on(mut n.engines[to], .Stored { conn, piece: g.piece.clone() })?
+            } else { on(mut n.engines[to], .Missing { conn, piece: g.piece.clone() })? }
+        },
+    }
+}
+
+priv fn turn(mut n: Lan, mut moved: u64) -> bool needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let busy = false
+    n.now += 700_000_000
+    for i in 0..n.engines.len() {
+        if tick(mut n.engines[i], n.now)? { busy = true }
+        if n.engines[i].folder.new_rules {
+            n.engines[i].folder.new_rules = false
+            for other in 0..n.engines.len() { if n.linked.contains(wire(i, other)) { cut(mut n, i, other)?; plug(mut n, i, other)?; busy = true } }
+        }
+        let out = n.engines[i].out.clone()
+        n.engines[i].out = []
+        n.engines[i].news = []
+        for o in out {
+            if !n.linked.contains(wire(i, o.conn - 1)) { continue }
+            busy = true
+            carry(mut n, i, o.conn - 1, o.job, mut moved)?
+        }
+        if !n.engines[i].folder.again.is_empty() || !n.engines[i].coming.is_empty() || !n.engines[i].going.is_empty() { busy = true }
+    }
+    busy
+}
+
+priv fn settle(mut n: Lan) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let moved: u64 = 0
+    for i in 0..n.engines.len() { on(mut n.engines[i], .Changed { scope: samebox.store.Scope.all() })? }
+    for a in 0..n.engines.len() { for b in 0..a { plug(mut n, a, b)? } }
+    for _ in 0..80 { if !turn(mut n, mut moved)? { break } }
+    moved
+}
+
+priv fn agree(roots: Vec<str>) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let first = visible(roots[0])?
+    for root in roots { if !same(first, visible(root)?) { return false } }
+    true
+}
+
+test "files, edits and deletes reach every computer and old versions stay" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let n = boot(["/a", "/b", "/c"])?
+        put("/a", "docs/one.txt", "one")?
+        put("/b", "two.txt", "two")?
+        let _ = settle(mut n)?
+        assert agree(n.roots)? && visible("/c")?.len() == 2
+        put("/b", "docs/one.txt", "one edited")?
+        std.sys.Fs.remove("/a/two.txt")?
+        let _ = settle(mut n)?
+        assert text_at("/c/docs/one.txt")? == "one edited" && !std.sys.Fs.exists("/c/two.txt")?
+        let kept = all_texts(["/c"])?
+        assert kept.contains("one") && kept.contains("two")
+    }
+}
+
+test "a conflict keeps both versions on every computer" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let n = boot(["/a", "/b", "/c"])?
+        put("/a", "plan.txt", "from a")?
+        put("/b", "plan.txt", "from b")?
+        put("/c", "plan.txt", "from c")?
+        let _ = settle(mut n)?
+        assert agree(n.roots)?
+        let texts = visible("/a")?.values()
+        assert texts.contains("from a") && texts.contains("from b") && texts.contains("from c")
+    }
+}
+
+test "renaming sends no data and only changed pieces travel" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let n = boot(["/a", "/b"])?
+        let parts: Vec<str> = []
+        for i in 0..5 { parts.push(std.text.join(Vec.filled<str>(samebox.state.CHUNK, "$i"), "")) }
+        put("/a", "big.bin", std.text.join(parts, ""))?
+        assert settle(mut n)? == 5
+        std.sys.Fs.rename("/a/big.bin", "/a/moved.bin")?
+        assert settle(mut n)? == 0
+        assert std.sys.Fs.exists("/b/moved.bin")? && !std.sys.Fs.exists("/b/big.bin")?
+        parts[3] = std.text.join(Vec.filled<str>(samebox.state.CHUNK, "x"), "")
+        put("/a", "moved.bin", std.text.join(parts, ""))?
+        assert settle(mut n)? == 1
+        assert agree(n.roots)? && std.sys.Fs.list("/b/.samebox/chunks")?.is_empty()
+    }
+}
+
+test "pieces come from several computers at once" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let n = boot(["/a", "/b", "/c"])?
+        let parts: Vec<str> = []
+        for i in 0..60 { parts.push("${100 + i}".concat(std.text.join(Vec.filled<str>(samebox.state.CHUNK - 3, "."), ""))) }
+        put("/a", "big.bin", std.text.join(parts, ""))?
+        put("/b", "big.bin", std.text.join(parts, ""))?
+        for i in 0..3 { on(mut n.engines[i], .Changed { scope: samebox.store.Scope.all() })? }
+        plug(mut n, 0, 2)?
+        plug(mut n, 1, 2)?
+        let moved: u64 = 0
+        let _ = turn(mut n, mut moved)?
+        let _ = tick(mut n.engines[2], n.now)?
+        assert n.engines[2].asked.values().contains(1) && n.engines[2].asked.values().contains(2)
+        for _ in 0..80 { if !turn(mut n, mut moved)? { break } }
+        assert moved == 60 && agree(["/a", "/c"])?
+    }
+}
+
+test "restore and resolve reach the other computer" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let n = boot(["/a", "/b"])?
+        put("/a", "n.txt", "first")?
+        let _ = settle(mut n)?
+        put("/a", "n.txt", "second")?
+        let _ = settle(mut n)?
+        let old = samebox.store.versions("/b")?
+        assert old.len() == 1 && old[0].path == "n.txt"
+        on(mut n.engines[1], .Restore { ticket: 7, path: "n.txt", version: old[0].id.clone() })?
+        assert n.engines[1].answers[0].1 == ""
+        let _ = settle(mut n)?
+        assert text_at("/a/n.txt")? == "first" && all_texts(["/b"])?.contains("second")
+        cut(mut n, 0, 1)?
+        put("/a", "n.txt", "left")?
+        put("/b", "n.txt", "right")?
+        let _ = settle(mut n)?
+        let copy = n.engines[0].folder.conflicts.items()[0].clone()
+        on(mut n.engines[0], .Resolve { ticket: 8, path: copy, keep: true })?
+        let _ = settle(mut n)?
+        assert agree(n.roots)? && visible("/a")?.len() == 1 && n.engines[1].folder.conflicts.is_empty()
+        let kept = all_texts(["/a", "/b"])?
+        assert kept.contains("left") && kept.contains("right")
+    }
+}
+
+test "a file that does not fit is skipped and the others still arrive" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let n = boot(["/a", "/b"])?
+        put("/a", "big.bin", "big")?
+        put("/a", "z.txt", "small")?
+        on(mut n.engines[0], .Changed { scope: samebox.store.Scope.all() })?
+        plug(mut n, 0, 1)?
+        let moved: u64 = 0
+        let _ = tick(mut n.engines[0], n.now)?
+        for o in n.engines[0].out.clone() { carry(mut n, 0, 1, o.job, mut moved)? }
+        n.engines[0].out = []
+        on(mut n.engines[1], .Full { conn: 1, piece: samebox.store.hash("big") })?
+        for _ in 0..20 { let _ = turn(mut n, mut moved)? }
+        assert text_at("/b/z.txt")? == "small" && !std.sys.Fs.exists("/b/big.bin")? && n.engines[1].problems.contains("big.bin")
+        assert std.sys.Fs.exists("/a/big.bin")?
+    }
+}
+
+test "ignored files stay where they are" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let n = boot(["/a", "/b"])?
+        put("/a", "node_modules/x.js", "x")?
+        put("/a", "keep.txt", "keep")?
+        put("/a", ".sameboxignore", "node_modules/")?
+        let _ = settle(mut n)?
+        assert std.sys.Fs.exists("/b/keep.txt")? && !std.sys.Fs.exists("/b/node_modules")? && std.sys.Fs.exists("/a/node_modules/x.js")?
+        put("/a", ".sameboxignore", "node_modules/\n*.txt")?
+        let _ = settle(mut n)?
+        assert std.sys.Fs.exists("/b/keep.txt")? && std.sys.Fs.exists("/a/keep.txt")?
+    }
+}
+
+priv struct Owed { texts: Set<str>, serial: u64 }
+
+priv fn others(root: str) -> Vec<str> { let all: Vec<str> = ["/a", "/b", "/c"]; all.filter { r => r != root } }
+
+priv fn above(path: str) -> str { std.path.parent(path) ?? "/" }
+
+priv fn sync_dir(path: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(path))? }
+
+priv fn promised(roots: Vec<str>) -> Set<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Set<str> = Set.new()
+    for root in roots {
+        saved_texts("$root/.samebox/history", mut out)?
+        let records = ""
+        for e in std.sys.Fs.list("$root/.samebox")? { if e.name == "index" || e.name.starts_with("journal-") { records.push(text_at("$root/.samebox/${e.name}")?) } }
+        for v in visible(root)?.values_view() { if records.contains(samebox.store.hash(v)) { let _ = out.insert(v.clone()) } }
+    }
+    out
+}
+
+priv fn erase(root: str, path: str, mut owed: Owed) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let kept = promised(others(root))?
+    let here = visible(root)?
+    for p in here.keys() {
+        if p != path && !p.starts_with("$path/") { continue }
+        if here.lookup(p) is .Some(old) { if !kept.contains(old) { let _ = owed.texts.remove(old) } }
+        std.sys.Fs.remove("$root/$p")?
+        sync_dir(above("$root/$p"))?
+    }
+    if std.sys.Fs.exists("$root/$path")? { std.sys.Fs.remove_tree("$root/$path")?; sync_dir(above("$root/$path"))? }
+}
+
+priv fn user_acts(root: str, mut owed: Owed, mut t: std.Tape) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = ["a.txt", "b.txt", "d/c.txt", "d"][t.pick(4)].clone()
+    let action = t.pick(5)
+    if action == 1 {
+        if path == "b.txt" || !(visible(root)?.contains(path)) { return }
+        erase(root, "b.txt", mut owed)?
+        std.sys.Fs.rename("$root/$path", "$root/b.txt")?
+        sync_dir(root)?
+        sync_dir(above("$root/$path"))?
+        return
+    }
+    erase(root, path, mut owed)?
+    if action == 0 { return }
+    if path == "d/c.txt" && visible(root)?.contains("d") { erase(root, "d", mut owed)? }
+    owed.serial += 1
+    let text = "version ${owed.serial}"
+    put(root, path, text)?
+    sync_dir(root)?
+    let _ = owed.texts.insert(text)
+}
+
+priv fn stormy(roots: Vec<str>, loose: bool, mut t: std.Tape) needs { std.sys.Fs, std.sys.Clock, std.sim.Disk } fails { std.sys.IoError, samebox.store.Damaged } {
+    if t.pick(2) == 1 {
+        let at = 1 + t.pick(60)
+        std.sim.Disk.faults(std.sim.SimFsFaults {
+            eio_at: if t.pick(2) == 1 { at } else { 0 }, space: 0,
+            meta_eio_at: 1 + t.pick(90),
+            short_write_at: if t.pick(3) == 1 { at } else { 0 },
+            ordered_volatile: loose,
+        })
+    }
+    let n = boot(roots)?
+    let moved: u64 = 0
+    for _ in 0..1 + t.pick(12) {
+        match t.pick(5) {
+            0 | 1 | 2 => plug(mut n, t.pick(3), t.pick(3))?,
+            3 => cut(mut n, t.pick(3), t.pick(3))?,
+            _ => {}
+        }
+        let _ = turn(mut n, mut moved)?
+    }
+}
+
+priv fn survives(seed: u64, mut t: std.Tape) -> Option<str> fails { std.sys.IoError, samebox.store.Damaged } {
+    provide { std.sim.SimDisk, std.sys.Clock.Fixed } {
+        let roots: Vec<str> = ["/a", "/b", "/c"]
+        let owed = Owed { texts: Set.new(), serial: 0 }
+        provide { std.sys.SimFs } {
+            for root in roots { std.sys.Fs.make_dir_all(root)?; sync_dir("/")? }
+            let _ = boot(roots)?
+        }
+        let loose = t.pick(2) == 1
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0, ordered_volatile: loose })
+        for step in 0..12u64 {
+            provide { std.sys.SimFs } {
+                for _ in 0..1 + t.pick(2) { user_acts(roots[t.pick(3)], mut owed, mut t)? }
+                let _ = try { stormy(roots, loose, mut t)?; true } catch { std.sys.IoError { .. } => false, _ => ? }
+            }
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0, ordered_volatile: loose })
+            if t.pick(2) == 1 { std.sim.Disk.crash(seed * 1000 + step) }
+        }
+        provide { std.sys.SimFs } {
+            let n = boot(roots)?
+            let _ = settle(mut n)?
+            if !agree(roots)? { return .Some("folders differ") }
+            let kept = all_texts(roots)?
+            for text in owed.texts.items_view() { if !kept.contains(text) { return .Some("lost $text") } }
+        }
+        .None
+    }
+}
+
+test "no version is lost across crashes, disk errors, cut links and conflicts on three computers" (seed: u64, mut t: std.Tape) {
+    std.test.assert_eq("outcome", survives(seed, mut t)? ?? "safe", "safe")
+}

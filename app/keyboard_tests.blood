@@ -1,0 +1,35 @@
+namespace samebox.app
+
+fn play(mut m: Model, steps: Vec<ui.Input>) {
+    let scene = ui.Scene.open<Msg>(1024, 940.0, 640.0)
+    let shell = ui.FakeShell {}
+    let all: Vec<ui.Input> = [ui.Input.Tick { now_ns: 1 }]
+    for s in steps { all.push(s.clone()) }
+    let tape = ui.Tape { steps: all }
+    let _ = tape.run_with(mut scene, mut m, mut shell, ui.OutlineText {}, draw) { mut m, move msg, move cmds =>
+        handle(mut m, move msg, mut cmds)
+        cmds
+    }
+}
+
+fn press(key: ui.KeyIn) -> ui.Input { ui.Input.Key { key } }
+
+fn typed(text: str) -> ui.Input { ui.Input.Commit { text: text.clone() } }
+
+test "a box can be created with the keyboard alone" {
+    let m = Model { home: "/home/sample", now: 100, link: .Ready }
+    m.status.device = "d"
+    play(mut m, [press(.Tab), press(.Enter), typed("2"), press(.Enter)])
+    assert m.sheet == .Create
+    assert m.form.folder == "~/Samebox2"
+    assert asked(m) == ["create  /home/sample/Samebox2 Samebox2"]
+}
+
+test "the code field is ready to type in, and Escape closes the sheet" {
+    let m = ready(["work"])
+    play(mut m, [ui.Input.Activate { id: ui.key("root").child("main").child("side").child("join") }, typed("k7qp")])
+    assert m.sheet == .Join
+    assert m.form.code == "k7qp"
+    play(mut m, [press(.Escape)])
+    assert m.sheet == .None
+}

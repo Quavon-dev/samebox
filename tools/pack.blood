@@ -1,0 +1,75 @@
+namespace samebox.tools.pack
+
+priv const USAGE: str = "usage: pack macos ARM64-FOLDER X64-FOLDER OUT [SIGNING-IDENTITY]\n       pack linux ARCH FOLDER OUT\nrun it from the repository; each folder holds samebox and samebox-app"
+
+priv struct Failed { why: str }
+
+priv fn sh(program: str, args: Vec<str>) needs { std.sys.Process } fails { std.sys.IoError, Failed } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    cmd.timeout_ns = 300_000_000_000
+    let out = std.sys.Process.run_status(cmd)?
+    if !(out.status is .Code { code: 0 }) { fail Failed { why: "$program ${std.text.join(args, " ")}\n${out.stderr}" } }
+}
+
+priv fn fresh(path: str) needs { std.sys.Fs } fails { std.sys.IoError, Failed } {
+    if std.sys.Fs.exists(path)? { fail Failed { why: "$path exists already" } }
+    std.sys.Fs.make_dir_all(path)?
+}
+
+priv fn facts() -> str {
+    let pairs: Vec<(str, str)> = [
+        ("CFBundleIdentifier", "app.samebox"), ("CFBundleName", "Samebox"), ("CFBundleDisplayName", "Samebox"), ("CFBundleExecutable", "samebox-app"),
+        ("CFBundleIconFile", "samebox"), ("CFBundlePackageType", "APPL"), ("CFBundleShortVersionString", samebox.control.VERSION), ("CFBundleVersion", samebox.control.VERSION),
+        ("LSMinimumSystemVersion", "15.0"), ("LSApplicationCategoryType", "public.app-category.productivity"),
+        ("NSLocalNetworkUsageDescription", "Samebox looks for your other computers on this network and sends your files straight to them."),
+        ("NSHumanReadableCopyright", "MIT License, samebox contributors"),
+    ]
+    let body = std.text.join(["  <key>${p.0}</key><string>${p.1}</string>" for p in pairs], "\n")
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n$body\n  <key>NSHighResolutionCapable</key><true/>\n</dict></plist>\n"
+}
+
+priv fn macos(arm: str, x64: str, out: str, identity: str) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, Failed } {
+    let disk = "$out/disk"
+    let inside = "$disk/Samebox.app/Contents"
+    fresh(disk)?
+    std.sys.Fs.make_dir_all("$inside/MacOS")?
+    std.sys.Fs.make_dir_all("$inside/Resources")?
+    std.sys.write_text("$inside/Info.plist", facts())?
+    sh("cp", ["assets/samebox.icns", "LICENSE", "THIRD-PARTY-NOTICES.md", "$inside/Resources/"])?
+    for name in ["samebox", "samebox-app"] { sh("lipo", ["-create", "$arm/$name", "$x64/$name", "-output", "$inside/MacOS/$name"])? }
+    for path in ["$inside/MacOS/samebox", "$disk/Samebox.app"] {
+        let args: Vec<str> = ["--force", "--sign", identity.clone(), path.clone()]
+        if identity != "-" { args.push("--options"); args.push("runtime"); args.push("--timestamp") }
+        sh("codesign", args)?
+    }
+    sh("codesign", ["--verify", "--deep", "--strict", "$disk/Samebox.app"])?
+    sh("tar", ["--no-xattrs", "-czf", "$out/samebox-macos.tar.gz", "-C", disk.clone(), "Samebox.app"])?
+    sh("ln", ["-s", "/Applications", "$disk/Applications"])?
+    sh("hdiutil", ["create", "-quiet", "-volname", "Samebox", "-srcfolder", disk.clone(), "-format", "ULFO", "$out/Samebox.dmg"])?
+}
+
+priv fn linux(arch: str, from: str, out: str) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, Failed } {
+    let base = "$out/linux-$arch"
+    fresh("$base/samebox")?
+    for name in ["samebox", "samebox-app", "libwgpu_native.so"] { sh("cp", ["$from/$name", "$base/samebox/"])? }
+    sh("cp", ["assets/icon.png", "LICENSE", "THIRD-PARTY-NOTICES.md", "$base/samebox/"])?
+    sh("tar", ["--no-xattrs", "-czf", "$out/samebox-linux-$arch.tar.gz", "-C", base.clone(), "samebox"])?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let why = try {
+            if args.len() >= 4 && args[0] == "macos" { macos(args[1], args[2], args[3], if args.len() > 4 { args[4].clone() } else { "-" })?; "" }
+            else if args.len() == 4 && args[0] == "linux" { linux(args[1], args[2], args[3])?; "" }
+            else { USAGE }
+        } catch {
+            Failed { why } => why,
+            std.sys.IoError { path, kind } => "$path: ${kind.message()}",
+        }
+        if why.is_empty() { return 0 }
+        std.sys.Stdio.eprintln(why)
+        1
+    }
+}

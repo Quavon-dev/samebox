@@ -1,0 +1,369 @@
+namespace samebox.app
+
+@derive(Copy, Eq) enum Tab { Activity, History, Conflicts, Settings }
+@derive(Copy, Eq) enum Page { Box, Computer }
+@derive(Copy, Eq) enum Sheet { None, Create, Join, Pair, Linked, Forget, Reset }
+@derive(Copy, Eq) enum Link { Loading, Starting, Ready, Lost }
+@derive(Copy, Eq) enum Field { Folder, Code, Address, Search, BoxName, Extra, ComputerName }
+
+@derive(Eq) enum About { Status, Events, Versions { box: str, search: str }, Create, Share, Join, Change { verb: str }, Restore { path: str }, Resolve { path: str } }
+
+enum Act {
+    Ask { about: About, ask: samebox.control.Ask }
+    Pick
+    Reveal { path: str }
+    Copy { text: str }
+    Start
+    Focus { path: str }
+    Badge { count: u64 }
+    Tell { title: str, body: str }
+}
+
+enum Msg {
+    Tick
+    Readable { fd: i32 }
+    Select { box: str }
+    Show { tab: Tab }
+    ShowComputer
+    Open { sheet: Sheet }
+    Close
+    Type { field: Field, text: str }
+    Submit
+    Pick
+    NewCode
+    CopyCode
+    Reveal { path: str }
+    Pause
+    PauseAll
+    Autostart
+    Keep { days: u64 }
+    Limit { bytes: u64 }
+    RenameBox
+    RenameComputer
+    AddAddress
+    DropAddress { text: str }
+    Restore { path: str, id: str }
+    Resolve { path: str, keep: bool }
+    Retry
+}
+
+struct Form { folder: str = "", code: str = "", address: str = "", search: str = "", box_name: str = "", extra: str = "", computer: str = "" }
+
+struct Model {
+    home: str = ""
+    now: i64 = 0
+    dark: bool = false
+    calm: bool = false
+    link: Link = .Loading
+    since: i64 = 0
+    status: samebox.control.Reply = samebox.control.Reply.new()
+    box: str = ""
+    page: Page = .Box
+    tab: Tab = .Activity
+    sheet: Sheet = .None
+    form: Form = Form {}
+    events: Vec<samebox.control.Event> = []
+    versions: Option<Vec<samebox.control.Version>> = .None
+    code: str = ""
+    until: i64 = 0
+    copied: bool = false
+    known: Vec<str> = []
+    linked: str = ""
+    linked_at: i64 = 0
+    peak: u64 = 0
+    clashes: Option<Set<str>> = .None
+    busy: bool = false
+    problem: str = ""
+    toast: str = ""
+    toast_at: i64 = 0
+    acts: Vec<Act> = []
+    fds: Vec<i32> = []
+}
+
+const TOAST_SECONDS: i64 = 4
+const START_SECONDS: i64 = 10
+
+fn Model.index(m: Model) -> Option<u64> {
+    for i in 0..m.status.boxes.len() { if m.status.boxes[i].id == m.box { return .Some(i) } }
+    .None
+}
+
+fn Model.syncing(m: Model) -> bool { for b in m.status.boxes { if b.state == "syncing" { return true } } else { false } }
+
+fn Model.progress(m: Model, left: u64) -> f32 {
+    if m.peak == 0 { 0.0 } else { 1.0 - left.to_f32() / m.peak.to_f32() }
+}
+
+priv fn ask(mut m: Model, move about: About, verb: str, path: str, value: str) {
+    m.acts.push(.Ask { about: move about, ask: samebox.control.Ask { verb: verb.clone(), box: m.box.clone(), path: path.clone(), value: value.clone() } })
+}
+
+priv fn change(mut m: Model, verb: str, value: str) {
+    m.busy = true
+    ask(mut m, .Change { verb: verb.clone() }, verb, "", value)
+}
+
+priv fn say(mut m: Model, text: str) {
+    m.toast = text.clone()
+    m.toast_at = m.now
+}
+
+priv fn refresh_tab(mut m: Model) {
+    match m.tab {
+        .Activity => ask_events(mut m)
+        .History => ask(mut m, .Versions { box: m.box.clone(), search: m.form.search.clone() }, "history", "", m.form.search.clone())
+        .Conflicts | .Settings => {}
+    }
+}
+
+priv fn ask_events(mut m: Model) {
+    let last = if m.events.is_empty() { 0 } else { m.events[m.events.len() - 1].id }
+    ask(mut m, .Events, "events", "", "$last")
+}
+
+priv fn select(mut m: Model, box: str) {
+    m.box = box.clone()
+    m.page = .Box
+    m.peak = 0
+    m.versions = .None
+    m.form.search = ""
+    m.form.extra = ""
+    m.form.box_name = if m.index() is .Some(i) { m.status.boxes[i].name.clone() } else { "" }
+    if m.tab == .Conflicts { m.tab = .Activity }
+    refresh_tab(mut m)
+}
+
+priv fn open_sheet(mut m: Model, sheet: Sheet) {
+    m.sheet = sheet
+    m.problem = ""
+    m.busy = false
+    match sheet {
+        .Create | .Join => {
+            let taken = false
+            for b in m.status.boxes { if b.path == "${m.home}/Samebox" { taken = true } }
+            m.form.folder = if taken { "" } else { "~/Samebox" }
+            m.form.code = ""
+            m.form.address = ""
+            m.acts.push(.Focus { path: if sheet == .Create { "folder" } else { "code" } })
+        }
+        .Pair => {
+            m.code = ""
+            m.known = []
+            if m.index() is .Some(i) { m.known = [c.id.clone() for c in m.status.boxes[i].computers] }
+            ask(mut m, .Share, "share", "", "")
+        }
+        .None | .Linked | .Forget | .Reset => {}
+    }
+}
+
+fn code_ready(code: str) -> bool {
+    let n: u64 = 0
+    for i in 0..code.len() { if code.byte(i) != '-' && code.byte(i) != ' ' { n += 1 } }
+    n == 12
+}
+
+priv fn submit(mut m: Model) {
+    if m.busy { return }
+    m.problem = ""
+    let path = full_path(m.form.folder, m.home)
+    match m.sheet {
+        .Create | .Join => {
+            if path.is_empty() {
+                m.problem = "Choose a folder first."
+                return
+            }
+            if !path.starts_with("/") {
+                m.problem = "The folder must start with / or ~/."
+                return
+            }
+            if m.sheet == .Create {
+                ask(mut m, .Create, "create", path, leaf(path))
+            } else {
+                if !code_ready(m.form.code) {
+                    m.problem = "The code has 12 letters and digits."
+                    return
+                }
+                let address = m.form.address.trim()
+                let code = std.text.ascii_lower_str(m.form.code.trim())
+                ask(mut m, .Join, "join", path, if address.is_empty() { code } else { "$code $address" })
+            }
+            m.busy = true
+        }
+        .Forget => change(mut m, "forget", "")
+        .Reset => change(mut m, "reset", "")
+        .None | .Pair | .Linked => {}
+    }
+}
+
+fn update(mut m: Model, move msg: Msg) {
+    match move msg {
+        .Tick => {
+            if !m.toast.is_empty() && m.now - m.toast_at >= TOAST_SECONDS { m.toast = "" }
+            if m.sheet == .Linked && m.now - m.linked_at >= 3 { m.sheet = .None }
+            if m.link == .Lost { return }
+            ask(mut m, .Status, "status", "", "")
+            if m.page == .Box && m.tab == .Activity && m.link == .Ready && !m.box.is_empty() { ask_events(mut m) }
+        }
+        .Readable { .. } => {}
+        .Select { box } => select(mut m, box)
+        .Show { tab } => {
+            m.tab = tab
+            refresh_tab(mut m)
+        }
+        .ShowComputer => {
+            m.page = .Computer
+            m.form.computer = m.status.name.clone()
+        }
+        .Open { sheet } => open_sheet(mut m, sheet)
+        .Close => m.sheet = .None
+        .Type { field, text } => match field {
+            .Folder => m.form.folder = move text
+            .Code => m.form.code = move text
+            .Address => m.form.address = move text
+            .BoxName => m.form.box_name = move text
+            .Extra => m.form.extra = move text
+            .ComputerName => m.form.computer = move text
+            .Search => {
+                m.form.search = move text
+                refresh_tab(mut m)
+            }
+        }
+        .Submit => submit(mut m)
+        .Pick => m.acts.push(.Pick)
+        .NewCode => open_sheet(mut m, .Pair)
+        .CopyCode => {
+            m.copied = true
+            m.acts.push(.Copy { text: m.code.clone() })
+        }
+        .Reveal { path } => m.acts.push(.Reveal { path: move path })
+        .Pause => if m.index() is .Some(i) { change(mut m, if m.status.boxes[i].state == "paused" { "resume" } else { "pause" }, "") }
+        .PauseAll => {
+            m.busy = true
+            m.acts.push(.Ask { about: .Change { verb: "pause" }, ask: samebox.control.Ask { verb: if m.status.paused { "resume" } else { "pause" }, box: "", path: "", value: "" } })
+        }
+        .Autostart => change(mut m, "autostart", if m.status.autostart { "off" } else { "on" })
+        .Keep { days } => change(mut m, "keep", "$days")
+        .Limit { bytes } => change(mut m, "limit", "$bytes")
+        .RenameBox => if !m.form.box_name.trim().is_empty() { change(mut m, "rename", m.form.box_name.trim()) }
+        .RenameComputer => if !m.form.computer.trim().is_empty() { change(mut m, "computer", m.form.computer.trim()) }
+        .AddAddress => if !m.form.extra.trim().is_empty() {
+            change(mut m, "address", m.form.extra.trim())
+            m.form.extra = ""
+        }
+        .DropAddress { text } => change(mut m, "address", "-$text")
+        .Restore { path, id } => ask(mut m, .Restore { path: path.clone() }, "restore", path, id)
+        .Resolve { path, keep } => ask(mut m, .Resolve { path: path.clone() }, "resolve", path, if keep { "keep" } else { "drop" })
+        .Retry => {
+            m.link = .Starting
+            m.since = m.now
+            m.acts.push(.Start)
+        }
+    }
+}
+
+priv fn watch_clashes(mut m: Model) {
+    let now: Set<str> = Set.new()
+    let fresh: Vec<str> = []
+    for b in m.status.boxes { for c in b.conflicts {
+        let name = "${b.id}/${c.path}"
+        let _ = now.insert(name.clone())
+        if m.clashes is .Some(old) { if !old.contains(name) { fresh.push(leaf(main_path(c.path))) } }
+    } }
+    let before = if m.clashes is .Some(old) { old.len() } else { 0 }
+    if now.len() != before { m.acts.push(.Badge { count: now.len() }) }
+    if !fresh.is_empty() {
+        m.acts.push(.Tell { title: if fresh.len() == 1 { "Two versions of ${fresh[0]}" } else { "Two versions of ${fresh.len()} files" }, body: "Both are safe. Open Samebox to choose one." })
+    }
+    m.clashes = .Some(now)
+}
+
+priv fn take_status(mut m: Model, move reply: samebox.control.Reply) {
+    m.link = .Ready
+    m.status = move reply
+    watch_clashes(mut m)
+    if m.index() is .None {
+        if m.sheet == .Pair || m.sheet == .Forget || m.sheet == .Reset { m.sheet = .None }
+        select(mut m, if m.status.boxes.is_empty() { "" } else { m.status.boxes[0].id.clone() })
+    }
+    let .Some(i) = m.index() else { return }
+    let b = m.status.boxes[i]
+    m.peak = if b.state == "syncing" { std.num.max<u64>(m.peak, b.left_bytes) } else { 0 }
+    if m.tab == .Conflicts && b.conflicts.is_empty() { m.tab = .Activity }
+    if m.sheet == .Pair && !m.code.is_empty() {
+        for c in m.status.boxes[i].computers {
+            if c.online && !m.known.contains(c.id) {
+                m.linked = c.name.clone()
+                m.linked_at = m.now
+                m.sheet = .Linked
+                break
+            }
+        }
+    }
+}
+
+priv fn take_events(mut m: Model, move events: Vec<samebox.control.Event>) {
+    let last = if m.events.is_empty() { 0 } else { m.events[m.events.len() - 1].id }
+    for e in move events { if e.id > last { m.events.push(move e) } }
+    if m.events.len() > 500 { m.events.drop_front(m.events.len() - 500) }
+}
+
+fn receive(mut m: Model, move about: About, move reply: samebox.control.Reply) {
+    if !(about is .Status | .Events | .Versions { .. }) { m.busy = false }
+    if !reply.error.is_empty() {
+        if about is .Status | .Events | .Versions { .. } { return }
+        if m.sheet == .None { say(mut m, reply.error) } else { m.problem = reply.error.clone() }
+        return
+    }
+    match move about {
+        .Status => take_status(mut m, move reply)
+        .Events => take_events(mut m, move reply.events)
+        .Versions { box, search } => if box == m.box && search == m.form.search { m.versions = .Some(move reply.versions) }
+        .Create | .Join => {
+            m.box = reply.value.clone()
+            m.page = .Box
+            m.tab = .Activity
+            m.sheet = .None
+            ask(mut m, .Status, "status", "", "")
+        }
+        .Share => {
+            m.code = reply.value.clone()
+            m.until = reply.until
+            m.copied = false
+        }
+        .Change { verb } => {
+            if verb == "reset" {
+                m.box = reply.value.clone()
+                say(mut m, "The new key is ready. Add your other computers again.")
+            }
+            if (verb == "forget" && m.sheet == .Forget) || (verb == "reset" && m.sheet == .Reset) { m.sheet = .None }
+            ask(mut m, .Status, "status", "", "")
+        }
+        .Restore { path } => {
+            say(mut m, "${leaf(path)} is back.")
+            refresh_tab(mut m)
+        }
+        .Resolve { path } => {
+            say(mut m, "Kept your choice of ${leaf(main_path(path))}. The other one is in History.")
+            ask(mut m, .Status, "status", "", "")
+        }
+    }
+}
+
+fn unanswered(mut m: Model, about: About) {
+    if about is .Status {
+        match m.link {
+            .Loading | .Ready => {
+                m.link = .Starting
+                m.since = m.now
+                m.acts.push(.Start)
+            }
+            .Starting => if m.now - m.since >= START_SECONDS { m.link = .Lost }
+            .Lost => {}
+        }
+        return
+    }
+    if about is .Events | .Versions { .. } { return }
+    m.busy = false
+    let why = "Samebox did not answer. Try again."
+    if m.sheet == .None { say(mut m, why) } else { m.problem = why }
+}

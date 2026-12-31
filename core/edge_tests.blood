@@ -1,0 +1,565 @@
+namespace samebox.engine
+
+priv fn pair(a: str, b: str) -> Lan needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, samebox.store.Damaged } {
+    let n = boot([a.clone(), b.clone()])?
+    plug(mut n, 0, 1)?
+    let _ = settle(mut n)?
+    n
+}
+
+priv fn look(mut n: Lan) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    for i in 0..n.engines.len() { on(mut n.engines[i], .Changed { scope: samebox.store.Scope.all() })? }
+    settle(mut n)?
+}
+
+test "an edit made after the scan is never overwritten" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let n = pair("/a", "/b")?
+        put("/a", "n.txt", "v1")?
+        let _ = look(mut n)?
+        put("/a", "n.txt", "v2 from left")?
+        on(mut n.engines[0], .Changed { scope: samebox.store.Scope.all() })?
+        put("/b", "n.txt", "late edit on right")?
+        let moved: u64 = 0
+        for _ in 0..20 { let _ = turn(mut n, mut moved)? }
+        assert visible("/b")?.values().contains("late edit on right")
+        let _ = look(mut n)?
+        let texts = visible("/a")?.values()
+        assert texts.contains("v2 from left") && texts.contains("late edit on right")
+        assert agree(n.roots)?
+    }
+}
+
+test "a missing or unmounted folder is an error, not a mass delete" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let f = samebox.store.open({ std.sys.Fs.make_dir_all("/a")?; "/a" }, "left")?
+        put("/a", "keep.txt", "keep")?
+        let _ = samebox.store.scan(mut f, samebox.store.Scope.all())?
+        std.sys.Fs.remove_tree("/a")?
+        std.sys.Fs.make_dir_all("/a")?
+        assert (try samebox.store.scan(mut f, samebox.store.Scope.all())).is_err()
+        assert !samebox.store.entries(f)[0].deleted
+    }
+}
+
+test "a damaged index stops the box and is not overwritten" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/a")?
+        let _ = samebox.store.open("/a", "left")?
+        std.sys.write_text("/a/.samebox/index", "not json")?
+        let refused = try { let _ = samebox.store.open("/a", "left")?; false } catch { samebox.store.Damaged { .. } => true, std.sys.IoError { .. } => false }
+        assert refused && text_at("/a/.samebox/index")? == "not json"
+    }
+}
+
+test "a journal cut or damaged anywhere loses only its tail and deletes nothing" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/a")?
+        let f = samebox.store.open("/a", "left")?
+        for i in 0..6 {
+            put("/a", "$i.txt", "text $i")?
+            let _ = samebox.store.scan(mut f, samebox.store.Scope.all())?
+            let _ = samebox.store.commit(mut f)?
+        }
+        let index = std.sys.Fs.read("/a/.samebox/index")?
+        let name = ""
+        for e in std.sys.Fs.list("/a/.samebox")? { if e.name.starts_with("journal-") { name = e.name.clone() } }
+        assert !name.is_empty()
+        let whole = std.sys.Fs.read("/a/.samebox/$name")?
+        let at: u64 = 0
+        while at < whole.len() {
+            for damage in [false, true] {
+                let bytes = if damage { let b = whole.clone(); b[at] ^= 64; b } else { whole.view_of()[0..at].to_vec() }
+                std.sys.Fs.write("/a/.samebox/index", index)?
+                std.sys.Fs.write("/a/.samebox/$name", bytes)?
+                let again = samebox.store.open("/a", "left")?
+                let _ = samebox.store.scan(mut again, samebox.store.Scope.all())?
+                let known = samebox.store.entries(again)
+                assert known.len() == 6
+                for e in known { assert !e.deleted && samebox.state.valid(e) }
+                for e in std.sys.Fs.list("/a/.samebox")? { if e.name.starts_with("journal-") { std.sys.Fs.remove("/a/.samebox/${e.name}")? } }
+            }
+            at += 37
+        }
+    }
+}
+
+test "a corrupt piece is never used and is fetched again" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        for root in ["/a", "/b"] { std.sys.Fs.make_dir_all(root)?; let _ = samebox.store.open(root, "x")? }
+        put("/a", "n.txt", "good")?
+        std.sys.write_text("/b/.samebox/chunks/${samebox.store.hash("good")}", "evil")?
+        let n = pair("/a", "/b")?
+        for _ in 0..3 { n.now += 10_000_000_000; let _ = settle(mut n)? }
+        assert text_at("/b/n.txt")? == "good"
+        assert std.sys.Fs.list("/b/.samebox/chunks")?.is_empty()
+    }
+}
+
+test "a folder can become a file and a file can become a folder" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let n = pair("/a", "/b")?
+        put("/a", "x/one.txt", "one")?
+        put("/a", "y", "two")?
+        let _ = look(mut n)?
+        std.sys.Fs.remove_tree("/a/x")?
+        put("/a", "x", "now a file")?
+        std.sys.Fs.remove("/a/y")?
+        put("/a", "y/deep/three.txt", "three")?
+        for _ in 0..4 { n.now += 10_000_000_000; let _ = look(mut n)? }
+        assert agree(n.roots)?
+        assert text_at("/b/x")? == "now a file" && text_at("/b/y/deep/three.txt")? == "three"
+        std.sys.Fs.remove_tree("/a/y")?
+        let _ = look(mut n)?
+        assert !std.sys.Fs.exists("/b/y")?
+    }
+}
+
+test "a file edited here while it became a folder there keeps both" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let n = pair("/a", "/b")?
+        put("/a", "d", "file")?
+        let _ = look(mut n)?
+        std.sys.Fs.remove("/a/d")?
+        put("/a", "d/c.txt", "inside")?
+        put("/b", "d", "edited file")?
+        for _ in 0..5 { n.now += 10_000_000_000; let _ = look(mut n)? }
+        let texts = visible("/a")?.values()
+        assert agree(n.roots)?
+        assert texts.len() == 2 && texts.contains("inside") && texts.contains("edited file")
+    }
+}
+
+priv fn hostile(path: str) -> samebox.state.Entry { samebox.state.Entry { path: path.clone(), clock: [], chunks: [], size: 0, deleted: false, exec: false, modified: 0 } }
+
+test "an entry that leaves no room for this computer is refused" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let n = pair("/a", "/b")?
+        put("/a", "mine.txt", "mine")?
+        let _ = look(mut n)?
+        let crowd: Vec<samebox.state.Tick> = []
+        for i in 0..64 { crowd.push(samebox.state.Tick { device: "${100 + i}", count: 9 }) }
+        let entries = [samebox.state.Entry { clock: crowd.clone(), ..hostile("mine.txt") }, samebox.state.Entry { clock: crowd.clone(), ..hostile("new.txt") }, samebox.state.Entry { clock: [samebox.state.Tick { device: "7", count: 1 }], ..hostile("fine.txt") }]
+        on(mut n.engines[0], .Index { conn: 2, entries: entries.to_vec() })?
+        let _ = settle(mut n)?
+        assert text_at("/a/mine.txt")? == "mine"
+        assert !std.sys.Fs.exists("/a/new.txt")? && std.sys.Fs.exists("/a/fine.txt")?
+        for e in samebox.store.entries(n.engines[0].folder) { assert samebox.state.valid(e) }
+    }
+}
+
+test "old versions are cleaned up by age and empty folders go with them" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/a")?
+        let _ = samebox.store.open("/a", "left")?
+        put("/a", ".samebox/history/docs/old.txt/100-abc", "old")?
+        put("/a", ".samebox/history/new.txt/900-abc", "newer")?
+        put("/a", ".samebox/history/new.txt/50-abc", "ancient")?
+        assert samebox.store.versions("/a")?.map { v => v.at } == [900, 100, 50]
+        assert samebox.store.prune("/a", 0)? == 15
+        assert samebox.store.prune("/a", 500)? == 5
+        assert samebox.store.versions("/a")?.len() == 1
+        assert !std.sys.Fs.exists("/a/.samebox/history/docs")? && std.sys.Fs.exists("/a/.samebox/history")?
+        assert (try samebox.store.restore("/a", "../../etc/passwd", "1-a")).is_err()
+        assert (try samebox.store.restore("/a", "new.txt", "../new.txt/900-abc")).is_err()
+    }
+}
+
+test "a .samebox folder other users can read is refused" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let base = std.r#test.TempDir.with_prefix("samebox")?
+        defer std.r#test.TempDir.close(move base)?
+        std.sys.Fs.make_dir_all(base.join("a"))?
+        std.sys.Fs.create_dir_mode(base.join("a/.samebox"), 0o755)?
+        assert try { let _ = samebox.store.open(base.join("a"), "left")?; false } catch { samebox.store.Damaged { .. } => true, _ => ? }
+    }
+}
+
+test "case-only renames, the executable bit and file times reach the other side" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Fixed } {
+        let base = std.r#test.TempDir.with_prefix("samebox")?
+        defer std.r#test.TempDir.close(move base)?
+        let (a, b): (str, str) = (base.join("a")?, base.join("b")?)
+        let n = pair(a, b)?
+        put(a, "École.txt", "same bytes")?
+        {
+            let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$a/run.sh"), .CreateNew, 0o755)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.write_all(fd, "#!/bin/sh")?
+        }
+        let _ = look(mut n)?
+        let (from, to) = (std.sys.Fs.lstat("$a/run.sh")?, std.sys.Fs.lstat("$b/run.sh")?)
+        assert to.mode & 0o100 != 0 && to.modified.ns == from.modified.ns
+        assert std.sys.Fs.lstat("$b/École.txt")?.mode & 0o111 == 0
+        std.sys.Fs.rename("$a/École.txt", "$a/école.txt")?
+        for _ in 0..3 { n.now += 10_000_000_000; let _ = look(mut n)? }
+        assert visible(b)?.keys().contains("école.txt") && !(visible(b)?.keys().contains("École.txt"))
+    }
+}
+
+test "an unreadable folder is reported and nothing in it counts as deleted" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Fixed } {
+        let base = std.r#test.TempDir.with_prefix("samebox")?
+        defer std.r#test.TempDir.close(move base)?
+        let a = base.join("a")?
+        std.sys.Fs.make_dir_all(a)?
+        let f = samebox.store.open(a, "left")?
+        put(a, "d/x.txt", "x")?
+        let _ = samebox.store.scan(mut f, samebox.store.Scope.all())?
+        std.sys.Fs.rename("$a/d", base.join("moved"))?
+        std.sys.Fs.create_dir_mode("$a/d", 0o000)?
+        if (try std.sys.Fs.list("$a/d")).is_ok() { return }
+        put(a, "new.txt", "new")?
+        assert samebox.store.scan(mut f, samebox.store.Scope.all())?.len() == 1
+        let known = samebox.store.entries(f)
+        assert known.len() == 2 && !known[0].deleted
+        let top = samebox.store.Scope { shallow: Set.new(), deep: Set.new() }
+        let _ = top.shallow.insert("")
+        assert samebox.store.scan(mut f, top)?.len() == 1
+        std.sys.Fs.remove("$a/d")?
+        assert samebox.store.scan(mut f, top)?.is_empty()
+    }
+}
+
+test "a linked directory cannot lead a write or a delete out of the folder" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Fixed } {
+        let base = std.r#test.TempDir.with_prefix("samebox")?
+        defer std.r#test.TempDir.close(move base)?
+        let (a, b): (str, str) = (base.join("a")?, base.join("b")?)
+        let n = pair(a, b)?
+        std.sys.Fs.make_dir_all(base.join("outside"))?
+        std.sys.Fs.symlink(base.join("outside"), "$b/evil")?
+        put(a, "evil/x.txt", "payload")?
+        put(a, "docs/x.txt", "precious")?
+        let _ = look(mut n)?
+        assert std.sys.Fs.list(base.join("outside"))?.is_empty()
+        assert text_at("$b/docs/x.txt")? == "precious"
+        std.sys.Fs.rename("$b/docs", base.join("elsewhere"))?
+        std.sys.Fs.symlink(base.join("elsewhere"), "$b/docs")?
+        std.sys.Fs.remove("$a/docs/x.txt")?
+        on(mut n.engines[0], .Changed { scope: samebox.store.Scope.all() })?
+        let _ = settle(mut n)?
+        assert text_at(base.join("elsewhere/x.txt"))? == "precious"
+    }
+}
+
+test "a save between preparing and swapping wins over the incoming version" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/a")?
+        let f = samebox.store.open("/a", "left")?
+        put("/a", "n.txt", "before")?
+        let _ = samebox.store.scan(mut f, samebox.store.Scope.all())?
+        let piece = samebox.store.put_chunk("/a", "incoming")?
+        let old = samebox.store.entries(f)[0].clone()
+        let clock = old.clock.clone()
+        clock.push(samebox.state.Tick { device: "right", count: 1 })
+        let entry = samebox.state.Entry { clock, size: 8, chunks: [piece], ..old }
+        for late in [true, false] {
+            let dirs: Set<str> = Set.new()
+            let ready = samebox.store.prepare(f, Map.new(), entry, false, 0, mut dirs)?
+            if late { put("/a", "n.txt", "saved just now")? }
+            let placed = try { samebox.store.place(f, mut ready, mut dirs)?; true } catch { samebox.store.Busy {} => false, std.sys.IoError { .. } => false }
+            assert placed != late
+            std.test.assert_eq("file", text_at("/a/n.txt")?, if late { "saved just now" } else { "incoming" })
+            if late { let _ = samebox.store.scan(mut f, samebox.store.Scope.all())? }
+        }
+    }
+}
+
+test "keeping a conflict copy never writes outside the box" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/home/box/.samebox/history")?
+        put("/home", ".zshrc", "mine")?
+        let trap = ". (conflict aaaaaaaaaaaa)./.zshrc"
+        put("/home/box", trap, "evil")?
+        assert (try samebox.store.resolve("/home/box", trap, true)).is_err()
+        assert text_at("/home/.zshrc")? == "mine"
+    }
+}
+
+test "a big file from long ago is read like any other" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Clock.Test.advance(std.time.nanos(1_800_000_000_000_000_000u64))
+        std.sys.Fs.make_dir_all("/a")?
+        let f = samebox.store.open("/a", "left")?
+        {
+            let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("/a/old.bin"), .CreateNew, 0o600)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.write_all(fd, Vec.filled<u8>(16_777_300, 1u8))?
+            std.sys.Fs.set_times_fd(fd, .Omit, .At(std.time.Timestamp { ns: -9_223_372_036_000_000_000 }))?
+        }
+        let _ = samebox.store.scan(mut f, samebox.store.Scope.all())?
+        let known = samebox.store.entries(f)
+        assert known.len() == 1 && samebox.state.valid(known[0])
+    }
+}
+
+test "a journal that ends in half a letter keeps everything before it" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/a")?
+        let f = samebox.store.open("/a", "left")?
+        put("/a", "one.txt", "1")?
+        let _ = samebox.store.scan(mut f, samebox.store.Scope.all())?
+        let _ = samebox.store.commit(mut f)?
+        for e in std.sys.Fs.list("/a/.samebox")? {
+            if !e.name.starts_with("journal-") { continue }
+            let bytes = std.sys.Fs.read("/a/.samebox/${e.name}")?
+            bytes.push(0xc3)
+            std.sys.Fs.write("/a/.samebox/${e.name}", bytes)?
+        }
+        assert samebox.store.entries(samebox.store.open("/a", "left")?).len() == 1
+    }
+}
+
+test "a file that cannot be replaced is saved in the history once, not at every try" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/a")?
+        let f = samebox.store.open("/a", "left")?
+        put("/a", "n.txt", "before")?
+        let _ = samebox.store.scan(mut f, samebox.store.Scope.all())?
+        let piece = samebox.store.put_chunk("/a", "incoming")?
+        let old = samebox.store.entries(f)[0].clone()
+        let entry = samebox.state.Entry { clock: samebox.state.bump(old.clock, "right"), size: 8, chunks: [piece], ..old }
+        for _ in 0..5 {
+            std.sys.Clock.sleep(std.time.seconds(1))
+            let dirs: Set<str> = Set.new()
+            let _ = samebox.store.prepare(f, Map.new(), entry, false, 0, mut dirs)?
+        }
+        assert samebox.store.versions("/a")?.len() == 1
+    }
+}
+
+test "a piece that moved inside its file is served from its new place" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let (one, two) = (std.text.join(Vec.filled<str>(samebox.state.CHUNK, "1"), ""), std.text.join(Vec.filled<str>(samebox.state.CHUNK, "2"), ""))
+        let n = boot(["/a"])?
+        put("/a", "f", "$one$two")?
+        let _ = settle(mut n)?
+        put("/a", "f", "$two$one")?
+        let _ = settle(mut n)?
+        let h = samebox.store.hash(one)
+        assert samebox.store.read_chunk("/a", n.engines[0].have.lookup(h) ?? [], h)?.len() == samebox.state.CHUNK
+    }
+}
+
+test "pieces are thrown away as soon as their file is complete" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let n = boot(["/a"])?
+        on(mut n.engines[0], .Joined { conn: 7, device: "b", name: "b" })?
+        let done = samebox.store.put_chunk("/a", "done")?
+        let (first, second) = (samebox.state.Entry { clock: [samebox.state.Tick { device: "b", count: 1 }], chunks: [done.clone()], size: 4, ..hostile("done.txt") }, samebox.state.Entry { clock: [samebox.state.Tick { device: "b", count: 1 }], chunks: [samebox.store.hash("late")], size: 4, ..hostile("late.txt") })
+        on(mut n.engines[0], .Index { conn: 7, entries: [first, second] })?
+        on(mut n.engines[0], .Stored { conn: 7, piece: done })?
+        for _ in 0..3 { let _ = tick(mut n.engines[0], n.now)?; n.now += 1_000_000_000 }
+        assert text_at("/a/done.txt")? == "done" && n.engines[0].coming.len() == 1
+        assert std.sys.Fs.list("/a/.samebox/chunks")?.is_empty()
+    }
+}
+
+test "a flood of files stops at a limit and says so" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let n = boot(["/a"])?
+        on(mut n.engines[0], .Joined { conn: 7, device: "b", name: "b" })?
+        n.engines[0].room = 100_000
+        let entries: Vec<samebox.state.Entry> = []
+        for i in 0..1000 { entries.push(samebox.state.Entry { clock: [samebox.state.Tick { device: "b", count: 1 }], chunks: [samebox.store.hash("x")], size: 1, ..hostile("$i") }) }
+        on(mut n.engines[0], .Index { conn: 7, entries })?
+        assert n.engines[0].offers.len() < 300 && n.engines[0].offered <= 100_000 && n.engines[0].problems.len() == 1
+        on(mut n.engines[0], .Left { conn: 7 })?
+        assert n.engines[0].offered == 0
+    }
+}
+
+test "a deleted file does not trouble a folder that took its name" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let n = boot(["/a"])?
+        put("/a", "d/x.txt", "x")?
+        let _ = settle(mut n)?
+        on(mut n.engines[0], .Joined { conn: 7, device: "b", name: "b" })?
+        on(mut n.engines[0], .Index { conn: 7, entries: [samebox.state.Entry { clock: [samebox.state.Tick { device: "b", count: 2 }], deleted: true, ..hostile("d") }] })?
+        for _ in 0..3 { let _ = tick(mut n.engines[0], n.now)?; n.now += 3_000_000_000 }
+        assert n.engines[0].going.is_empty() && n.engines[0].problems.is_empty() && text_at("/a/d/x.txt")? == "x"
+    }
+}
+
+test "files arrive once the rule that kept them out is gone" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let n = pair("/a", "/b")?
+        put("/b", ".sameboxignore", "*.log\n")?
+        put("/a", ".sameboxignore", "*.log\n")?
+        let _ = look(mut n)?
+        std.sys.Fs.remove("/a/.sameboxignore")?
+        put("/a", "x.log", "log")?
+        put("/b", ".sameboxignore", "*.log\n#\n")?
+        on(mut n.engines[0], .Changed { scope: samebox.store.Scope.all() })?
+        let _ = settle(mut n)?
+        for root in n.roots { put(root, ".sameboxignore", "")? }
+        for _ in 0..3 { n.now += 10_000_000_000; let _ = look(mut n)? }
+        assert text_at("/b/x.log")? == "log"
+    }
+}
+
+test "a warning stays until its own folder is fine again" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/a")?
+        let f = samebox.store.open("/a", "left")?
+        put("/a", "odd/a\u{202e}b", "x")?
+        put("/a", "fine/c", "x")?
+        assert samebox.store.scan(mut f, samebox.store.Scope.all())?.len() == 1
+        let part = samebox.store.Scope { shallow: Set.new(), deep: Set.new() }
+        let _ = part.shallow.insert("fine")
+        assert samebox.store.scan(mut f, part)?.len() == 1
+        std.sys.Fs.remove("/a/odd/a\u{202e}b")?
+        let _ = part.shallow.insert("odd")
+        assert samebox.store.scan(mut f, part)?.is_empty()
+    }
+}
+
+test "a link in the way is reported and the file arrives when it is gone" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Fixed } {
+        let base = std.r#test.TempDir.with_prefix("samebox")?
+        defer std.r#test.TempDir.close(move base)?
+        let (a, b): (str, str) = (base.join("a")?, base.join("b")?)
+        let n = pair(a, b)?
+        std.sys.Fs.symlink("/nowhere", "$b/n.txt")?
+        put(a, "n.txt", "news")?
+        let _ = look(mut n)?
+        assert (n.engines[1].problems.lookup("n.txt") ?? "").contains("already has this name")
+        std.sys.Fs.remove("$b/n.txt")?
+        for _ in 0..3 { n.now += 10_000_000_000; let _ = look(mut n)? }
+        assert text_at("$b/n.txt")? == "news" && n.engines[1].problems.is_empty()
+    }
+}
+
+test "a private file stays private on every computer" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Fixed } {
+        let base = std.r#test.TempDir.with_prefix("samebox")?
+        defer std.r#test.TempDir.close(move base)?
+        let (a, b): (str, str) = (base.join("a")?, base.join("b")?)
+        let n = pair(a, b)?
+        {
+            let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$a/key"), .CreateNew, 0o600)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.write_all(fd, "secret")?
+        }
+        put(a, "open", "all")?
+        let _ = look(mut n)?
+        assert std.sys.Fs.lstat("$b/key")?.mode & 0o777 == 0o600 && std.sys.Fs.lstat("$b/open")?.mode & 0o044 != 0
+        std.sys.write_text("$b/key", "secret 2")?
+        let _ = look(mut n)?
+        assert text_at("$a/key")? == "secret 2" && std.sys.Fs.lstat("$a/key")?.mode & 0o777 == 0o600
+    }
+}
+
+test "a file made private or shared later becomes so on every computer" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Fixed } {
+        let base = std.r#test.TempDir.with_prefix("samebox")?
+        defer std.r#test.TempDir.close(move base)?
+        let (a, b): (str, str) = (base.join("a")?, base.join("b")?)
+        let n = pair(a, b)?
+        put(a, "key", "template")?
+        let _ = look(mut n)?
+        for (mode, others) in [(0o600u32, false), (0o644u32, true), (0o600u32, false)] {
+            {
+                let fd = std.sys.Fs.open("$a/key", .ReadNonBlockNoFollow)?
+                defer std.sys.Fs.close_quiet(move fd)
+                std.sys.set_file_mode(fd, mode)?
+            }
+            let _ = look(mut n)?
+            for root in n.roots { assert (std.sys.Fs.lstat("$root/key")?.mode & 0o044 != 0) == others }
+            assert text_at("$b/key")? == "template" && visible(b)?.len() == 1
+        }
+    }
+}
+
+test "a long list of files is sent in steps, each one after the last has left" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let n = boot(["/a"])?
+        for i in 0..9000 { samebox.store.remember(mut n.engines[0].folder, samebox.state.Entry { clock: [samebox.state.Tick { device: "b", count: 1 }], deleted: true, ..hostile("$i") }, 0, 0, false) }
+        let _ = samebox.store.commit(mut n.engines[0].folder)?
+        on(mut n.engines[0], .Joined { conn: 7, device: "b", name: "b" })?
+        let seen: u64 = 0
+        for step in 0..9 {
+            let jobs = std.mem.take(mut n.engines[0].out)
+            let (lists, done): (u64, bool) = (0, false)
+            for o in jobs { match o.job { .Index { entries, .. } => { lists += 1; seen += entries.len() }, .Done => done = true, _ => {} } }
+            assert lists == 1 && done == (seen == 9000)
+            if done { assert step > 0; return }
+            on(mut n.engines[0], .Sent { conn: 7 })?
+        }
+        assert false
+    }
+}
+
+test "files beyond every limit cost no memory" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let n = boot(["/a"])?
+        on(mut n.engines[0], .Joined { conn: 7, device: "b", name: "b" })?
+        let crowd: Vec<samebox.state.Tick> = [samebox.state.Tick { device: "${100 + i}", count: 9 } for i in 0..64]
+        let entries: Vec<samebox.state.Entry> = [samebox.state.Entry { clock: crowd.clone(), deleted: true, ..hostile("$i") } for i in 0..10_400]
+        on(mut n.engines[0], .Index { conn: 7, entries })?
+        for _ in 0..55 { let _ = tick(mut n.engines[0], n.now)?; n.now += 1_000_000_000 }
+        assert n.engines[0].offered == 0 && n.engines[0].problems.len() == n.engines[0].folder.refused.len() + 1
+    }
+}
+
+test "a rule that is gone brings back files deep inside at once" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/a")?
+        let f = samebox.store.open("/a", "left")?
+        put("/a", ".sameboxignore", "*.log\n")?
+        put("/a", "sub/deep/x.log", "x")?
+        put("/a", "sub/deep/y", "y")?
+        let _ = samebox.store.scan(mut f, samebox.store.Scope.all())?
+        assert !f.files.contains("sub/deep/x.log")
+        std.sys.Fs.remove("/a/.sameboxignore")?
+        let part = samebox.store.Scope { shallow: Set.new(), deep: Set.new() }
+        let _ = part.shallow.insert("")
+        let _ = samebox.store.scan(mut f, part)?
+        assert f.files.contains("sub/deep/x.log")
+    }
+}
+
+test "an old version counts its days from when it was really replaced" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/a")?
+        let f = samebox.store.open("/a", "left")?
+        put("/a", "n.txt", "before")?
+        let _ = samebox.store.scan(mut f, samebox.store.Scope.all())?
+        let piece = samebox.store.put_chunk("/a", "incoming")?
+        let old = samebox.store.entries(f)[0].clone()
+        let entry = samebox.state.Entry { clock: samebox.state.bump(old.clock, "right"), size: 8, chunks: [piece], ..old }
+        let dirs: Set<str> = Set.new()
+        let _ = samebox.store.prepare(f, Map.new(), entry, false, 0, mut dirs)?
+        std.sys.Clock.sleep(std.time.seconds(1000))
+        let before = std.sys.Clock.wall().ns
+        let _ = samebox.store.prepare(f, Map.new(), entry, false, 0, mut dirs)?
+        let _ = samebox.store.prune("/a", before)?
+        assert samebox.store.versions("/a")?.len() == 1
+    }
+}
+
+test "a power cut right after a save is not taken for a deletion" {
+    for seed in 0..12u64 {
+        provide { std.sim.SimDisk, std.sys.Clock.Fixed } {
+            provide { std.sys.SimFs } {
+                std.sys.Fs.make_dir_all("/a/d")?
+                for dir in ["/", "/a"] { sync_dir(dir)? }
+                let f = samebox.store.open("/a", "left")?
+                {
+                    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("/a/d/n.txt"), .CreateNew, 0o644)?
+                    defer std.sys.Fs.close_quiet(move fd)
+                    std.sys.Fs.write_all(fd, "just saved")?
+                }
+                let _ = samebox.store.scan(mut f, samebox.store.Scope.all())?
+                assert samebox.store.commit(mut f)?.len() == 1
+            }
+            std.sim.Disk.crash(seed)
+            provide { std.sys.SimFs } {
+                let f = samebox.store.open("/a", "left")?
+                let _ = samebox.store.scan(mut f, samebox.store.Scope.all())?
+                assert text_at("/a/d/n.txt")? == "just saved" && !samebox.store.entries(f)[0].deleted
+            }
+        }
+    }
+}

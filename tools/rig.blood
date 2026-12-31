@@ -1,0 +1,96 @@
+namespace samebox.tools.rig
+
+pub struct Computer { pub name: str, pub root: str, pub port: u16, pub search: u16, priv program: str }
+
+pub struct Broken { pub why: str }
+
+pub fn Computer.new(program: str, base: str, name: str, port: u16) -> Computer { Computer { name: name.clone(), root: "$base/$name", port, search: port + 1, program: program.clone() } }
+
+pub fn Computer.near(c: Computer, search: u16) -> Computer { Computer { search, ..c.clone() } }
+
+pub fn Computer.home(c: Computer) -> str { "${c.root}/state" }
+
+pub fn Computer.address(c: Computer) -> str { "127.0.0.1:${c.port}" }
+
+pub fn Computer.run(c: Computer, args: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(c.program)
+    cmd.args = args.clone()
+    cmd.env = .Some(["HOME=${c.root}", "PATH=/usr/bin:/bin", "SAMEBOX_HOME=${c.home()}", "SAMEBOX_PORT=${c.port}", "SAMEBOX_SEARCH_PORT=${c.search}"])
+    cmd.timeout_ns = 60_000_000_000
+    std.sys.Process.run_status(cmd)?
+}
+
+pub fn Computer.say(c: Computer, args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, Broken } {
+    let out = c.run(args)?
+    if !(out.status is .Code { code: 0 }) { fail Broken { why: "samebox ${std.text.join(args, " ")} on ${c.name}: ${out.stderr}${out.stdout}" } }
+    out.stdout
+}
+
+priv fn typing(c: Computer, code: str, args: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let all: Vec<str> = ["-c", "code=\"$$1\"; shift; printf '%s\\n' \"$$code\" | \"$$0\" \"$$@\"", c.program.clone(), code.clone()]
+    for a in args { all.push(a.clone()) }
+    Computer { program: "/bin/sh", ..c.clone() }.run(all)?
+}
+
+pub fn Computer.join(c: Computer, code: str, host: str) needs { std.sys.Process } fails { std.sys.IoError, Broken } {
+    let out = typing(c, code, if host.is_empty() { ["join", c.folder()] } else { ["join", c.folder(), host.clone()] })?
+    if !(out.status is .Code { code: 0 }) { fail Broken { why: "join on ${c.name}: ${out.stderr}${out.stdout}" } }
+}
+
+pub fn Computer.join_refused(c: Computer, code: str, host: str, with: str) needs { std.sys.Process } fails { std.sys.IoError, Broken } {
+    let out = typing(c, code, ["join", c.folder(), host.clone()])?
+    if out.status is .Code { code: 0 } || !out.stderr.contains(with) { fail Broken { why: "join on ${c.name} should say \"$with\" but said: ${out.stderr}${out.stdout}" } }
+}
+
+pub fn Computer.refuses(c: Computer, args: Vec<str>, with: str) needs { std.sys.Process } fails { std.sys.IoError, Broken } {
+    let out = c.run(args)?
+    if out.status is .Code { code: 0 } || !out.stderr.contains(with) { fail Broken { why: "samebox ${std.text.join(args, " ")} on ${c.name} should say \"$with\" but said: ${out.stderr}${out.stdout}" } }
+}
+
+pub fn Computer.ask(c: Computer, verb: str, box: str, path: str, value: str) -> samebox.control.Reply needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, Broken } {
+    let r = samebox.control.send(samebox.config.socket(c.home()), samebox.control.Ask { verb: verb.clone(), box: box.clone(), path: path.clone(), value: value.clone() })?
+    if !r.error.is_empty() { fail Broken { why: "$verb on ${c.name}: ${r.error}" } }
+    r
+}
+
+pub fn Computer.box(c: Computer) -> samebox.control.Box needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, Broken } {
+    let all = c.ask("status", "", "", "")?.boxes
+    if all.is_empty() { fail Broken { why: "${c.name} has no box" } }
+    all[0].clone()
+}
+
+pub fn Computer.folder(c: Computer) -> str { "${c.root}/Box" }
+
+pub fn Computer.file(c: Computer, path: str) -> str { "${c.folder()}/$path" }
+
+pub fn code_in(text: str) -> str fails { Broken } {
+    for word in text.replace("\n", " ").split(" ") { if word.len() == 14 && word.byte(4) == '-' && word.byte(9) == '-' { return word.clone() } }
+    fail Broken { why: "no pairing code in: $text" }
+}
+
+pub fn tree(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    walk(root, "", mut out)?
+    out.sort()
+    std.text.join(out, "\n")
+}
+
+priv fn walk(root: str, dir: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list("$root/$dir")? {
+        if e.name == samebox.state.META { continue }
+        let path = "$dir${e.name}"
+        if e.kind is .Dir { walk(root, "$path/", mut out)?; continue }
+        let st = std.sys.Fs.lstat("$root/$path")?
+        out.push("$path ${st.mode & 0o100} ${samebox.store.hash(std.sys.Fs.read("$root/$path")?)}")
+    }
+}
+
+pub fn same(one: Computer, two: Computer, seconds: u64) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let until = std.sys.Clock.now() + seconds * 1_000_000_000
+    while std.sys.Clock.now() < until {
+        let (left, right): (Option<str>, Option<str>) = (try tree(one.folder()), try tree(two.folder()))
+        if left is .Some(l) { if right is .Some(r) { if l == r { return true } } }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    false
+}

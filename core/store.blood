@@ -1,0 +1,685 @@
+namespace samebox.store
+
+priv const MAX_WEIGHT: u64 = 400_000_000
+priv const SETTLE: i64 = 1_000_000_000
+priv const SETTLE_SIZE: u64 = 16_777_216
+priv const RULES: str = ".sameboxignore"
+priv const RULES_SIZE: u64 = 65536
+priv const REFUSED: u64 = 10_000
+priv const FRESH: i64 = 120_000_000_000
+
+@derive(std.Json)
+pub struct Tracked { pub entry: samebox.state.Entry, pub modified: i64, pub inode: u64, pub private: bool = false }
+
+@derive(std.Json)
+priv struct Saved { turn: u64, files: Vec<Tracked> }
+
+pub struct Folder {
+    pub root: str,
+    pub device: str,
+    pub files: Map<str, Tracked>,
+    pub again: Set<str>,
+    pub rules: Vec<str>,
+    pub new_rules: bool,
+    priv notes: Map<str, str>,
+    pub conflicts: Set<str>,
+    priv changed: Vec<str>,
+    pub edited: Vec<str>,
+    priv known: Set<str>,
+    priv turn: u64,
+    priv journal_at: u64,
+    priv index_size: u64,
+    priv broken: bool,
+    priv weight: u64,
+    pub refused: Set<str>,
+    pub unreadable: Set<str>,
+    pub blocked: Vec<str>,
+}
+
+pub struct Damaged { pub why: str }
+
+@derive(Copy)
+pub struct Busy {}
+
+priv struct Snapshot { chunks: Vec<str>, stat: std.sys.Stat }
+
+pub struct Place { pub path: str, pub at: u64, pub size: u64 }
+
+pub struct Ready {
+    pub remote: samebox.state.Entry,
+    pub conflict: bool,
+    priv current: Option<Tracked>,
+    priv clock: Vec<samebox.state.Tick>,
+    priv staged: str,
+    priv modified: i64,
+    priv inode: u64,
+    priv exec: bool,
+    priv private: bool,
+}
+
+pub struct Scope { pub shallow: Set<str>, pub deep: Set<str> }
+
+pub fn Scope.all() -> Scope { let deep: Set<str> = Set.new(); let _ = deep.insert(""); Scope { shallow: Set.new(), deep } }
+
+priv fn meta(root: str, leaf: str) -> str { "$root/${samebox.state.META}/$leaf" }
+
+pub fn hash(bytes: [u8]) -> str { std.enc.hex_str(std.crypto.sha256(bytes)) }
+
+priv fn lstat(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { std.sys.IoError } {
+    try { .Some(std.sys.Fs.lstat(path)?) } catch {
+        std.sys.IoError { kind: .NotFound, .. } | std.sys.IoError { kind: .NotDir, .. } => .None,
+        _ => ?,
+    }
+}
+
+priv fn inside(root: str, path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { std.sys.IoError } {
+    for i in 0..path.len() {
+        if path.byte(i) != '/' { continue }
+        let .Some(st) = lstat("$root/${path[0..i]}")? else { return .None }
+        if !(st.kind is .Dir) { return .None }
+    }
+    lstat("$root/$path")?
+}
+
+priv fn sync_dir(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(path))?
+}
+
+pub fn sync_dirs(mut dirs: Set<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for dir in dirs.items_view() { if !(lstat(dir)? is .None) { sync_dir(dir)? } }
+    dirs = Set.new()
+}
+
+priv fn parent(path: str) -> str { std.path.parent(path) ?? "/" }
+
+priv fn ensure_dirs(base: str, relative: str, mode: u32, mut dirs: Set<str>) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let at = base.clone()
+    if relative.is_empty() { return at }
+    for part in relative.split("/") {
+        let next = "$at/$part"
+        match lstat(next)? {
+            .Some(st) => if !(st.kind is .Dir) { fail std.sys.io(.NotDir, next) },
+            .None => {
+                std.sys.Fs.create_dir_mode(next, mode)?
+                let _ = dirs.insert(at.clone())
+            }
+        }
+        at = next
+    }
+    at
+}
+
+pub fn open(root: str, device: str) -> Folder needs { std.sys.Fs } fails { std.sys.IoError, Damaged } {
+    let dirs: Set<str> = Set.new()
+    for leaf in ["history", "chunks", "tmp"] { let _ = ensure_dirs(root, "${samebox.state.META}/$leaf", 0o700, mut dirs)? }
+    sync_dirs(mut dirs)?
+    let .Some(st) = lstat("$root/${samebox.state.META}")? else { fail std.sys.io(.NotFound, root) }
+    if st.mode & 0o077 != 0 { fail Damaged { why: "$root/${samebox.state.META} can be read by other users; run chmod 700 on it" } }
+    let path = meta(root, "index")
+    let folder = Folder {
+        root: root.clone(), device: device.clone(), files: Map.new(), again: Set.new(), rules: samebox.state.rules(""), new_rules: false, notes: Map.new(),
+        conflicts: Set.new(), changed: [], edited: [], known: Set.new(), turn: 0, journal_at: 0, index_size: 0, broken: true, weight: 0,
+        refused: Set.new(), unreadable: Set.new(), blocked: [],
+    }
+    if !(lstat(path)? is .None) {
+        let saved = try { std.json.decode<Saved>(std.sys.Fs.read_text(path)?)? } catch {
+            std.json.Bad { .. } | std.Malformed { .. } => fail Damaged { why: "$path is damaged; move it away to start fresh, your files are not affected" },
+            _ => ?,
+        }
+        folder.turn = saved.turn
+        for t in saved.files { track(mut folder, t.clone()) }
+        replay(mut folder)?
+    }
+    save(mut folder)?
+    for e in std.sys.Fs.list(meta(root, ""))? {
+        if e.name.starts_with("journal-") && e.name != "journal-${folder.turn}" { std.sys.Fs.remove(meta(root, e.name))? }
+    }
+    folder
+}
+
+priv fn journal(f: Folder) -> str { meta(f.root, "journal-${f.turn}") }
+
+priv fn replay(mut f: Folder) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if lstat(journal(f))? is .None { return }
+    let bytes = std.sys.Fs.read(journal(f))?
+    let at: u64 = 0
+    for end in 0..bytes.len() {
+        if bytes[end] != '\n' { continue }
+        if end < at + 18 { return }
+        let body = bytes.view_of()[at + 17..end]
+        let t = try {
+            if std.text.from_utf8_slice(bytes.view_of()[at..at + 16])? != hash(body)[0..16] { return }
+            std.json.decode<Tracked>(std.text.from_utf8_slice(body)?)?
+        } catch { _ => return }
+        track(mut f, t)
+        at = end + 1
+    }
+}
+
+pub fn save(mut f: Folder) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = std.json.encode(Saved { turn: f.turn + 1, files: f.files.values() })
+    std.sys.Fs.write_durable(meta(f.root, "index"), text, .Stable)?
+    let old = journal(f)
+    f.turn += 1
+    f.journal_at = 0
+    f.index_size = text.len()
+    f.broken = false
+    if !(lstat(old)? is .None) { std.sys.Fs.remove(old)? }
+}
+
+pub fn commit(mut f: Folder) -> Vec<samebox.state.Entry> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<samebox.state.Entry> = []
+    if f.changed.is_empty() { return out }
+    let lines = std.bytes.Bytes.new()
+    let done: Set<str> = Set.new()
+    for path in f.changed {
+        if !done.insert(path.clone()) { continue }
+        let .Some(t) = f.files.lookup(path) else { continue }
+        let text = std.json.encode(t)
+        lines.push_str(hash(text)[0..16])
+        lines.push_str(" ")
+        lines.push_str(text)
+        lines.push_str("\n")
+        out.push(t.entry.clone())
+    }
+    if f.broken || f.journal_at + lines.len() > f.index_size + 1_048_576 { save(mut f)? } else {
+        errdefer { f.broken = true }
+        let first = f.journal_at == 0
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(journal(f)), .Append, 0o600)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, lines.view_of())?
+        std.sys.Fs.sync(fd, .Stable)?
+        if first { sync_dir(meta(f.root, ""))? }
+        f.journal_at += lines.len()
+    }
+    f.changed = []
+    out
+}
+
+priv fn track(mut f: Folder, move t: Tracked) {
+    let path = t.entry.path.clone()
+    if f.files.lookup(path) is .Some(old) { f.weight -= samebox.state.weight(old.entry) }
+    f.weight += samebox.state.weight(t.entry)
+    if samebox.state.is_conflict(path) { if t.entry.deleted { let _ = f.conflicts.remove(path) } else { let _ = f.conflicts.insert(path.clone()) } }
+    f.files.insert(path, t)
+}
+
+pub fn remember(mut f: Folder, move entry: samebox.state.Entry, modified: i64, inode: u64, private: bool) {
+    f.changed.push(entry.path.clone())
+    track(mut f, Tracked { entry, modified, inode, private })
+}
+
+pub fn entries(f: Folder) -> Vec<samebox.state.Entry> {
+    let out: Vec<samebox.state.Entry> = []
+    for t in f.files.values_view() { out.push(t.entry.clone()) }
+    out.sort_by { (a: samebox.state.Entry, b: samebox.state.Entry) -> Ordering => a.path.cmp(b.path) }
+    out
+}
+
+priv fn snapshot(path: str) -> Snapshot needs { std.sys.Fs } fails { std.sys.IoError, Busy } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let before = std.sys.Fs.stat_fd(fd)?
+    if !(before.kind is .File) { fail Busy {} }
+    let chunks: Vec<str> = []
+    let size = samebox.state.chunk_size(before.len)
+    let at: u64 = 0
+    while at < before.len {
+        let want = std.num.min(size, before.len - at)
+        let bytes = try { std.sys.Fs.read_exact_at(fd, at, want)? } catch {
+            std.sys.IoError { kind: .UnexpectedEof, .. } => fail Busy {},
+            _ => ?,
+        }
+        chunks.push(hash(bytes))
+        at += want
+    }
+    let after = std.sys.Fs.stat_fd(fd)?
+    if after.len != before.len || after.modified.ns != before.modified.ns { fail Busy {} }
+    Snapshot { chunks, stat: after }
+}
+
+priv struct Listing { files: Vec<str>, blocked: Vec<str>, notes: Map<str, str>, scoped: Set<str>, folders: Set<str>, listed: Set<str> }
+
+priv fn walk(mut f: Folder, dir: str, deep: bool, mut found: Listing) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !found.scoped.insert(dir.clone()) && !deep { return }
+    let at = if dir.is_empty() { f.root.clone() } else { "${f.root}/$dir" }
+    let listed = try { std.sys.Fs.list(at)? } catch {
+        std.sys.IoError { path, kind } => {
+            if dir.is_empty() { fail std.sys.IoError { path, kind } }
+            if kind is .NotFound | .NotDir { return }
+            found.blocked.push("$dir/")
+            found.notes.insert("$dir/.", "skipped folder $dir: ${kind.message()}")
+            return
+        }
+    }
+    let unsupported: u64 = 0
+    for e in listed {
+        let path = if dir.is_empty() { e.name.clone() } else { "$dir/${e.name}" }
+        if std.text.ascii_lower_str(e.name) == samebox.state.META || samebox.state.ignored(f.rules, path, e.kind is .Dir) { continue }
+        if !samebox.state.safe_path(path) { unsupported += 1; continue }
+        match e.kind {
+            .Dir => { let _ = found.folders.insert(path.clone()); if f.known.insert(path.clone()) || deep { walk(mut f, path, true, mut found)? } }
+            .File => { let _ = found.listed.insert(path.clone()); found.files.push(path) }
+            _ => {}
+        }
+    }
+    if unsupported > 0 { found.notes.insert("$dir/", "skipped $unsupported unsupported names in ${if dir.is_empty() { "the box" } else { dir.clone() }}") }
+}
+
+priv fn executable(st: std.sys.Stat) -> bool { st.mode & 0o100 != 0 }
+
+priv fn secluded(st: std.sys.Stat) -> bool { st.mode & 0o077 == 0 }
+
+priv fn unchanged(t: Tracked, st: std.sys.Stat) -> bool {
+    st.kind is .File && !t.entry.deleted && t.entry.size == st.len && t.modified == st.modified.ns && t.inode == st.inode && t.entry.exec == executable(st) && t.private == secluded(st)
+}
+
+priv fn vanished(f: Folder, path: str, found: Listing) -> bool {
+    for i in 0..path.len() + 1 {
+        if i > 0 && i < path.len() && path.byte(i) != '/' { continue }
+        if i == path.len() { return false }
+        let dir = path[0..i]
+        if !found.scoped.contains(dir) { continue }
+        let next = if i == 0 { 0u64 } else { i + 1 }
+        let end = next
+        while end < path.len() && path.byte(end) != '/' { end += 1 }
+        if !(if end == path.len() { found.listed.contains(path) } else { found.folders.contains(path[0..end]) }) { return true }
+    }
+    false
+}
+
+priv fn load_rules(mut f: Folder) -> bool needs { std.sys.Fs } {
+    let text = try {
+        let bytes = read_piece("${f.root}/$RULES", 0, RULES_SIZE)?
+        let end = bytes.len()
+        if end == RULES_SIZE { while end > 0 && bytes.view_of()[end - 1] != '\n' { end -= 1 } }
+        bytes.truncate(end)
+        std.text.from_utf8_lossy(bytes.view_of())
+    } catch { std.sys.IoError { kind: .NotFound, .. } => "", _ => return false }
+    let rules = samebox.state.rules(text)
+    let changed = rules != f.rules
+    f.new_rules = f.new_rules || changed
+    f.rules = rules
+    changed
+}
+
+pub fn scan(mut f: Folder, asked: Scope) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let _ = std.sys.Fs.lstat(meta(f.root, "index"))?
+    let scope = if load_rules(mut f) { Scope.all() } else { Scope { shallow: asked.shallow.clone(), deep: asked.deep.clone() } }
+    let found = Listing { files: [], blocked: [], notes: Map.new(), scoped: Set.new(), folders: Set.new(), listed: Set.new() }
+    for dir in scope.deep.items_view() { walk(mut f, dir, true, mut found)? }
+    for dir in scope.shallow.items_view() { walk(mut f, dir, false, mut found)? }
+    let inodes: Set<u64> = Set.new()
+    let unsaved: Set<str> = Set.new()
+    for path in found.files {
+        let full = "${f.root}/$path"
+        let old = f.files.lookup(path)
+        let status = try { lstat(full)? } catch {
+            std.sys.IoError { kind, .. } => {
+                let dir = "${samebox.state.folder_of(path)}/"
+                if !found.blocked.contains(dir) {
+                    found.notes.insert("$dir.", "skipped folder $dir: ${kind.message()}")
+                    found.blocked.push(dir)
+                }
+                continue
+            }
+        }
+        let .Some(now) = status else { let _ = f.again.insert(samebox.state.folder_of(path)); continue }
+        let _ = inodes.insert(now.inode)
+        if old is .Some(t) { if unchanged(t, now) { continue } }
+        let wall = std.sys.Clock.wall().ns
+        if now.len > SETTLE_SIZE && now.modified.ns > wall - SETTLE && now.modified.ns <= wall {
+            let _ = f.again.insert(samebox.state.folder_of(path))
+            continue
+        }
+        let snap = try { snapshot(full)? } catch {
+            Busy {} => { let _ = f.again.insert(samebox.state.folder_of(path)); continue }
+            std.sys.IoError { kind, .. } => {
+                found.notes.insert(path.clone(), "skipped $path: ${kind.message()}")
+                let _ = f.unreadable.insert(path.clone())
+                continue
+            }
+        }
+        let _ = f.unreadable.remove(path)
+        let clock: Vec<samebox.state.Tick> = []
+        if old is .Some(t) { clock = t.entry.clock.clone() }
+        let entry = samebox.state.Entry {
+            path: path.clone(), clock, chunks: snap.chunks.clone(), size: snap.stat.len, deleted: false,
+            exec: executable(snap.stat), private: secluded(snap.stat), modified: std.num.max(0 - samebox.state.MAX_DATE, std.num.min(samebox.state.MAX_DATE, snap.stat.modified.ns)),
+        }
+        let edited = true
+        if old is .Some(t) {
+            if !t.entry.deleted && t.private == entry.private { entry.private = t.entry.private }
+            edited = !samebox.state.same_content(t.entry, entry) || t.entry.private != entry.private
+        }
+        if edited {
+            if snap.stat.modified.ns > wall - FRESH {
+                if (try flush(full)).is_err() { let _ = f.again.insert(samebox.state.folder_of(path)); continue }
+            }
+            let dir = parent(full)
+            while unsaved.insert(dir.clone()) && dir != f.root { dir = parent(dir) }
+            entry.clock = samebox.state.bump(entry.clock, f.device)
+            f.edited.push(path.clone())
+        }
+        remember(mut f, move entry, snap.stat.modified.ns, snap.stat.inode, secluded(snap.stat))
+    }
+    sync_dirs(mut unsaved)?
+    let gone: Vec<str> = []
+    for t in f.files.values_view() { if !t.entry.deleted && vanished(f, t.entry.path, found) { gone.push(t.entry.path.clone()) } }
+    for path in gone {
+        if (found.blocked.any { b => path.starts_with(b) }) || samebox.state.ignored(f.rules, path, false) { continue }
+        let there = try { inside(f.root, path)? } catch { std.sys.IoError { .. } => continue }
+        if there is .Some(st) { if st.kind is .File && !inodes.contains(st.inode) { continue } }
+        f.edited.push(path.clone())
+        bury(mut f, path)
+    }
+    for dir in f.known.items() { if !found.scoped.contains(dir) && vanished(f, "$dir/x", found) { let _ = f.known.remove(dir) } }
+    f.blocked.retain { b => !found.scoped.contains(b[0..b.len() - 1]) }
+    for b in found.blocked { f.blocked.push(b.clone()) }
+    if scope.deep.contains("") { f.notes = Map.new() }
+    for at in f.notes.keys() { if found.scoped.contains(samebox.state.folder_of(at)) || vanished(f, at, found) { let _ = f.notes.remove(at) } }
+    for at in found.notes.keys() { f.notes.insert(at.clone(), found.notes.lookup(at) ?? "") }
+    f.notes.values()
+}
+
+priv fn bury(mut f: Folder, path: str) {
+    let .Some(t) = f.files.lookup(path) else { return }
+    remember(mut f, samebox.state.Entry {
+        path: path.clone(), clock: samebox.state.bump(t.entry.clock, f.device), chunks: [], size: 0, deleted: true, exec: false, modified: 0,
+    }, 0, 0, false)
+}
+
+pub fn readable(f: Folder, path: str) -> bool { !f.unreadable.contains(path) && !(f.blocked.any { b => path.starts_with(b) }) }
+
+pub fn places(entry: samebox.state.Entry) -> Vec<(str, Place)> {
+    let size = samebox.state.chunk_size(entry.size)
+    let out: Vec<(str, Place)> = []
+    let at: u64 = 0
+    for h in entry.chunks {
+        out.push((h.clone(), Place { path: entry.path.clone(), at, size: std.num.min(size, entry.size - at) }))
+        at += size
+    }
+    out
+}
+
+pub fn no_space(kind: std.sys.IoKind) -> bool {
+    kind is .Other(code) && code == std.os.ENOSPC
+}
+
+pub fn stored(root: str) -> Set<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Set<str> = Set.new()
+    for e in std.sys.Fs.list(meta(root, "chunks"))? { if samebox.state.is_hash(e.name) { let _ = out.insert(e.name.clone()) } else { std.sys.Fs.remove_tree(meta(root, "chunks/${e.name}"))? } }
+    out
+}
+
+pub fn drop_piece(root: str, piece: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(meta(root, "chunks/$piece")) }
+
+priv fn read_piece(source: str, at: u64, size: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.bytes.Bytes.with_capacity(size)
+    let fd = std.sys.Fs.open(source, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    while bytes.len() < size { if std.sys.Fs.read_at(fd, at + bytes.len(), size - bytes.len(), mut bytes)? == 0 { break } }
+    bytes
+}
+
+pub fn read_chunk(root: str, places: Vec<Place>, wanted: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError, Busy } {
+    if !samebox.state.is_hash(wanted) { fail Busy {} }
+    let kept = meta(root, "chunks/$wanted")
+    if lstat(kept)? is .Some(st) {
+        let bytes = read_piece(kept, 0, std.num.min(st.len, samebox.state.MAX_CHUNK))?
+        if hash(bytes.view_of()) == wanted { return std.bytes.Bytes.into_vec(move bytes) }
+        std.sys.Fs.remove(kept)?
+    }
+    let failure: Option<std.sys.IoError> = .None
+    for place in places {
+        if inside(root, place.path)? is .None { continue }
+        let bytes = try { read_piece("$root/${place.path}", place.at, place.size)? } catch {
+            std.sys.IoError { path, kind } => { if kind is .Denied { failure = .Some(std.sys.IoError { path, kind }) }; continue }
+        }
+        if hash(bytes.view_of()) == wanted { return std.bytes.Bytes.into_vec(move bytes) }
+    }
+    if failure is .Some(e) { fail e }
+    fail Busy {}
+}
+
+pub fn put_chunk(root: str, bytes: [u8]) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let h = hash(bytes)
+    std.sys.Fs.write_atomic(meta(root, "chunks/$h"), bytes)?
+    h
+}
+
+priv fn stage(f: Folder, have: Map<str, Vec<Place>>, entry: samebox.state.Entry, old: Option<std.sys.Stat>, leaf: str) -> str
+    needs { std.sys.Fs } fails { std.sys.IoError, Busy } {
+    let path = meta(f.root, "tmp/$leaf")
+    if !(lstat(path)? is .None) { std.sys.Fs.remove(path)? }
+    errdefer { let _ = try std.sys.Fs.remove(path) }
+    let kept: Option<u32> = if old is .Some(st) {
+        let was = if f.files.get_view(entry.path) is .Some(t) { t.entry.private } else { false }
+        if entry.private { .Some((st.mode & 0o700).to_u32()) } else if was && secluded(st) { .None } else { .Some((st.mode & 0o777).to_u32()) }
+    } else { .None }
+    let base: u32 = kept ?? if entry.private { 0o600 } else { 0o666 }
+    let mode = if entry.exec { base | ((base & 0o444) >> 2) } else { base & 0o666 }
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, mode)?
+    defer std.sys.Fs.close_quiet(move fd)
+    if kept is .Some(_) { let _ = try std.sys.set_file_mode(fd, mode) }
+    for h in entry.chunks { std.sys.Fs.write_all(fd, read_chunk(f.root, have.lookup(h) ?? [], h)?)? }
+    let _ = try std.sys.Fs.set_times_fd(fd, .Omit, .At(std.time.Timestamp { ns: entry.modified }))
+    std.sys.Fs.sync(fd, .Ordered)?
+    path
+}
+
+priv fn link(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    try { std.sys.Fs.link_os(std.path.OsPath.from_str(from), std.path.OsPath.from_str(to))? } catch {
+        std.sys.IoError { kind: .Exists, .. } => {}
+        _ => ?,
+    }
+}
+
+priv fn flush(full: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(full, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.sync(fd, .Ordered)?
+}
+
+priv fn preserve(root: str, path: str, tag: str, mut dirs: Set<str>) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    flush("$root/$path")?
+    let dir = ensure_dirs(meta(root, "history"), path, 0o700, mut dirs)?
+    let now = lstat("$root/$path")?
+    let to = "$dir/${std.sys.Clock.wall().ns}-$tag"
+    let _ = dirs.insert(dir.clone())
+    for e in std.sys.Fs.list(dir)? {
+        if !e.name.ends_with("-$tag") { continue }
+        if lstat("$dir/${e.name}")? is .Some(st) { if now is .Some(n) { if n.inode == st.inode { std.sys.Fs.rename("$dir/${e.name}", to)?; return } } }
+    }
+    link("$root/$path", to)?
+}
+
+priv fn keep(root: str, path: str, tag: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let dirs: Set<str> = Set.new()
+    preserve(root, path, tag, mut dirs)?
+    sync_dirs(mut dirs)?
+}
+
+pub fn refuse(mut f: Folder, path: str) -> bool {
+    if f.refused.len() < REFUSED { let _ = f.refused.insert(path.clone()) }
+    f.refused.contains(path)
+}
+
+pub fn admit(mut f: Folder, remote: samebox.state.Entry) -> bool {
+    let after = f.weight + samebox.state.weight(remote)
+    let clocks = samebox.state.join(remote.clock, [samebox.state.Tick { device: f.device.clone(), count: 1 }])
+    if f.files.lookup(remote.path) is .Some(t) {
+        after -= samebox.state.weight(t.entry)
+        clocks = samebox.state.join(t.entry.clock, clocks)
+    }
+    if after <= MAX_WEIGHT && clocks.len() <= 64 { return true }
+    let _ = refuse(mut f, remote.path)
+    false
+}
+
+pub fn adopt(mut f: Folder, remote: samebox.state.Entry) {
+    let .Some(t) = f.files.lookup(remote.path) else { return }
+    remember(mut f, samebox.state.Entry { clock: samebox.state.join(t.entry.clock, remote.clock), private: t.entry.private || remote.private, ..t.entry.clone() }, t.modified, t.inode, t.private)
+}
+
+priv fn tag_of(entry: samebox.state.Entry) -> str { hash(std.text.join(entry.chunks, ""))[0..12].clone() }
+
+pub fn prepare(f: Folder, have: Map<str, Vec<Place>>, remote: samebox.state.Entry, rescue: bool, slot: u64, mut dirs: Set<str>) -> Ready
+    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, Busy } {
+    let full = "${f.root}/${remote.path}"
+    let known = f.files.lookup(remote.path)
+    let clock = remote.clock.clone()
+    if known is .Some(t) { clock = samebox.state.join(t.entry.clock, remote.clock) }
+    let current: Option<Tracked> = if known is .Some(t) { if t.entry.deleted { .None } else { .Some(t) } } else { .None }
+    let there = inside(f.root, remote.path)?
+    if current is .Some(t) { check(f, t)? } else if !remote.deleted { if there is .Some(st) { yield_place(f, remote.path, st)? } }
+    if !remote.deleted { let _ = ensure_dirs(f.root, samebox.state.folder_of(remote.path), 0o777, mut dirs)? }
+    let staged = if remote.deleted { "" } else { stage(f, have, remote, if current is .Some(_) { there } else { .None }, "incoming-$slot")? }
+    let out = Ready { remote: remote.clone(), conflict: rescue, current: current.clone(), clock, staged, modified: 0, inode: 0, exec: false, private: false }
+    errdefer discard(out)
+    if current is .Some(t) {
+        let tag = tag_of(t.entry)
+        if rescue {
+            let copy = "${f.root}/${samebox.state.conflict_path(remote.path, tag)}"
+            if lstat(copy)? is .None {
+                std.sys.Fs.rename(stage(f, have, t.entry, there, "conflict-$slot")?, copy)?
+                let _ = dirs.insert(parent(copy))
+            }
+        }
+        preserve(f.root, t.entry.path, tag, mut dirs)?
+    }
+    out
+}
+
+priv fn yield_place(f: Folder, path: str, there: std.sys.Stat) needs { std.sys.Fs } fails { std.sys.IoError, Busy } {
+    let full = "${f.root}/$path"
+    if there.kind is .Dir { if clear_dir(full) { return } else { fail std.sys.io(.IsDir, full) } }
+    if !(there.kind is .File) { fail std.sys.io(.Exists, full) }
+    for t in f.files.values_view() { if t.inode == there.inode && !t.entry.deleted && t.entry.path != path { fail std.sys.io(.Exists, full) } }
+    fail Busy {}
+}
+
+pub fn discard(r: Ready) needs { std.sys.Fs } { if !r.staged.is_empty() { let _ = try std.sys.Fs.remove(r.staged) } }
+
+pub fn place(f: Folder, mut r: Ready, mut dirs: Set<str>) needs { std.sys.Fs } fails { std.sys.IoError, Busy } {
+    let full = "${f.root}/${r.remote.path}"
+    errdefer discard(r)
+    if r.current is .Some(t) { check(f, t)? } else if r.remote.deleted { return } else if !(inside(f.root, r.remote.path)? is .None) { fail Busy {} }
+    if r.remote.deleted {
+        std.sys.Fs.remove(full)?
+        let dir = parent(full)
+        while dir != f.root && clear_dir(dir) { dir = parent(dir) }
+        let _ = dirs.insert(dir)
+        return
+    }
+    let st = std.sys.Fs.lstat(r.staged)?
+    std.sys.Fs.rename(r.staged, full)?
+    let _ = dirs.insert(parent(full))
+    r.modified = st.modified.ns
+    r.inode = st.inode
+    r.exec = executable(st)
+    r.private = secluded(st)
+}
+
+pub fn record(mut f: Folder, r: Ready) {
+    remember(mut f, samebox.state.Entry { clock: r.clock.clone(), exec: r.exec, ..r.remote.clone() }, r.modified, r.inode, r.private)
+}
+
+pub fn make_room(f: Folder, path: str, leaving: Set<str>) -> bool needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, Busy } {
+    for i in 0..path.len() {
+        if path.byte(i) != '/' { continue }
+        let .Some(t) = f.files.lookup(path[0..i]) else { continue }
+        if t.entry.deleted || leaving.contains(t.entry.path) { continue }
+        let full = "${f.root}/${t.entry.path}"
+        let copy = "${f.root}/${samebox.state.conflict_path(t.entry.path, tag_of(t.entry))}"
+        check(f, t)?
+        if lstat(copy)? is .None { std.sys.Fs.rename(full, copy)? } else {
+            keep(f.root, t.entry.path, tag_of(t.entry))?
+            std.sys.Fs.remove(full)?
+        }
+        sync_dir(parent(full))?
+        return true
+    }
+    false
+}
+
+priv fn clear_dir(full: str) -> bool needs { std.sys.Fs } {
+    try {
+        let left = std.sys.Fs.list(full)?
+        if left.len() == 1 && left[0].name == ".DS_Store" { std.sys.Fs.remove("$full/.DS_Store")? }
+        std.sys.Fs.remove(full)?
+        sync_dir(parent(full))?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn check(f: Folder, t: Tracked) needs { std.sys.Fs } fails { std.sys.IoError, Busy } {
+    let .Some(st) = inside(f.root, t.entry.path)? else { fail Busy {} }
+    if !unchanged(t, st) { fail Busy {} }
+}
+
+pub struct Version { pub path: str, pub id: str, pub at: i64, pub size: u64 }
+
+priv fn collect(root: str, dir: str, mut out: Vec<Version>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list(meta(root, if dir.is_empty() { "history" } else { "history/$dir" }))? {
+        let path = if dir.is_empty() { e.name.clone() } else { "$dir/${e.name}" }
+        if e.kind is .Dir { collect(root, path, mut out)?; continue }
+        let at = std.num.parse_u64(e.name[0..std.text.find(e.name, "-") ?? continue]) ?? continue
+        let st = std.sys.Fs.lstat(meta(root, "history/$path"))?
+        out.push(Version { path: dir.clone(), id: e.name.clone(), at: at.to_i64(), size: st.len })
+    }
+}
+
+pub fn versions(root: str) -> Vec<Version> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<Version> = []
+    collect(root, "", mut out)?
+    out.sort_by { (a: Version, b: Version) -> Ordering => b.at.cmp(a.at) }
+    out
+}
+
+pub fn prune(root: str, before: i64) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let kept: u64 = 0
+    for v in versions(root)? {
+        if v.at >= before { kept += v.size; continue }
+        let full = meta(root, "history/${v.path}/${v.id}")
+        std.sys.Fs.remove(full)?
+        let dir = parent(full)
+        while dir != meta(root, "history") && clear_dir(dir) { dir = parent(dir) }
+    }
+    kept
+}
+
+priv fn set_aside(root: str, path: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let .Some(st) = inside(root, path)? else { return }
+    if !(st.kind is .File) { fail std.sys.io(.IsDir, path) }
+    keep(root, path, "local")?
+}
+
+pub fn restore(root: str, path: str, id: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let source = meta(root, "history/$path/$id")
+    if !samebox.state.safe_path(path) || id.contains("/") || !(lstat(source)? is .Some(_)) { fail std.sys.io(.NotFound, path) }
+    let dirs: Set<str> = Set.new()
+    let _ = ensure_dirs(root, samebox.state.folder_of(path), 0o777, mut dirs)?
+    sync_dirs(mut dirs)?
+    let staged = meta(root, "tmp/restore")
+    if !(lstat(staged)? is .None) { std.sys.Fs.remove(staged)? }
+    let _ = std.sys.Fs.copy_file_with(source, staged, std.sys.CopyOptions {})?
+    flush(staged)?
+    set_aside(root, path)?
+    std.sys.Fs.rename(staged, "$root/$path")?
+    sync_dir(parent("$root/$path"))?
+}
+
+pub fn resolve(root: str, copy: str, keep: bool) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let .Some(first) = samebox.state.original(copy) else { fail std.sys.io(.NotFound, copy) }
+    let .Some(st) = inside(root, copy)? else { fail std.sys.io(.NotFound, copy) }
+    if !samebox.state.safe_path(copy) || !(st.kind is .File) { fail std.sys.io(.NotFound, copy) }
+    if keep {
+        set_aside(root, first)?
+        std.sys.Fs.rename("$root/$copy", "$root/$first")?
+    } else {
+        set_aside(root, copy)?
+        std.sys.Fs.remove("$root/$copy")?
+    }
+    sync_dir(parent("$root/$copy"))?
+}

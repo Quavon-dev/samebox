@@ -1,0 +1,6 @@
+Package {
+    name: "samebox"
+    version: "1.0.0"
+    caps: [.Fs, .Net, .Stdio, .Env, .Clock, .Random, .Scheduler, .Process]
+    deps: [Dep { name: "watch", source: .Blood, caps: [.Clock, .Env, .Fs], allow_ffi: true }, Dep { name: "walk", source: .Blood, caps: [.Env, .Fs], allow_ffi: true }]
+}

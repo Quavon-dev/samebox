@@ -1,0 +1,40 @@
+namespace samebox.app
+
+linear struct Call { fd: std.os.Fd, about: About, got: std.bytes.Bytes, until: i64 }
+
+const MOST_BYTES: u64 = 67_108_864
+
+fn call(socket: str, move about: About, ask: samebox.control.Ask, now: i64) -> Call needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Unix.connect(socket)?
+    errdefer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true)?
+    let line = std.bytes.Bytes.new()
+    line.push_str(std.json.encode(ask))
+    line.push_byte('\n')
+    if std.sys.Net.send_from(fd, line, 0)? != line.len() { fail std.sys.io(.BrokenPipe, socket) }
+    let patience: i64 = if about is .Join { 40 } else { 10 }
+    Call { fd: move fd, about: move about, got: std.bytes.Bytes.new(), until: now + patience }
+}
+
+enum Answer { Waiting, Broken, Whole { reply: samebox.control.Reply } }
+
+fn Call.pull(mut c: Call) -> Answer needs { std.sys.Net } {
+    loop {
+        let n = try { std.sys.Net.recv(c.fd, mut c.got)? } catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => return .Waiting
+            std.sys.IoError { .. } => return .Broken
+        }
+        let whole = c.got.len() > 0 && c.got.view_of()[c.got.len() - 1] == '\n'
+        if whole || n == 0 {
+            return try { .Whole { reply: std.json.decode<samebox.control.Reply>(c.got.to_str()?)? } } catch {
+                std.json.Bad { .. } | std.Malformed { .. } => .Broken
+            }
+        }
+        if c.got.len() > MOST_BYTES { return .Broken }
+    }
+}
+
+fn Call.close(move c: Call) needs { std.sys.Net } {
+    let Call { fd, .. } = move c
+    std.sys.Net.close_quiet(move fd)
+}

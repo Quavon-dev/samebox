@@ -1,0 +1,264 @@
+namespace samebox.app
+
+const DISPLAY: u8 = ui.FACE_USER
+
+struct Look {
+    paper: ui.Color
+    side: ui.Color
+    card: ui.Color
+    panel: ui.Color
+    line: ui.Color
+    ink: ui.Color
+    soft: ui.Color
+    kraft: ui.Color
+    same: ui.Color
+    tape: ui.Color
+    on_kraft: ui.Color
+    faint: ui.Color
+}
+
+fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+
+fn mix(under: ui.Color, over: ui.Color, amount: f32) -> ui.Color { ui.Color.over_srgb(under, over, amount) }
+
+fn Look.of(dark: bool) -> Look {
+    let paper = rgb(if dark { 0x191613 } else { 0xF7F1E6 })
+    let card = rgb(if dark { 0x221E1A } else { 0xFFFBF3 })
+    let ink = rgb(if dark { 0xF5EDE0 } else { 0x1E1914 })
+    let kraft = rgb(if dark { 0xD9A566 } else { 0xC98F4E })
+    Look {
+        paper
+        side: mix(paper, kraft, if dark { 0.05 } else { 0.11 })
+        card
+        panel: if dark { card } else { paper }
+        line: rgb(if dark { 0x38312A } else { 0xE4D9C5 })
+        ink
+        soft: rgb(if dark { 0xA99C8A } else { 0x7A6E5F })
+        kraft
+        same: rgb(if dark { 0x5DBB8A } else { 0x2F7D57 })
+        tape: rgb(if dark { 0xF0644F } else { 0xD8412F })
+        on_kraft: rgb(0x1E1914)
+        faint: mix(paper, ink, 0.26)
+    }
+}
+
+fn font(pt: f32, face: u8) -> ui.Font { ui.Font.sized(pt, face) }
+
+fn text(mut v: ui.View<Msg>, key: str, words: str, f: ui.Font, ink: ui.Color) {
+    let st = v.style(ui.Style { font: f, color: .Some(ink) })
+    v.text(key, words, st)
+}
+
+fn wide_text(mut v: ui.View<Msg>, key: str, words: str, f: ui.Font, ink: ui.Color) {
+    let st = v.style(ui.Style { font: f, color: .Some(ink) })
+    v.text_box(key, words, .Fill, .Hug, st)
+}
+
+fn fit(mut v: ui.View<Msg>, words: str, f: ui.Font, room: f32) -> str {
+    if v.measure_text(words, f) <= room { return words.clone() }
+    let end = words.len() - ending_length(words)
+    let lo: u64 = 0
+    let hi: u64 = end
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2
+        let shown = "${words[0..words.floor_char_boundary(mid)]}…${words[end..words.len()]}"
+        if v.measure_text(shown, f) <= room { lo = mid } else { hi = mid - 1 }
+    }
+    "${words[0..words.floor_char_boundary(lo)]}…${words[end..words.len()]}"
+}
+
+@derive(Copy, Eq) enum Kind { Main, Plain, Quiet, Danger }
+
+fn button(mut v: ui.View<Msg>, l: Look, key: str, label: str, kind: Kind, w: ui.Sizing, move msg: Msg) {
+    let bg = match kind { .Main => l.kraft, .Plain => l.card, .Quiet => ui.Color.clear(), .Danger => l.card }
+    let ink = match kind { .Main => l.on_kraft, .Plain => l.ink, .Quiet => l.soft, .Danger => l.tape }
+    let edge = match kind { .Main => mix(l.kraft, l.on_kraft, 0.18), .Plain | .Danger => l.line, .Quiet => ui.Color.clear() }
+    let under = if kind == .Quiet { l.paper } else { bg }
+    let st = v.style(ui.Style {
+        font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)
+        bg: .Some(bg)
+        hover_bg: .Some(mix(under, l.ink, 0.06))
+        pressed_bg: .Some(mix(under, l.ink, 0.12))
+        color: .Some(ink)
+        hover_color: .Some(if kind == .Quiet { l.ink } else { ink })
+        border_w: if kind == .Quiet { 0.0 } else { 1.0 }
+        border: .Some(edge)
+        radius: 8.0
+        pad: ui.Insets.xy(if kind == .Quiet { 10.0 } else { 15.0 }, 8.0)
+        focus_for: v.scope_id().child(key)
+    })
+    v.button_box(key, label, w, .Fixed(33.0), st, move msg)
+}
+
+fn field(mut v: ui.View<Msg>, l: Look, key: str, label: str, value: str, w: ui.Sizing, which: Field, move enter: Option<Msg>) {
+    let mono = which == .Code
+    let st = v.style(ui.Style {
+        font: font(13.0, if mono { ui.FACE_MONO } else { ui.FACE_REGULAR })
+        bg: .Some(l.card)
+        color: .Some(if value.is_empty() { l.soft } else { l.ink })
+        caret_ink: .Some(l.ink)
+        border_w: 1.0
+        border: .Some(mix(l.line, l.ink, 0.10))
+        radius: 8.0
+        pad: ui.Insets.xy(12.0, 8.0)
+    })
+    v.field(key, label, value, ui.FieldSpec { w, h: .Fixed(34.0), style: st }, |move text| .Type { field: which, text: move text })
+    if move enter is .Some(msg) { v.on_key(.Enter, ui.Mods {}, move msg) }
+}
+
+fn rule(mut v: ui.View<Msg>, l: Look, key: str) {
+    let st = v.style(ui.Style { bg: .Some(l.line), corners: .Sharp })
+    v.rect(key, ui.Box { h: .Fixed(1.0), style: st })
+}
+
+fn stroke(ink: ui.Color, width: f32) -> ui.canvas.StrokeStyle { ui.canvas.StrokeStyle { width, ink, caps: ui.CAP_ROUND } }
+
+fn at(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
+
+fn outline(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, r: f32, st: ui.canvas.StrokeStyle) {
+    let half: f32 = 1.5707964
+    c.line(at(x + r, y), at(x + w - r, y), st)
+    c.line(at(x + w, y + r), at(x + w, y + h - r), st)
+    c.line(at(x + w - r, y + h), at(x + r, y + h), st)
+    c.line(at(x, y + h - r), at(x, y + r), st)
+    c.arc(at(x + r, y + r), r, half * 2.0, half * 3.0, st)
+    c.arc(at(x + w - r, y + r), r, half * 3.0, half * 4.0, st)
+    c.arc(at(x + w - r, y + h - r), r, 0.0, half, st)
+    c.arc(at(x + r, y + h - r), r, half, half * 2.0, st)
+}
+
+fn sign(mut v: ui.View<Msg>, key: str, w: f32, thick: f32, slash: f32, bars: ui.Color, cut: ui.Color, breathing: bool) {
+    let h = w * 0.9
+    v.canvas(key, ui.Size { w, h }) { mut c, _ =>
+        let gap = w * 0.17
+        let st = stroke(bars, thick)
+        let edge = thick * 0.5 + w * 0.06
+        c.line(at(edge, h * 0.5 - gap), at(w - edge, h * 0.5 - gap), st)
+        c.line(at(edge, h * 0.5 + gap), at(w - edge, h * 0.5 + gap), st)
+        if slash > 0.02 {
+            let drift: ui.canvas.Drift = if breathing { .Breathe { period_ns: 2_400_000_000, low: 0.45 } } else { .Still }
+            let reach = w * 0.40 * slash
+            c.line(at(w * 0.5 - reach * 0.62, h * 0.5 + reach), at(w * 0.5 + reach * 0.62, h * 0.5 - reach), ui.canvas.StrokeStyle { drift, ..stroke(cut, thick) })
+        }
+    }
+    v.decorative()
+}
+
+fn glyph(mut v: ui.View<Msg>, key: str, name: str, side: f32, ink: ui.Color) {
+    v.canvas_static(key, ui.Size { w: side, h: side }) { mut c =>
+        let u = side / 16.0
+        let st = stroke(ink, 1.6 * u)
+        match name {
+            "received" => {
+                c.line(at(8.0 * u, 2.5 * u), at(8.0 * u, 11.0 * u), st)
+                c.line(at(4.6 * u, 7.8 * u), at(8.0 * u, 11.2 * u), st)
+                c.line(at(11.4 * u, 7.8 * u), at(8.0 * u, 11.2 * u), st)
+                c.line(at(3.0 * u, 14.0 * u), at(13.0 * u, 14.0 * u), st)
+            }
+            "sent" => {
+                c.line(at(8.0 * u, 11.0 * u), at(8.0 * u, 2.6 * u), st)
+                c.line(at(4.6 * u, 6.0 * u), at(8.0 * u, 2.6 * u), st)
+                c.line(at(11.4 * u, 6.0 * u), at(8.0 * u, 2.6 * u), st)
+                c.line(at(3.0 * u, 14.0 * u), at(13.0 * u, 14.0 * u), st)
+            }
+            "deleted" => {
+                c.line(at(4.0 * u, 4.0 * u), at(12.0 * u, 12.0 * u), st)
+                c.line(at(12.0 * u, 4.0 * u), at(4.0 * u, 12.0 * u), st)
+            }
+            "connected" | "same" => {
+                c.line(at(3.0 * u, 5.6 * u), at(13.0 * u, 5.6 * u), st)
+                c.line(at(3.0 * u, 10.4 * u), at(13.0 * u, 10.4 * u), st)
+            }
+            "conflict" | "syncing" => {
+                c.line(at(3.0 * u, 5.6 * u), at(13.0 * u, 5.6 * u), st)
+                c.line(at(3.0 * u, 10.4 * u), at(13.0 * u, 10.4 * u), st)
+                c.line(at(5.4 * u, 13.2 * u), at(10.6 * u, 2.8 * u), st)
+            }
+            "restored" => {
+                c.arc(at(8.0 * u, 8.4 * u), 5.0 * u, -2.6, 2.6, st)
+                c.line(at(3.7 * u, 5.8 * u), at(3.5 * u, 2.4 * u), st)
+                c.line(at(3.7 * u, 5.8 * u), at(7.0 * u, 5.4 * u), st)
+            }
+            "paused" => {
+                c.line(at(5.4 * u, 4.0 * u), at(5.4 * u, 12.0 * u), st)
+                c.line(at(10.6 * u, 4.0 * u), at(10.6 * u, 12.0 * u), st)
+            }
+            "error" => {
+                c.line(at(8.0 * u, 3.0 * u), at(8.0 * u, 9.0 * u), st)
+                c.line(at(8.0 * u, 12.8 * u), at(8.0 * u, 12.9 * u), st)
+            }
+            "plus" => {
+                c.line(at(8.0 * u, 3.4 * u), at(8.0 * u, 12.6 * u), st)
+                c.line(at(3.4 * u, 8.0 * u), at(12.6 * u, 8.0 * u), st)
+            }
+            "join" => {
+                c.line(at(2.6 * u, 8.0 * u), at(9.6 * u, 8.0 * u), st)
+                c.line(at(6.6 * u, 5.0 * u), at(9.6 * u, 8.0 * u), st)
+                c.line(at(6.6 * u, 11.0 * u), at(9.6 * u, 8.0 * u), st)
+                c.line(at(13.0 * u, 3.4 * u), at(13.0 * u, 12.6 * u), st)
+            }
+            "folder" => {
+                outline(mut c, 2.0 * u, 5.0 * u, 12.0 * u, 8.0 * u, 1.4 * u, st)
+                c.line(at(2.0 * u, 5.4 * u), at(2.0 * u, 3.4 * u), st)
+                c.line(at(2.4 * u, 3.0 * u), at(6.0 * u, 3.0 * u), st)
+                c.line(at(6.0 * u, 3.0 * u), at(7.6 * u, 5.0 * u), st)
+            }
+            "file" => {
+                c.line(at(4.0 * u, 2.4 * u), at(9.0 * u, 2.4 * u), st)
+                c.line(at(9.0 * u, 2.4 * u), at(12.4 * u, 5.8 * u), st)
+                c.line(at(12.4 * u, 5.8 * u), at(12.4 * u, 13.6 * u), st)
+                c.line(at(12.4 * u, 13.6 * u), at(4.0 * u, 13.6 * u), st)
+                c.line(at(4.0 * u, 13.6 * u), at(4.0 * u, 2.4 * u), st)
+            }
+            "computer" => {
+                outline(mut c, 3.2 * u, 3.0 * u, 9.6 * u, 7.0 * u, 1.4 * u, st)
+                c.line(at(1.8 * u, 13.0 * u), at(14.2 * u, 13.0 * u), st)
+            }
+            _ => {
+                c.line(at(8.0 * u, 4.0 * u), at(8.0 * u, 8.4 * u), st)
+                c.line(at(8.0 * u, 8.4 * u), at(11.0 * u, 10.0 * u), st)
+                c.ring(at(8.0 * u, 8.0 * u), 6.0 * u, 0.0, 6.2831853, 1.0, st)
+            }
+        }
+    }
+    v.decorative()
+}
+
+fn quad(mut c: ui.canvas.Ctx, a: ui.canvas.Pt, b: ui.canvas.Pt, d: ui.canvas.Pt, e: ui.canvas.Pt, ink: ui.Color) {
+    c.tri_solid(a, b, d, ink, 0)
+    c.tri_solid(a, d, e, ink, 0)
+    c.tri_solid(a, b, e, ink, 0)
+    c.tri_solid(b, d, e, ink, 0)
+}
+
+fn carton(mut v: ui.View<Msg>, l: Look, key: str, scale: f32) {
+    v.canvas_static(key, ui.Size { w: 120.0 * scale, h: 100.0 * scale }) { mut c =>
+        let front = l.kraft
+        let side = mix(l.kraft, rgb(0x1E1914), 0.16)
+        let inside = mix(l.kraft, rgb(0x1E1914), 0.52)
+        let flap = mix(l.kraft, rgb(0xFFFBF3), 0.26)
+        let far = mix(l.kraft, rgb(0x1E1914), 0.08)
+        quad(mut c, at(18.0 * scale, 40.0 * scale), at(60.0 * scale, 22.0 * scale), at(48.0 * scale, 6.0 * scale), at(6.0 * scale, 24.0 * scale), far)
+        quad(mut c, at(60.0 * scale, 22.0 * scale), at(102.0 * scale, 40.0 * scale), at(114.0 * scale, 24.0 * scale), at(72.0 * scale, 6.0 * scale), flap)
+        quad(mut c, at(18.0 * scale, 40.0 * scale), at(60.0 * scale, 22.0 * scale), at(102.0 * scale, 40.0 * scale), at(60.0 * scale, 58.0 * scale), inside)
+        quad(mut c, at(18.0 * scale, 40.0 * scale), at(60.0 * scale, 58.0 * scale), at(60.0 * scale, 97.0 * scale), at(18.0 * scale, 78.0 * scale), front)
+        quad(mut c, at(60.0 * scale, 58.0 * scale), at(102.0 * scale, 40.0 * scale), at(102.0 * scale, 78.0 * scale), at(60.0 * scale, 97.0 * scale), side)
+        quad(mut c, at(18.0 * scale, 40.0 * scale), at(60.0 * scale, 58.0 * scale), at(47.0 * scale, 72.0 * scale), at(5.0 * scale, 54.0 * scale), flap)
+        quad(mut c, at(60.0 * scale, 58.0 * scale), at(102.0 * scale, 40.0 * scale), at(115.0 * scale, 54.0 * scale), at(73.0 * scale, 72.0 * scale), far)
+        let mark = stroke(l.on_kraft, 3.6 * scale)
+        c.line(at(72.0 * scale, 78.0 * scale), at(91.0 * scale, 69.6 * scale), mark)
+        c.line(at(72.0 * scale, 87.0 * scale), at(91.0 * scale, 78.6 * scale), mark)
+    }
+    v.decorative()
+}
+
+fn mark(mut v: ui.View<Msg>, l: Look, key: str, side: f32) {
+    let st = v.style(ui.Style { bg: .Some(l.kraft), radius: side * 0.24, corners: .Squircle })
+    v.stack(key, ui.Box { w: .Fixed(side), h: .Fixed(side), style: st }) { mut v =>
+        v.canvas_static("bars", ui.Size { w: side, h: side }) { mut c =>
+            let bar = stroke(l.on_kraft, side * 0.11)
+            for y in [0.39f32, 0.61] { c.line(at(side * 0.29, side * y), at(side * 0.71, side * y), bar) }
+        }
+        v.decorative()
+    }
+}

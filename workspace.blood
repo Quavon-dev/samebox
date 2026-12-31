@@ -1,0 +1,1 @@
+Workspace { members: ["core", "cli", "app", "tools", "film"], toolchain: "0.0.28" }

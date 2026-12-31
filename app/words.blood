@@ -1,0 +1,150 @@
+namespace samebox.app
+
+fn grouped(n: u64) -> str {
+    if n < 1000 { return "$n" }
+    let rest = n % 1000
+    let zeros = if rest < 10 { "00" } else if rest < 100 { "0" } else { "" }
+    "${grouped(n / 1000)},$zeros$rest"
+}
+
+fn files(n: u64) -> str { if n == 1 { "1 file" } else { "${grouped(n)} files" } }
+
+fn size(bytes: u64) -> str {
+    if bytes < 1000 { return "$bytes B" }
+    let units = ["KB", "MB", "GB", "TB"]
+    let unit: u64 = 0
+    let step: u64 = 1000
+    while unit < 3 && bytes >= step * 1000 {
+        step *= 1000
+        unit += 1
+    }
+    let tenths = bytes / (step / 10)
+    if tenths >= 100 || unit < 1 || tenths % 10 == 0 { return "${bytes / step} ${units[unit]}" }
+    "${tenths / 10}.${tenths % 10} ${units[unit]}"
+}
+
+fn ago(now: i64, at: i64) -> str {
+    let s = std.num.max<i64>(0, now - at)
+    if s < 60 { return "just now" }
+    if s < 3600 { return "${s / 60} min ago" }
+    if s < 86400 { return "${s / 3600} h ago" }
+    let days = s / 86400
+    if days == 1 { return "yesterday" }
+    if days < 60 { return "$days days ago" }
+    "${days / 30} months ago"
+}
+
+fn countdown(now: i64, until: i64) -> str {
+    let s = std.num.max<i64>(0, until - now)
+    let pad = if s % 60 < 10 { "0" } else { "" }
+    "${s / 60}:$pad${s % 60}"
+}
+
+fn leaf(path: str) -> str {
+    let at: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '/' && i + 1 < path.len() { at = i + 1 } }
+    path[at..path.len()].clone()
+}
+
+fn folder(path: str) -> str {
+    let end: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '/' { end = i } }
+    path[0..end].clone()
+}
+
+fn short_path(path: str, home: str) -> str {
+    if !home.is_empty() && path.starts_with("$home/") { "~${path[home.len()..path.len()]}" } else { path.clone() }
+}
+
+fn full_path(path: str, home: str) -> str {
+    let p = path.trim()
+    if p == "~" { home.clone() } else if p.starts_with("~/") { "$home${p[1..p.len()]}" } else { p }
+}
+
+fn main_path(copy: str) -> str { samebox.state.original(copy) ?? copy }
+
+fn ending_length(name: str) -> u64 {
+    let dot = name.rfind(".") ?? return 0
+    let ending = name.len() - dot
+    if ending > 6 || name.len() < 16 { 0 } else { name.len() - name.floor_char_boundary(dot - 3) }
+}
+
+fn shorten(name: str, most: u64) -> str {
+    if name.len() <= most { return name.clone() }
+    let end = ending_length(name)
+    "${name[0..name.floor_char_boundary(most - end)]}…${name[name.len() - end..name.len()]}"
+}
+
+fn headline(b: samebox.control.Box, all_paused: bool) -> str {
+    if all_paused || b.state == "paused" { return "Paused." }
+    match b.state {
+        "same" => "Everything is the same."
+        "syncing" => if b.left_files == 0 { "Checking your files." } else { "${files(b.left_files)} on ${if b.left_files == 1 { "its" } else { "their" }} way." }
+        "waiting" => if b.computers.len() > 1 { "Waiting for your other computers." } else { "Waiting for your other computer." }
+        "alone" => "Only on this computer so far."
+        _ => "Something needs your attention."
+    }
+}
+
+fn subline(b: samebox.control.Box, all_paused: bool) -> str {
+    if all_paused || b.state == "paused" { return "Changes wait here until you resume." }
+    match b.state {
+        "syncing" => {
+            if b.left_bytes == 0 { return "This takes a moment." }
+            let speed = if b.speed == 0 { "" } else { ", ${size(b.speed)}/s" }
+            "${size(b.left_bytes)} left$speed"
+        }
+        "waiting" => "Changes go across as soon as it is back."
+        "alone" => "Add another computer to keep this box the same on both."
+        "error" => b.detail.clone()
+        _ => if b.files == 0 { "This box is empty. Put something in." } else { "${files(b.files)}, ${size(b.bytes)}" }
+    }
+}
+
+fn seen(c: samebox.control.Computer, now: i64, same: bool) -> str {
+    if c.online { return if c.left > 0 { "${size(c.left)} left" } else if same { "up to date" } else { "connected" } }
+    if c.seen == 0 { "not seen yet" } else { "last seen ${ago(now, c.seen)}" }
+}
+
+struct Line { kind: str, text: str, detail: str, at: i64 }
+
+fn event_text(e: samebox.control.Event, count: u64) -> str {
+    let what = if count == 1 { shorten(leaf(e.path), 44) } else { files(count) }
+    let was = if count == 1 { "was" } else { "were" }
+    let who = if e.from.is_empty() { "the other computer" } else { e.from.clone() }
+    match e.kind {
+        "received" => "$what arrived from $who"
+        "sent" => "$what went to $who"
+        "deleted" => if e.from.is_empty() { "$what $was deleted" } else { "$what $was deleted on $who" }
+        "conflict" => "$what changed on both computers"
+        "connected" => "$who connected"
+        "disconnected" => "$who went offline"
+        "restored" => "$what $was brought back"
+        _ => if e.path.is_empty() { "Something went wrong" } else { "$what could not be copied" }
+    }
+}
+
+fn same_group(a: samebox.control.Event, b: samebox.control.Event) -> bool {
+    a.kind == b.kind && a.from == b.from && std.num.max<i64>(a.at - b.at, b.at - a.at) < 300
+}
+
+fn lines(events: Vec<samebox.control.Event>, box: str) -> Vec<Line> {
+    let mine: Vec<u64> = [i for i in 0..events.len() if events[i].box == box]
+    let out: Vec<Line> = []
+    let i = mine.len()
+    while i > 0 {
+        let last = events[mine[i - 1]]
+        let from = i - 1
+        while from > 0 && same_group(events[mine[from - 1]], last) { from -= 1 }
+        let count = i - from
+        let names: Vec<str> = []
+        for k in from..i { if !names.contains(leaf(events[mine[k]].path)) { names.push(leaf(events[mine[k]].path)) } }
+        let detail = if last.kind == "conflict" && count == 1 { "Both versions are kept." }
+            else if names.len() <= 1 { folder(last.path) }
+            else if names.len() <= 3 { std.text.join(names, ", ") }
+            else { "${names[names.len() - 1]}, ${names[names.len() - 2]} and ${names.len() - 2} more" }
+        out.push(Line { kind: last.kind.clone(), text: event_text(last, if names.len() <= 1 { 1 } else { names.len() }), detail, at: last.at })
+        i = from
+    }
+    out
+}

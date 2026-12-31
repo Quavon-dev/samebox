@@ -1,0 +1,294 @@
+namespace samebox.cli
+
+extern service Session { fn detach() -> i32 = "setsid" }
+
+priv const USAGE: str = "samebox keeps your folders the same on all your computers. No cloud, no account.
+
+  samebox share FOLDER              make FOLDER a box and show a pairing code
+  samebox join FOLDER [HOST]        fill FOLDER from another computer; asks for the code
+  samebox status                    what is the same and what is on its way
+  samebox watch                     live activity
+
+  samebox history BOX [TEXT]        old and deleted versions
+  samebox restore BOX FILE [ID]     bring a version back (the newest one by default)
+  samebox conflicts [BOX]           files that were changed in two places at once
+  samebox resolve BOX COPY keep|drop
+
+  samebox pause [BOX]               stop syncing for now
+  samebox resume [BOX]
+  samebox limit BOX RATE            for example 2MB; 0 for no limit
+  samebox keep BOX DAYS             how long old versions stay; 0 for ever
+  samebox address BOX HOST[:PORT]   reach a computer outside this network (-HOST removes it)
+  samebox rename BOX NAME
+  samebox forget BOX                stop syncing; every file stays
+  samebox reset BOX                 new key: all other computers must be added again
+
+  samebox autostart on|off          start with this computer
+  samebox name NAME                 what this computer is called
+  samebox doctor                    find out why something does not connect
+  samebox stop                      stop the background service
+"
+
+priv const TRIES: u64 = 60
+
+struct Wrong { why: str }
+
+priv fn say(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("${if std.sys.Stdio.is_tty(1) { painted(text) } else { text.clone() }}\n") }
+
+priv fn painted(text: str) -> str {
+    let at = text.len() - text.trim_start().len()
+    for (sign, ink) in [("=", 32u64), ("≠", 33), ("!", 31), ("·", 90), ("…", 90), ("‖", 90), ("↓", 32), ("↑", 32), ("×", 90), ("↺", 32)] {
+        if text[at..text.len()].starts_with("$sign ") { return "${text[0..at]}\u{1b}[${ink}m$sign\u{1b}[0m${text[at + sign.len()..text.len()]}" }
+    }
+    text.clone()
+}
+
+fn files(n: u64) -> str { if n == 1 { "1 file" } else { "$n files" } }
+
+priv fn ask(home: str, verb: str, box: str, path: str, value: str) -> samebox.control.Reply needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, Wrong } {
+    let reply = samebox.control.send(samebox.config.socket(home), samebox.control.Ask { verb: verb.clone(), box: box.clone(), path: path.clone(), value: value.clone() })?
+    if !reply.error.is_empty() { fail Wrong { why: reply.error } }
+    reply
+}
+
+priv fn awake(home: str) needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { std.sys.IoError, Wrong, samebox.config.Bad } {
+    let there: Option<samebox.control.Reply> = try ask(home, "events", "", "", "0")
+    if there is .Some(_) { return }
+    samebox.config.prepare(home)?
+    samebox.system.start_service(std.sys.Process.self_path()?, home)
+    for _ in 0..TRIES {
+        std.sys.Clock.sleep(std.time.millis(50))
+        let up: Option<samebox.control.Reply> = try ask(home, "events", "", "", "0")
+        if up is .Some(_) { return }
+    }
+    fail Wrong { why: "the background service did not start; look into $home/service.log" }
+}
+
+priv fn boxes(home: str) -> Vec<samebox.control.Box> needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, Wrong } { ask(home, "status", "", "", "")?.boxes }
+
+priv fn full(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if path.starts_with("/") { return path.clone() }
+    "${std.sys.Fs.resolve(".")?}/$path"
+}
+
+priv fn pick(home: str, name: str) -> samebox.control.Box needs { std.sys.Unix, std.sys.Net, std.sys.Fs } fails { std.sys.IoError, Wrong } {
+    let all = boxes(home)?
+    let here: Option<str> = try std.sys.Fs.resolve(name)
+    let hits: Vec<samebox.control.Box> = []
+    for b in all { if b.id == name || b.path == (here ?? "") { return b.clone() }; if std.text.ascii_lower_str(b.name) == std.text.ascii_lower_str(name) { hits.push(b.clone()) } }
+    if hits.len() == 1 { return hits[0].clone() }
+    if hits.len() > 1 { fail Wrong { why: "two boxes are called $name; use the folder path instead" } }
+    fail Wrong { why: if all.is_empty() { "there is no box yet; make one with: samebox share FOLDER" } else { "there is no box called $name; you have: ${std.text.join(all.map { b => b.name.clone() }, ", ")}" } }
+}
+
+fn size(bytes: u64) -> str {
+    if bytes < 1000 { return "$bytes B" }
+    let units = ["kB", "MB", "GB", "TB"]
+    let unit: u64 = 0
+    let step: u64 = 1000
+    while unit < 3 && bytes >= step * 1000 { step *= 1000; unit += 1 }
+    let whole = bytes / step
+    if whole >= 10 { "$whole ${units[unit]}" } else { "$whole.${bytes % step * 10 / step} ${units[unit]}" }
+}
+
+fn rate(text: str) -> Option<u64> {
+    let t = std.text.ascii_lower_str(text.trim())
+    let scale: u64 = 1
+    for (end, by) in [("kb", 1000u64), ("mb", 1_000_000u64), ("gb", 1_000_000_000u64), ("k", 1000u64), ("m", 1_000_000u64), ("g", 1_000_000_000u64)] {
+        if t.ends_with(end) { t = t[0..t.len() - end.len()].clone(); scale = by; break }
+    }
+    let n = std.num.parse_u64(t.trim()) ?? return .None
+    if n > 1_000_000_000 { .None } else { .Some(n * scale) }
+}
+
+priv fn starting(on: bool) -> str { if on { "samebox starts with this computer" } else { "samebox does not start by itself" } }
+
+fn ago(now: i64, at: i64) -> str {
+    let s = now - at
+    if at == 0 { return "never" }
+    if s < 60 { return "just now" }
+    if s < 3600 { return "${s / 60} min ago" }
+    if s < 86400 { return "${s / 3600} h ago" }
+    "${s / 86400} days ago"
+}
+
+priv fn short(path: str, user: str) -> str { if !user.is_empty() && path.starts_with("$user/") { "~${path[user.len()..path.len()]}" } else { path.clone() } }
+
+priv fn headline(b: samebox.control.Box, path: str) -> str {
+    match b.state {
+        "same" => "= everything is the same",
+        "syncing" => if b.left_files > 0 { "≠ ${files(b.left_files)} to go, ${size(b.left_bytes)}${if b.speed > 0 { ", ${size(b.speed)}/s" } else { "" }}" } else { "≠ on its way" },
+        "waiting" => "… no other computer is on right now",
+        "alone" => "… only on this computer; run: samebox share $path",
+        "paused" => "‖ paused",
+        _ => "! ${b.detail}",
+    }
+}
+
+priv fn show(b: samebox.control.Box, now: i64) needs { std.sys.Stdio, std.sys.Env } {
+    let path = short(b.path, std.sys.Env.var("HOME") ?? "")
+    say("${b.name}  $path")
+    say("  ${headline(b, path)}")
+    say("  ${files(b.files)}, ${size(b.bytes)}; old versions take ${size(b.history_bytes)}")
+    for c in b.computers { say("  ${if c.online { if c.left > 0 { "≠" } else { "=" } } else { "·" }} ${c.name}${if c.online { if c.left > 0 { ", ${size(c.left)} to go" } else { "" } } else { ", last seen ${ago(now, c.seen)}" }}") }
+    if !b.conflicts.is_empty() { say("  ! ${files(b.conflicts.len())} changed in two places; run: samebox conflicts") }
+    for p in b.problems { say("  ! $p") }
+    say("")
+}
+
+priv fn line(e: samebox.control.Event) -> str {
+    match e.kind {
+        "received" => "↓ ${e.path} from ${e.from}, ${size(e.size)}",
+        "sent" => "↑ ${e.path}",
+        "deleted" => "× ${e.path} was deleted on ${e.from}",
+        "conflict" => "! ${e.path} was changed in two places; both versions are kept",
+        "connected" => "= ${e.from} is here",
+        "disconnected" => "· ${e.from} left",
+        "restored" => "↺ ${e.path} is back",
+        _ => "! ${e.path}",
+    }
+}
+
+priv fn follow(home: str) needs { std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, Wrong } {
+    let last: u64 = 0
+    loop {
+        for e in ask(home, "events", "", "", "$last")?.events { say(line(e)); last = e.id }
+        std.sys.Clock.sleep(std.time.millis(300))
+    }
+}
+
+priv fn share(home: str, folder: str) needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, Wrong } {
+    let known: Option<samebox.control.Box> = if std.sys.Fs.exists(folder)? {
+        let at = std.sys.Fs.resolve(folder)?
+        let same = boxes(home)?.filter { b => b.path == at }
+        if same.is_empty() { .None } else { .Some(same[0].clone()) }
+    } else { try pick(home, folder) }
+    let id = if known is .Some(b) { b.id.clone() } else { ask(home, "create", "", full(folder)?, "")?.value }
+    for _ in 0..TRIES {
+        let b = pick(home, id)?
+        if b.state == "error" { fail Wrong { why: b.detail } }
+        if b.state != "syncing" || b.files > 0 { break }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    let r = ask(home, "share", id, "", "")?
+    say("On the other computer, install samebox and run: samebox join FOLDER\nor open the Samebox app and choose \"Join a box\". Then type this code:\n\n  ${r.value}\n\nIt works once, for 10 minutes.")
+}
+
+priv fn typed_code() -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if std.sys.Stdio.is_tty(0) { std.sys.Stdio.write_out("Pairing code from the other computer: ")? }
+    let got = std.bytes.Bytes.new()
+    while got.len() < 256 && !(got.len() > 0 && got.view_of()[got.len() - 1] == '\n') { if std.sys.Stdio.read_in(mut got)? == 0 { break } }
+    let text = got.to_str() ?? ""
+    text[0..std.text.find(text, "\n") ?? text.len()].trim().clone()
+}
+
+priv fn need(args: Vec<str>, least: u64, most: u64) fails { Wrong } { if args.len() < least + 1 || args.len() > most + 1 { fail Wrong { why: USAGE } } }
+
+priv fn rest(args: Vec<str>, from: u64) -> str { std.text.join(args.view_of()[from..args.len()].to_vec(), " ") }
+
+priv fn obey(home: str, args: Vec<str>)
+    needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Process }
+    fails { std.sys.IoError, Wrong, samebox.config.Bad } {
+    if args[0] == "stop" {
+        let _ = ask(home, "quit", "", "", "") catch { std.sys.IoError { .. } => { say("samebox was not running"); return }, _ => ? }
+        for _ in 0..TRIES * 2 {
+            if !std.sys.Fs.exists(samebox.config.socket(home))? { break }
+            std.sys.Clock.sleep(std.time.millis(50))
+        }
+        say("samebox stopped; your folders stay as they are")
+        return
+    }
+    awake(home)?
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    match args[0] {
+        "status" => {
+            need(args, 0, 1)?
+            if args.len() == 2 {
+                let b = pick(home, args[1])?
+                show(b, now)
+                say("old versions stay ${if b.keep_days == 0 { "for ever" } else { "for ${b.keep_days} days" }}; ${if b.limit == 0 { "no speed limit" } else { "at most ${size(b.limit)} per second to each computer" }}")
+                if !b.addresses.is_empty() { say("addresses: ${std.text.join(b.addresses, ", ")}") }
+                say(starting(ask(home, "status", "", "", "")?.autostart))
+                return
+            }
+            let all = boxes(home)?
+            if all.is_empty() { say("No box yet. Make one with: samebox share FOLDER") }
+            for b in all { show(b, now) }
+        }
+        "share" | "code" => { need(args, 1, 1)?; share(home, args[1])? }
+        "join" => {
+            need(args, 1, 2)?
+            let host = if args.len() == 3 { args[2].clone() } else { "" }
+            if host.len() == 14 && host.byte(4) == '-' && host.byte(9) == '-' && (try samebox.session.code_key(host)).is_ok() { fail Wrong { why: "leave the code out, samebox asks for it; other users of this computer can read commands" } }
+            let code = typed_code()?
+            let _ = samebox.session.code_key(code) catch { samebox.session.Refused { why } => fail Wrong { why } }
+            say("looking for the other computer...")
+            let r = ask(home, "join", "", full(args[1])?, "$code $host".trim())?
+            let b = pick(home, r.value)?
+            say("joined ${b.name}; its files are on their way to ${b.path}\nfollow along with: samebox watch")
+        }
+        "watch" => { need(args, 0, 0)?; follow(home)? }
+        "pause" | "resume" => {
+            need(args, 0, 1)?
+            let id = if args.len() == 2 { pick(home, args[1])?.id } else { "" }
+            let _ = ask(home, args[0], id, "", "")?
+            say(if args[0] == "pause" { "paused" } else { "syncing again" })
+        }
+        "history" => {
+            need(args, 1, 9)?
+            let r = ask(home, "history", pick(home, args[1])?.id, "", rest(args, 2))?
+            if r.versions.is_empty() { say("no old versions") }
+            for v in r.versions { say("${v.id}  ${ago(now, v.at)}  ${size(v.size)}  ${v.path}${if v.live { "" } else { "  (deleted)" }}") }
+        }
+        "restore" => {
+            need(args, 2, 3)?
+            let b = pick(home, args[1])?
+            let id = if args.len() == 4 { args[3].clone() } else {
+                let r = ask(home, "history", b.id, args[2], "")?
+                if r.versions.is_empty() { fail Wrong { why: "there is no old version of ${args[2]}" } }
+                r.versions[0].id.clone()
+            }
+            let _ = ask(home, "restore", b.id, args[2], id)?
+            say("${args[2]} is back; what was there before is in the history too")
+        }
+        "conflicts" => {
+            need(args, 0, 1)?
+            let all: Vec<samebox.control.Box> = if args.len() == 2 { [pick(home, args[1])?] } else { boxes(home)? }
+            let any = false
+            for b in all { for c in b.conflicts { any = true; say("${b.name}: ${c.path}\n  the copy: ${size(c.size)}, changed ${ago(now, c.at)}\n  in place: ${if c.other_at == 0 { "deleted" } else { "${size(c.other_size)}, changed ${ago(now, c.other_at)}" }}") } }
+            say(if any { "\nkeep the copy with: samebox resolve BOX COPY keep, or remove it with drop. Both stay in the history." } else { "no conflicts" })
+        }
+        "resolve" => { need(args, 3, 3)?; let _ = ask(home, "resolve", pick(home, args[1])?.id, args[2], args[3])?; say("done; the other version is in the history") }
+        "limit" => {
+            need(args, 2, 2)?
+            let n = rate(args[2]) ?? { fail Wrong { why: "give a rate like 500kB, 2MB or 0" } }
+            let _ = ask(home, "limit", pick(home, args[1])?.id, "", "$n")?
+            say(if n == 0 { "no limit" } else { "at most ${size(n)} per second to each computer" })
+        }
+        "keep" => { need(args, 2, 2)?; let _ = ask(home, "keep", pick(home, args[1])?.id, "", args[2])?; say(if args[2] == "0" { "old versions stay for ever" } else { "old versions stay for ${args[2]} days" }) }
+        "address" => { need(args, 2, 2)?; let _ = ask(home, "address", pick(home, args[1])?.id, "", args[2])?; say("done") }
+        "rename" => { need(args, 2, 9)?; let _ = ask(home, "rename", pick(home, args[1])?.id, "", rest(args, 2))?; say("done") }
+        "forget" => { need(args, 1, 1)?; let b = pick(home, args[1])?; let _ = ask(home, "forget", b.id, "", "")?; say("${b.name} is no longer a box; every file stays in ${b.path}") }
+        "reset" => { need(args, 1, 1)?; let b = pick(home, args[1])?; let _ = ask(home, "reset", b.id, "", "")?; say("new key; add your other computers again with: samebox share \"${b.path}\"") }
+        "autostart" => { need(args, 1, 1)?; let r = ask(home, "autostart", "", "", args[1])?; say(starting(r.autostart)) }
+        "name" => { need(args, 1, 9)?; let _ = ask(home, "computer", "", "", rest(args, 1))?; say("done") }
+        "doctor" => { need(args, 0, 0)?; say(ask(home, "doctor", "", "", "")?.value) }
+        _ => fail Wrong { why: USAGE },
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        if args.is_empty() || args[0] == "help" || args[0] == "--help" || args[0] == "-h" { say(USAGE); return 0 }
+        if args[0] == "version" || args[0] == "--version" || args[0] == "-v" { say("samebox ${samebox.control.VERSION}"); return 0 }
+        let home = samebox.config.home()
+        try { if args[0] == "serve" { provide { Session } { let _ = Session.detach() }; samebox.service.run(home)? } else { obey(home, args)? }; 0 } catch {
+            Wrong { why } => { std.sys.Stdio.eprintln(why); if why == USAGE { 2 } else { 1 } }
+            samebox.service.Stopped { why } => { std.sys.Stdio.eprintln("samebox: $why"); 1 }
+            samebox.config.Bad { why } => { std.sys.Stdio.eprintln("samebox: $why"); 1 }
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("samebox: $path ${kind.message()}"); 1 }
+            std.os.Errno { .. } => { std.sys.Stdio.eprintln("samebox: no secure random numbers available"); 1 }
+        }
+    }
+}

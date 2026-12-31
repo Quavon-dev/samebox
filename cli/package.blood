@@ -1,0 +1,8 @@
+Package {
+    name: "samebox.cli"
+    version: "1.0.0"
+    entry: "samebox.cli.main"
+    caps: [.Fs, .Net, .Stdio, .Env, .Clock, .Random, .Scheduler, .Process]
+    ffi: Ffi { symbols: ["setsid"] }
+    deps: [Dep { name: "samebox", caps: [.Fs, .Net, .Stdio, .Env, .Clock, .Random, .Scheduler, .Process], allow_ffi: true }]
+}

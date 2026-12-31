@@ -1,0 +1,59 @@
+# How Samebox works
+
+Samebox is a small service in the background and two ways to talk to it: a window (`samebox-app`) and a command (`samebox`). Both speak to the service through a private socket in your home folder.
+
+## Files become lists of fingerprints
+
+Every file is cut into pieces of 256 KB. Files above 256 MB use pieces of 1 MB, and files above 4 GB pieces of 4 MB. Each piece has a SHA-256 fingerprint. A computer sends the list of its files with their fingerprints and asks only for pieces it does not have anywhere. That is why renames, copies and small changes are cheap, and why an interrupted transfer carries on where it stopped.
+
+## Who changed what
+
+Every file carries a small counter per computer. If one version has seen everything the other has seen, it is newer and wins. If each has seen something the other has not, both were changed at once: that is a conflict. All computers then make the same choice without talking about it. One version takes the name, the other one gets `(conflict …)` in its name, and the choice syncs like any other file. Clocks are never compared, so a computer with the wrong time does no harm.
+
+## Replacing a file without losing it
+
+1. The new version is written to a hidden folder and pushed to the disk.
+2. The old version gets a second name in the history.
+3. That is made permanent.
+4. Samebox checks that nobody has touched the file since, then swaps the new one in with a single rename.
+5. That is made permanent, and only then is it written down in the index.
+
+Whenever the power goes, the file is either the old or the new version, never half of one, and the old one is in the history before it is replaced. Up to 200 files go through these steps together, which is what makes many small files bearable.
+
+The same care goes the other way: a file you just saved is made permanent before Samebox writes it down and tells the others. Otherwise a power cut could make it vanish, and it would look as if you had deleted it.
+
+There is one gap. A program that saves in the instant between the check and the rename can lose that save. Operating systems offer no way to close it completely.
+
+## Finding each other
+
+Each computer calls out on the local network every five seconds, and every second right after it starts or while a code is open. The call contains a random number and one short code per box that only a computer with the key of that box can recognise. Once two computers are connected they also tell each other where the rest of the group is.
+
+## Pairing
+
+A pairing code has 60 random bits. Both computers stretch it into a temporary key, prove to each other that they know it, and the first one hands over the real key of the box through the encrypted connection. The code is then used up.
+
+## How it is tested
+
+Blood passes the disk, the clock, the network and randomness into a function as things it needs. The tests replace the disk with a simulated one that can fail any write, forget everything that was not made permanent and cut the power.
+
+```sh
+blood test samebox.engine -k "no version is lost" --engine native --release --seeds 0:3000
+```
+
+This runs 3,000 stories of three computers. In each, files are edited, renamed, deleted and turned into folders while links break, disks fail and power goes. At the end all three folders must be identical and every text that Samebox replaced or deleted must still exist somewhere: in a file, a conflict copy or the history. A failing story has a number and can be replayed exactly. The rarest bug found this way appeared once in about 100,000 stories: a disk error, a restart and a power cut in just the wrong order.
+
+[`tools/e2e.blood`](../tools/e2e.blood) does the same kind of thing with five real services, including `kill -9` in the middle of a big file.
+
+## Where things are
+
+| | |
+|---|---|
+| `core/state.blood` | versions, conflicts, names and ignore rules |
+| `core/store.blood` | everything that touches the disk |
+| `core/engine.blood` | decides what to fetch, replace and announce |
+| `core/session.blood` | pairing and encryption |
+| `core/node.blood` | one connection between two computers |
+| `core/world.blood`, `core/service.blood` | boxes, computers and the background service |
+| `cli/`, `app/` | the command and the window |
+| `tools/` | end-to-end test, benchmark and packager |
+| `film/` | draws the animation in the README |

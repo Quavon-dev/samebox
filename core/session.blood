@@ -1,0 +1,230 @@
+namespace samebox.session
+
+priv const MAX_FRAME: u64 = 67108864
+priv const PIECE: u64 = 131072
+priv const HELLO: u64 = 64
+priv const PATIENCE: i64 = 20
+priv const ALPHABET: str = "0123456789abcdefghjkmnpqrstvwxyz"
+priv const CODE: u64 = 12
+priv const STRETCH: u32 = 200_000
+priv const BEACON: str = "samebox3"
+priv const BEACON_KEYS: u64 = 48
+
+pub struct Refused { pub why: str }
+
+pub struct Lane { priv key: [u8; 32], priv count: u64 }
+
+pub struct Keys { pub send: Lane, pub recv: Lane }
+
+pub struct Beacon { pub port: u16, pub instance: str, priv body: str, priv tags: Vec<str> }
+
+pub fn new_code(random: [u8]) -> str requires random.len == CODE {
+    let out = ""
+    for i in 0..CODE {
+        if i > 0 && i % 4 == 0 { out.push("-") }
+        let at = (random[i] & 31).to_u64()
+        out.push(ALPHABET[at..at + 1])
+    }
+    out
+}
+
+pub fn code_key(code: str) -> [u8; 32] fails { Refused } {
+    let plain = std.text.ascii_lower_str(code.replace("-", "").replace(" ", "")).replace("o", "0").replace("i", "1").replace("l", "1")
+    if plain.len() != CODE { fail Refused { why: "a pairing code has 12 letters and digits, like k7qp-3m9x-tw4c" } }
+    for i in 0..CODE { if plain.byte(i) >= 128 || !ALPHABET.contains(plain[i..i + 1]) { fail Refused { why: "that pairing code contains an unexpected character" } } }
+    let key = std.crypto.pbkdf2_hmac_sha256(plain, "samebox pairing v3", STRETCH, 32) catch { _ => fail Refused { why: "could not prepare the pairing code" } }
+    array32(key)
+}
+
+pub fn array32(bytes: [u8]) -> [u8; 32] requires bytes.len == 32 {
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32 { out[i] = bytes[i] }
+    out
+}
+
+priv fn tag(key: [u8; 32], body: str) -> str { std.enc.hex_str(std.crypto.hmac_sha256(key, "beacon $body"))[0..20].clone() }
+
+pub fn beacons(keys: Vec<[u8; 32]>, port: u16, instance: str, random: [u8]) -> Vec<str> {
+    let body = "$BEACON $port $instance ${std.enc.hex_str(random)}"
+    let out: Vec<str> = []
+    let text = body.clone()
+    for i in 0..keys.len() {
+        text.push(" ${tag(keys[i], body)}")
+        if (i + 1) % BEACON_KEYS == 0 || i + 1 == keys.len() { out.push(text); text = body.clone() }
+    }
+    out
+}
+
+pub fn read_beacon(text: str) -> Option<Beacon> {
+    let words: Vec<str> = []
+    for w in text.split(" ") { words.push(w.clone()) }
+    if words.len() < 5 || words.len() > BEACON_KEYS + 4 || words[0] != BEACON { return .None }
+    let port = std.num.parse_u64(words[1]) ?? 0
+    if port == 0 || port > 65535 || words[2].len() != 16 { return .None }
+    .Some(Beacon {
+        port: port.to_u16(), instance: words[2].clone(),
+        body: "${words[0]} ${words[1]} ${words[2]} ${words[3]}", tags: words.view_of()[4..words.len()].to_vec(),
+    })
+}
+
+pub fn Beacon.knows(b: Beacon, key: [u8; 32]) -> bool {
+    let mine = tag(key, b.body)
+    b.tags.any { t => std.crypto.ct_eq(t, mine) }
+}
+
+priv fn receive(fd: std.os.Fd, count: u64) -> Vec<u8>
+    needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout } {
+    let out = std.bytes.Bytes.new()
+    while out.len() < count {
+        let piece = std.num.min(PIECE, count - out.len())
+        let part = with_timeout(std.time.seconds(PATIENCE)) {
+            let got = std.bytes.Bytes.with_capacity(piece)
+            while got.len() < piece {
+                if std.sys.Net.recv_upto(fd, mut got, piece - got.len())? == 0 { fail std.sys.io(.UnexpectedEof, "connection") }
+            }
+            got
+        }
+        out.push_bytes(part.view_of())
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn transmit(fd: std.os.Fd, bytes: [u8], limit: u64)
+    needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout } {
+    let step = if limit == 0 { PIECE * 8 } else { PIECE / 4 }
+    let at: u64 = 0
+    while at < bytes.len {
+        let end = std.num.min(bytes.len, at + step)
+        with_timeout(std.time.seconds(PATIENCE)) { std.sys.Net.send(fd, bytes[at..end])? }
+        if limit > 0 { let _ = try std.tasks.sleep(std.time.millis(((end - at) * 1000 / limit).to_i64())) }
+        at = end
+    }
+}
+
+priv fn hello(key: [u8; 32], role: str, public: [u8], seen: [u8]) -> Vec<u8> {
+    let signed = std.bytes.Bytes.new()
+    signed.push_str("samebox hello v3 ")
+    signed.push_str(role)
+    signed.push_bytes(public)
+    signed.push_bytes(seen)
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(public)
+    out.push_bytes(std.crypto.hmac_sha256(key, signed.view_of()))
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn genuine(key: [u8; 32], role: str, message: [u8], seen: [u8]) -> bool {
+    message.len == HELLO && std.crypto.ct_eq(hello(key, role, message[0..32], seen).view_of(), message)
+}
+
+priv fn agree(key: [u8; 32], mut secret: [u8; 32], peer: [u8], transcript: [u8], hosting: bool) -> Keys fails { Refused } {
+    let shared = std.crypto.x25519_shared(secret, array32(peer)) catch { std.crypto.X25519Error.LowOrderPoint => fail Refused { why: "invalid key from the other computer" } }
+    defer std.mem.volatile_zero(mut shared)
+    std.mem.volatile_zero(mut secret)
+    let info = std.bytes.Bytes.new()
+    info.push_str("samebox session v3")
+    info.push_bytes(transcript)
+    let keys = std.crypto.hkdf_sha256_expand(std.crypto.hkdf_sha256_extract(key, shared), info.view_of(), 64) catch {
+        _ => fail Refused { why: "could not derive keys" },
+    }
+    let caller = Lane { key: array32(keys.view_of()[0..32]), count: 0 }
+    let host = Lane { key: array32(keys.view_of()[32..64]), count: 0 }
+    if hosting { Keys { send: host, recv: caller } } else { Keys { send: caller, recv: host } }
+}
+
+priv fn glue(one: [u8], two: [u8], three: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(one)
+    out.push_bytes(two)
+    out.push_bytes(three)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn call(fd: std.os.Fd, key: [u8; 32]) -> Keys
+    needs { std.sys.Net, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout, std.os.Errno, Refused } {
+    let secret = array32(std.sys.Random.bytes(32)?)
+    let mine = std.crypto.x25519_public(secret)
+    let challenge = receive(fd, 32)?
+    transmit(fd, hello(key, "join", mine, challenge), 0)?
+    let answer = try { receive(fd, HELLO)? } catch {
+        std.sys.IoError { kind: .UnexpectedEof, .. } => fail Refused { why: "the other computer did not accept us" },
+        _ => ?,
+    }
+    let seen = glue(challenge, mine, "")
+    if !genuine(key, "host", answer, seen) { fail Refused { why: "the other computer could not prove who it is" } }
+    agree(key, mut secret, answer.view_of()[0..32], glue(challenge, mine, answer.view_of()[0..32]), false)?
+}
+
+pub fn answer(fd: std.os.Fd, keys: Vec<(str, [u8; 32])>) -> (str, Keys)
+    needs { std.sys.Net, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout, std.os.Errno, Refused } {
+    let challenge = std.sys.Random.bytes(32)?
+    transmit(fd, challenge, 0)?
+    let message = receive(fd, HELLO)?
+    for (name, key) in keys {
+        if !genuine(key, "join", message, challenge) { continue }
+        let secret = array32(std.sys.Random.bytes(32)?)
+        let mine = std.crypto.x25519_public(secret)
+        let caller = message.view_of()[0..32]
+        transmit(fd, hello(key, "host", mine, glue(challenge, caller, "")), 0)?
+        return (name.clone(), agree(key, mut secret, caller, glue(challenge, caller, mine), true)?)
+    }
+    fail Refused { why: "a computer without a matching key tried to connect" }
+}
+
+priv fn nonce(count: u64) -> [u8; 12] {
+    let out: [u8; 12] = [0u8; 12]
+    for i in 0..8 { out[4 + i] = (count >> (i * 8)).to_u8() }
+    out
+}
+
+priv fn seal(lane: Lane, kind: u8, body: [u8]) -> std.bytes.Bytes fails { Refused } {
+    let size = body.len + 17
+    if size > MAX_FRAME { fail Refused { why: "a file in this box is too large to describe" } }
+    let frame = std.bytes.Bytes.with_capacity(size + 4)
+    frame.push_u32_le(size.to_u32())
+    let plain = std.bytes.Bytes.with_capacity(body.len + 1)
+    plain.push_byte(kind)
+    plain.push_bytes(body)
+    let header = frame.view_of().to_vec()
+    std.crypto.chacha20_poly1305_seal(lane.key, nonce(lane.count), header, plain.view_of(), mut frame) catch {
+        _ => fail Refused { why: "could not encrypt" },
+    }
+    frame
+}
+
+priv fn unseal(lane: Lane, header: [u8], sealed: [u8]) -> Vec<u8> fails { Refused } {
+    let plain = std.bytes.Bytes.new()
+    std.crypto.chacha20_poly1305_open(lane.key, nonce(lane.count), header, sealed, mut plain) catch {
+        _ => fail Refused { why: "a message failed its security check" },
+    }
+    std.bytes.Bytes.into_vec(move plain)
+}
+
+pub fn send(fd: std.os.Fd, mut lane: Lane, kind: u8, body: [u8], limit: u64)
+    needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout, Refused } {
+    let frame = seal(lane, kind, body)?
+    lane.count += 1
+    transmit(fd, frame.view_of(), limit)?
+}
+
+pub fn await_message(fd: std.os.Fd) -> Vec<u8> needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout } { receive(fd, 4)? }
+
+pub fn length(header: Vec<u8>) -> u64 {
+    let size: u64 = 0
+    for i in 0..header.len() { size |= header[i].to_u64() << (i * 8) }
+    size
+}
+
+pub fn recv(fd: std.os.Fd, mut lane: Lane) -> Vec<u8>
+    needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout, Refused } {
+    recv_rest(fd, mut lane, await_message(fd)?)?
+}
+
+pub fn recv_rest(fd: std.os.Fd, mut lane: Lane, header: Vec<u8>) -> Vec<u8>
+    needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout, Refused } {
+    let size = length(header)
+    if size < 17 || size > MAX_FRAME { fail Refused { why: "malformed message" } }
+    let plain = unseal(lane, header, receive(fd, size)?)?
+    lane.count += 1
+    plain
+}

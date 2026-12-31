@@ -1,0 +1,57 @@
+namespace samebox.system
+
+priv const LABEL: str = "app.samebox.service"
+
+priv fn user_home() -> str needs { std.sys.Env } { std.sys.Env.var("HOME") ?? "" }
+
+pub fn unit() -> str needs { std.sys.Env } {
+    if std.os.target() is .MacOs { return "${user_home()}/Library/LaunchAgents/$LABEL.plist" }
+    let config = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    "${if config.is_empty() { "${user_home()}/.config" } else { config }}/systemd/user/samebox.service"
+}
+
+pub fn starts_itself(unit: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(unit) ?? false }
+
+pub fn computer_name() -> str needs { std.sys.Env, std.sys.Process } {
+    if std.os.target() is .MacOs {
+        let look = std.sys.command("/usr/sbin/scutil")
+        look.args = ["--get", "ComputerName"]
+        let said: Option<std.sys.Output> = try std.sys.Process.run(look)
+        if said is .Some(o) { if !o.stdout.trim().is_empty() { return o.stdout.trim().clone() } }
+    }
+    let host = try { std.sys.Env.hostname()? } catch { std.sys.IoError { .. } => "computer" }
+    host[0..std.text.find(host, ".") ?? host.len()].clone()
+}
+
+priv fn escaped(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
+
+priv fn agent(program: str) -> str {
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n  <key>Label</key><string>$LABEL</string>\n  <key>ProgramArguments</key><array><string>${escaped(program)}</string><string>serve</string></array>\n  <key>RunAtLoad</key><true/>\n  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n  <key>ProcessType</key><string>Background</string>\n</dict></plist>\n"
+}
+
+priv fn service(program: str) -> str {
+    "[Unit]\nDescription=samebox keeps your folders the same\nAfter=network-online.target\n\n[Service]\nExecStart=\"${program.replace("%", "%%")}\" serve\nRestart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n"
+}
+
+pub fn start_itself(path: str, on: bool) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let mac = std.os.target() is .MacOs
+    if on {
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+        let program = std.sys.Process.self_path()?
+        std.sys.Fs.write_durable(path, if mac { agent(program) } else { service(program) }, .Stable)?
+    }
+    if !mac {
+        let run = std.sys.command("systemctl")
+        run.args = ["--user", if on { "enable" } else { "disable" }, "samebox.service"]
+        run.timeout_ns = 10_000_000_000
+        let done: Option<std.sys.Output> = try std.sys.Process.run(run)
+        if on && done is .None { fail std.sys.io(.Invalid, "systemctl --user enable samebox") }
+    }
+    if !on && std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+}
+
+pub fn start_service(program: str, home: str) needs { std.sys.Process } {
+    let shell = std.sys.command("/bin/sh")
+    shell.args = ["-c", "mkdir -p -m 700 \"$$1\"; nohup \"$$0\" serve >>\"$$1/service.log\" 2>&1 </dev/null &", program.clone(), home.clone()]
+    let _: Option<std.sys.Output> = try std.sys.Process.run(shell)
+}

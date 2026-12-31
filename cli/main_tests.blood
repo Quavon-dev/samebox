@@ -1,0 +1,21 @@
+namespace samebox.cli
+
+test "only the sign at the start of a line is painted" {
+    std.test.assert_eq("same", painted("  = everything is the same"), "  \u{1b}[32m=\u{1b}[0m everything is the same")
+    std.test.assert_eq("path", painted("Notes  ~/a = b"), "Notes  ~/a = b")
+    std.test.assert_eq("conflict", painted("! a.txt"), "\u{1b}[31m!\u{1b}[0m a.txt")
+}
+
+test "counts, sizes and rates read naturally" {
+    std.test.assert_eq("one", files(1), "1 file")
+    std.test.assert_eq("many", files(12), "12 files")
+    assert rate("2MB") == .Some(2_000_000) && rate("500kB") == .Some(500_000) && rate("0") == .Some(0) && rate("fast") is .None
+    std.test.assert_eq("size", size(1_500_000), "1.5 MB")
+}
+
+test "the code is read from the keyboard, not from the command" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text(" k7qp-3m9x-tw4c \nmore")
+        assert typed_code()? == "k7qp-3m9x-tw4c"
+    }
+}

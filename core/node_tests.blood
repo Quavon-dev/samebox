@@ -1,0 +1,35 @@
+namespace samebox.node
+
+test "the address most like our own is the one to call back" {
+    assert closest(["10.0.0.4", "192.168.0.9", "100.80.1.2"], ["192.168.0.20"]) == "192.168.0.9"
+    assert closest(["10.0.0.4", "192.168.0.9", "100.80.1.2"], ["172.16.3.3", "100.101.7.7"]) == "100.80.1.2"
+    assert closest([], ["10.0.0.1"]) == ""
+}
+
+test "messages with the wrong kind, bad text or bad hashes are refused" {
+    assert text_of([65u8, 104, 105], 'A')? == "hi"
+    assert (try text_of([65u8, 104], 'B')).is_err() && (try text_of([], 'A')).is_err() && (try text_of([65u8, 255], 'A')).is_err()
+    let h = samebox.store.hash("x")
+    assert hashes("$h $h")?.len() == 2
+    assert (try hashes("$h nope")).is_err() && (try hashes("")).is_err()
+}
+
+test "addresses may leave out the port and nonsense finds nobody" {
+    provide { std.sys.Host } {
+        assert locate("127.0.0.1")[0].text() == "127.0.0.1:47320"
+        assert locate("127.0.0.1:99")[0].text() == "127.0.0.1:99"
+        assert locate("127.0.0.1:0x").is_empty() && locate(":").is_empty()
+    }
+}
+
+test "only pieces we asked for are taken, and each only once" {
+    let world = samebox.world.World.new(samebox.world.Facts { home: "/h", user: "/u", search: 1, unit: "" }, samebox.config.Config { device: "aaaaaaaaaaaaaaaa", name: "me", boxes: [] }, "5555555555555555")
+    let asked: Set<str> = Set.new()
+    let _ = asked.insert("p")
+    world.links.insert(7, samebox.world.Link {
+        box: "one", device: "b", name: "b", address: "", instance: "i", ours: false, closing: false, ready: true, left_files: 0, left_bytes: 0, owed: 0, asked, queued: 0, out: [],
+    })
+    let w = std.sync.Shared.new_mutex<samebox.world.World>(move world)
+    defer std.sync.Shared.release_mutex(move w)
+    assert (try wanted(w, 7, "q")).is_err() && (try wanted(w, 7, "p")).is_ok() && (try wanted(w, 7, "p")).is_err()
+}

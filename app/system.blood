@@ -1,0 +1,49 @@
+namespace samebox.app
+
+extern service Foundation {
+    @target(os = "macos") fn string(allocator: u64, text: std.ffi.CStr, encoding: u32) -> u64 = "CFStringCreateWithCString"
+    @target(os = "macos") fn refresh(app: u64) -> u8 = "CFPreferencesAppSynchronize"
+    @target(os = "macos") fn value(key: u64, app: u64) -> u64 = "CFPreferencesCopyAppValue"
+    @target(os = "macos") fn flag(key: u64, app: u64, mut valid: u8) -> u8 = "CFPreferencesGetAppBooleanValue"
+    @target(os = "macos") fn release(object: u64) = "CFRelease"
+}
+
+priv const UTF8: u32 = 0x0800_0100
+
+@derive(Copy) struct Taste { dark: bool = false, calm: bool = false }
+
+fn taste() -> Taste needs { Foundation, std.sys.Process } {
+    if std.os.target() is .MacOs {
+        let app = Foundation.string(0, c"kCFPreferencesCurrentApplication", UTF8)
+        let style = Foundation.string(0, c"AppleInterfaceStyle", UTF8)
+        let access = Foundation.string(0, c"com.apple.universalaccess", UTF8)
+        let motion = Foundation.string(0, c"reduceMotion", UTF8)
+        let _ = Foundation.refresh(app)
+        let _ = Foundation.refresh(access)
+        let found = Foundation.value(style, app)
+        let valid: u8 = 0
+        let calm = Foundation.flag(motion, access, mut valid) != 0
+        if found != 0 { Foundation.release(found) }
+        for object in [app, style, access, motion] { Foundation.release(object) }
+        return Taste { dark: found != 0, calm }
+    }
+    let asked = std.sys.command("gsettings")
+    asked.args = ["get", "org.gnome.desktop.interface", "color-scheme"]
+    asked.timeout_ns = 1_000_000_000
+    let said: Option<std.sys.Output> = try std.sys.Process.run(asked)
+    Taste { dark: if said is .Some(o) { o.stdout.contains("dark") } else { false } }
+}
+
+fn start_service() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc } {
+    let own = std.os.self_path() ?? ""
+    let beside = "${folder(own)}/samebox"
+    samebox.system.start_service(if std.sys.Fs.exists(beside) ?? false { beside } else { "samebox" }, samebox.config.home())
+}
+
+fn tell(title: str, body: str) needs { ui.desktop.Host, std.sys.Process } {
+    if std.os.target() is .MacOs { let _ = try ui.desktop.notify(ui.desktop.Notification { title: title.clone(), body: body.clone() }); return }
+    let send = std.sys.command("notify-send")
+    send.args = ["--app-name=Samebox", "--", title.clone(), body.clone()]
+    send.timeout_ns = 1_000_000_000
+    let _: Option<std.sys.Output> = try std.sys.Process.run(send)
+}

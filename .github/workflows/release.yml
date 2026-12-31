@@ -1,0 +1,96 @@
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  check:
+    uses: ./.github/workflows/check.yml
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sh .github/blood.sh
+      - run: |
+          mkdir -p dist/arm64 dist/x64 out
+          for target in arm64 x64; do
+            blood build --release --target macos-$target samebox.cli.main -o dist/$target/samebox
+            blood build --release --target macos-$target samebox.app.main -o dist/$target/samebox-app
+          done
+          test "v$(dist/arm64/samebox --version | cut -d' ' -f2)" = "$GITHUB_REF_NAME"
+          blood build samebox.tools.pack.main -o dist/pack
+          dist/pack macos dist/arm64 dist/x64 out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos
+          path: |
+            out/*.dmg
+            out/*.tar.gz
+  linux:
+    strategy:
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: amd64, wgpu: x86_64, sum: "95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a" }
+          - { runner: ubuntu-24.04-arm, arch: arm64, wgpu: aarch64, sum: "015fcdf1dbae82e614a783cc38017e5399ae0927a889fe9b69c9b664bc61b47a" }
+    runs-on: ${{ matrix.runner }}
+    container: debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
+    timeout-minutes: 30
+    env:
+      BLOOD_CPU: generic
+    steps:
+      - run: >
+          apt-get update -qq && apt-get install -yqq --no-install-recommends clang lld curl ca-certificates git unzip
+          libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libfontconfig-dev libfreetype-dev libharfbuzz-dev libdbus-1-dev
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sh .github/blood.sh
+      - run: |
+          curl -fsSL "https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-${{ matrix.wgpu }}-release.zip" -o wgpu.zip
+          echo "${{ matrix.sum }}  wgpu.zip" | sha256sum -c -
+          unzip -q wgpu.zip -d /opt/wgpu
+          cp -r /opt/wgpu/include/webgpu /usr/include/
+          cp /opt/wgpu/lib/libwgpu_native.so /usr/lib/
+          printf '#!/bin/sh\nexec clang -DUI_LINUX_HAS_WGPU=1 -Wl,-rpath,'"'"'$ORIGIN'"'"' "$@"\n' > /opt/wgpu-clang
+          chmod +x /opt/wgpu-clang
+      - run: |
+          mkdir -p dist/linux out
+          blood build --release samebox.cli.main -o dist/linux/samebox
+          BLOOD_CC=/opt/wgpu-clang blood build --release samebox.app.main -o dist/linux/samebox-app
+          cp /opt/wgpu/lib/libwgpu_native.so dist/linux/
+          blood build samebox.tools.pack.main -o dist/pack
+          dist/pack linux ${{ matrix.arch }} dist/linux out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-${{ matrix.arch }}
+          path: out/*.tar.gz
+  try:
+    needs: linux
+    strategy:
+      matrix:
+        image: ["ubuntu:24.04", "debian:trixie-slim", "fedora:39"]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-amd64
+      - run: tar -xzf samebox-linux-amd64.tar.gz && docker run --rm -v "$PWD/samebox:/samebox" ${{ matrix.image }} /samebox/samebox --version
+  publish:
+    needs: [check, macos, linux, try]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: out
+          merge-multiple: true
+      - run: cd out && sha256sum *.dmg *.tar.gz > SHA256SUMS && cat SHA256SUMS
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: "out/*"
+      - run: gh release create "$GITHUB_REF_NAME" out/* --draft --verify-tag --title "Samebox ${GITHUB_REF_NAME#v}" --generate-notes --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}

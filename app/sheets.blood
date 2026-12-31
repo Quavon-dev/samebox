@@ -1,0 +1,143 @@
+namespace samebox.app
+
+fn sheets(m: Model, l: Look, mut v: ui.View<Msg>) {
+    match m.sheet {
+        .None => {}
+        .Create => sheet(mut v, l, "Create a box") { mut v => create(m, l, mut v) }
+        .Join => sheet(mut v, l, "Join a box") { mut v => join(m, l, mut v) }
+        .Pair => sheet(mut v, l, "Add a computer") { mut v => pair(m, l, mut v) }
+        .Linked => sheet(mut v, l, "") { mut v => linked(m, l, mut v) }
+        .Forget => sheet(mut v, l, "Stop using this box?") { mut v => forget(m, l, mut v) }
+        .Reset => sheet(mut v, l, "Make a new key?") { mut v => reset(m, l, mut v) }
+    }
+}
+
+priv fn sheet(mut v: ui.View<Msg>, l: Look, title: str, body: |mut ui.View<Msg>| -> ()) {
+    let veil = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(rgb(0x1E1914).with_alpha(0.42)), corners: .Sharp })
+    v.stack("sheet", ui.Box { h: .Fill, style: veil }) { mut v =>
+        let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+        v.rect("behind", ui.Box { h: .Fill, style: clear })
+        v.on_click(.Close)
+        v.decorative()
+        v.col("center", ui.Box { h: .Fill, justify: .Center }) { mut v =>
+            v.row("middle", ui.Box { justify: .Center }) { mut v =>
+                let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(l.panel), border_w: 1.0, border: .Some(l.line), radius: 16.0, pad: ui.Insets.all(28.0) })
+                v.col("panel", ui.Box { w: .Fixed(460.0), style: st, gap: 16.0 }) { mut v =>
+                    v.describe_dialog()
+                    v.key(.Escape, ui.Mods {}, .Close)
+                    if !title.is_empty() { text(mut v, "title", title, font(22.0, DISPLAY), l.ink) }
+                    body(mut v)
+                }
+            }
+        }
+    }
+}
+
+fn handle(mut m: Model, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    update(mut m, move msg)
+    for a in m.acts {
+        if a is .Focus { path } {
+            let place = ui.key("root").child("sheet").child("center").child("middle").child("panel").child(path)
+            cmds.focus((if path == "folder" { place.child("line") } else { place }).child("field"))
+        }
+    }
+}
+
+priv fn labelled(mut v: ui.View<Msg>, l: Look, key: str, words: str, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { gap: 6.0 }) { mut v =>
+        text(mut v, "label", words, font(12.5, ui.FACE_MEDIUM), l.soft)
+        body(mut v)
+    }
+}
+
+priv fn folder_field(m: Model, l: Look, mut v: ui.View<Msg>) {
+    labelled(mut v, l, "folder", "Folder on this computer") { mut v =>
+        v.row("line", ui.Box { gap: 8.0 }) { mut v =>
+            field(mut v, l, "field", "~/Samebox", m.form.folder, .Fill, .Folder, .Some(.Submit))
+            button(mut v, l, "pick", "Choose…", .Plain, .Hug, .Pick)
+        }
+    }
+}
+
+priv fn ending(m: Model, l: Look, mut v: ui.View<Msg>, action: str, kind: Kind) {
+    if !m.problem.is_empty() { wide_text(mut v, "problem", m.problem, font(13.0, ui.FACE_REGULAR), l.tape) }
+    v.row("ending", ui.Box { gap: 8.0, justify: .End, pad: ui.Insets { top: 6.0 } }) { mut v =>
+        button(mut v, l, "cancel", "Cancel", .Quiet, .Hug, .Close)
+        button(mut v, l, "go", action, kind, .Hug, .Submit)
+    }
+}
+
+priv fn create(m: Model, l: Look, mut v: ui.View<Msg>) {
+    wide_text(mut v, "words", "Pick the folder that should be the same everywhere.", font(13.5, ui.FACE_REGULAR), l.soft)
+    folder_field(m, l, mut v)
+    ending(m, l, mut v, if m.busy { "Creating…" } else { "Create box" }, .Main)
+}
+
+priv fn join(m: Model, l: Look, mut v: ui.View<Msg>) {
+    labelled(mut v, l, "code", "Code from your other computer") { mut v => field(mut v, l, "field", "k7qp-3m9x-tw4c", m.form.code, .Fill, .Code, .Some(.Submit)) }
+    folder_field(m, l, mut v)
+    labelled(mut v, l, "address", "Address, only if the other computer is not on this network") { mut v =>
+        field(mut v, l, "field", "100.64.0.2:47320", m.form.address, .Fill, .Address, .Some(.Submit))
+    }
+    ending(m, l, mut v, if m.busy { "Looking for it…" } else { "Join box" }, .Main)
+}
+
+priv fn forget(m: Model, l: Look, mut v: ui.View<Msg>) {
+    wide_text(mut v, "words", "Your files stay in the folder. This computer just stops keeping them the same. Your other computers carry on without it.", font(13.5, ui.FACE_REGULAR), l.soft)
+    ending(m, l, mut v, "Stop using it", .Danger)
+}
+
+priv fn reset(m: Model, l: Look, mut v: ui.View<Msg>) {
+    wide_text(mut v, "words", "The lost computer keeps what it has, but gets nothing new. Your other computers are locked out too: stop using the box there, then join the same folder again with a new code. Nothing is copied twice.", font(13.5, ui.FACE_REGULAR), l.soft)
+    ending(m, l, mut v, "Make a new key", .Danger)
+}
+
+priv fn step(mut v: ui.View<Msg>, l: Look, number: str, words: str) {
+    v.row(number, ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        let ring = v.style(ui.Style { border_w: 1.4, border: .Some(l.kraft), corners: .Circle })
+        v.col("ring", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), style: ring, justify: .Center }) { mut v =>
+            wide_text(mut v, "number", number, ui.Font.aligned(12.0, ui.FACE_SEMIBOLD, .Center), l.ink)
+        }
+        text(mut v, "words", words, font(13.5, ui.FACE_REGULAR), l.ink)
+    }
+}
+
+priv fn pair(m: Model, l: Look, mut v: ui.View<Msg>) {
+    let over = !m.code.is_empty() && m.now >= m.until
+    step(mut v, l, "1", "Install Samebox on the other computer.")
+    step(mut v, l, "2", "Choose “Join a box” and type this code.")
+    let sticker = v.style(ui.Style { bg: .Some(l.kraft), radius: 12.0, pad: ui.Insets.xy(20.0, 20.0) })
+    v.col("sticker", ui.Box { h: .Fixed(82.0), style: sticker, justify: .Center }) { mut v =>
+        let words = if !m.problem.is_empty() { m.problem.clone() } else if over { "This code has expired." } else if m.code.is_empty() { "Making a code…" } else { m.code.clone() }
+        let plain = over || m.code.is_empty() || !m.problem.is_empty()
+        wide_text(mut v, "code", words, ui.Font.aligned(if plain { 15.0 } else { 32.0 }, if plain { ui.FACE_MEDIUM } else { ui.FACE_MONO }, .Center), l.on_kraft)
+    }
+    v.row("ending", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        wide_text(mut v, "time", if m.code.is_empty() || over { "" } else { "Works once, for ${countdown(m.now, m.until)} more." }, font(12.5, ui.FACE_REGULAR), l.soft)
+        button(mut v, l, "close", "Close", .Quiet, .Hug, .Close)
+        if over || !m.problem.is_empty() { button(mut v, l, "again", "New code", .Main, .Hug, .NewCode) }
+        else { button(mut v, l, "copy", if m.copied { "Copied" } else { "Copy code" }, .Plain, .Hug, .CopyCode) }
+    }
+}
+
+priv fn linked(m: Model, l: Look, mut v: ui.View<Msg>) {
+    v.row("sign", ui.Box { justify: .Center, pad: ui.Insets { top: 10.0 } }) { mut v => sign(mut v, "sign", 96.0, 11.0, 0.0, l.same, l.same, false) }
+    let f = ui.Font.aligned(24.0, DISPLAY, .Center)
+    wide_text(mut v, "title", fit(mut v, "${m.linked} is connected.", f, 400.0), f, l.ink)
+    wide_text(mut v, "words", "This box is now on that computer too.", ui.Font.aligned(13.5, ui.FACE_REGULAR, .Center), l.soft)
+    v.spacer("gap", .Fill, .Fixed(6.0))
+}
+
+fn toast(m: Model, l: Look, mut v: ui.View<Msg>) {
+    if m.toast.is_empty() { return }
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.col("toast", ui.Box { h: .Fill, justify: .End, style: layer, pad: ui.Insets.all(22.0) }) { mut v =>
+        v.row("line", ui.Box { justify: .Center }) { mut v =>
+            let st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(l.ink), radius: 10.0, pad: ui.Insets.xy(18.0, 11.0), fade_enter: true })
+            v.row("card", ui.Box { w: .Hug, max_w: 560.0, style: st }) { mut v =>
+                v.describe_live_polite()
+                text(mut v, "words", fit(mut v, m.toast, font(13.0, ui.FACE_MEDIUM), 520.0), font(13.0, ui.FACE_MEDIUM), l.paper)
+            }
+        }
+    }
+}

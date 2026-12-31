@@ -1,0 +1,121 @@
+namespace samebox.state
+
+priv fn tick(device: str, count: u64) -> Tick { Tick { device: device.clone(), count } }
+
+priv fn entry(clock: Vec<Tick>, hash: str) -> Entry {
+    if hash.is_empty() { return Entry { path: "a", clock: clock.clone(), chunks: [], size: 0, deleted: true, exec: false, modified: 0 } }
+    Entry { path: "a", clock: clock.clone(), chunks: [hash.clone()], size: 1, deleted: false, exec: false, modified: 0 }
+}
+
+test "a newer version is taken and an older one is ignored" {
+    let old = entry([tick("x", 1)], "aa")
+    let new = entry([tick("x", 2)], "bb")
+    assert decide(old, new) == .Take
+    assert decide(new, old) == .Keep
+}
+
+test "a conflict is rescued on exactly one side" {
+    let left = entry([tick("x", 2), tick("y", 1)], "aa")
+    let right = entry([tick("x", 1), tick("y", 2)], "bb")
+    assert decide(left, right) == .Rescue
+    assert decide(right, left) == .Keep
+}
+
+test "a reused version number with different content is a conflict" {
+    let left = entry([tick("x", 1)], "aa")
+    let right = entry([tick("x", 1)], "bb")
+    assert decide(left, right) == .Rescue
+    assert decide(right, left) == .Keep
+}
+
+test "an edit beats a concurrent delete" {
+    let gone = entry([tick("x", 2)], "")
+    let edit = entry([tick("x", 1), tick("y", 1)], "aa")
+    assert decide(gone, edit) == .Take
+    assert decide(edit, gone) == .Keep
+}
+
+test "the same edit on both sides only merges clocks" {
+    let left = entry([tick("x", 1)], "aa")
+    let right = entry([tick("y", 1)], "aa")
+    assert decide(left, right) == .Adopt
+    assert order(join(left.clock, right.clock), left.clock) == .Newer
+}
+
+test "hostile paths are refused" {
+    for p in ["", "/etc/passwd", "../up", "a/../../b", "a//b", "./a", "a/", ".samebox/index", ".SameBox/index", "x/.samebox/key", "a\\b", "a\nb", ".\u{17f}amebox/x", "a\u{9b}b", "a\u{202e}b", std.text.join(Vec.filled<str>(256, "n"), "")] {
+        assert !safe_path(p)
+    }
+    for p in ["a", "docs/budget 2026.xlsx", "..hidden", "ünï/cödé.txt"] { assert safe_path(p) }
+}
+
+test "malformed entries are refused" {
+    let good = entry([tick("x", 1)], "${std.text.join(Vec.filled<str>(64, "a"), "")}")
+    assert valid(good)
+    assert !valid(Entry { chunks: ["../../../etc/passwd"], ..good.clone() })
+    assert !valid(Entry { size: CHUNK + 1, ..good.clone() })
+    assert !valid(Entry { clock: [], ..good.clone() })
+    assert !valid(Entry { deleted: true, ..good.clone() })
+}
+
+test "invisible characters cannot disguise the private folder but normal names keep them" {
+    assert !safe_path(".same\u{200d}box/x") && !safe_path("a/\u{feff}.Samebox")
+    assert safe_path("\u{1f468}\u{200d}\u{1f469}.png")
+}
+
+test "device names are plain letters and digits" {
+    let entry = Entry { path: "a", clock: [Tick { device: "ab12", count: 1 }], chunks: [], size: 0, deleted: true, exec: false, modified: 0 }
+    assert valid(entry)
+    entry.clock[0].device = "ab\u{1}"
+    assert !valid(entry)
+}
+
+test "a hostile version number cannot stop the app or make an entry invalid" {
+    let clock = bump([tick("x", std.u64.MAX)], "x")
+    assert count_of(clock, "x") == std.u64.MAX
+}
+
+test "a conflict copy of the longest name is still a valid name" {
+    let long = "d/${std.text.join(Vec.filled<str>(125, "é"), "")}.txt"
+    assert safe_path(long)
+    let copy = conflict_path(long, "0123456789ab")
+    assert safe_path(copy) && copy.ends_with(" (conflict 0123456789ab).txt")
+}
+
+test "conflict names keep the folder and the extension" {
+    assert conflict_path("docs/budget.xlsx", "ab12") == "docs/budget (conflict ab12).xlsx"
+    assert conflict_path("v1.2/README", "ab12") == "v1.2/README (conflict ab12)"
+    assert conflict_path("x/.env", "ab12") == "x/.env (conflict ab12)"
+}
+
+test "ignore rules match names, folders and paths" {
+    let set = rules("# notes\nnode_modules/\n*.log\n/build\ndocs/*.tmp\n")
+    assert ignored(set, "a/node_modules/x/y.js", false) && !ignored(set, "node_modules", false) && ignored(set, "node_modules", true)
+    assert ignored(set, "deep/er/x.log", false) && !ignored(set, "x.logs", false)
+    assert ignored(set, "build/out", false) && !ignored(set, "src/build", false)
+    assert ignored(set, "docs/a.tmp", false) && !ignored(set, "docs/b/a.tmp", false)
+    assert ignored(set, "~$$report.docx", false) && ignored(set, "x/.DS_Store", false)
+}
+
+test "big files use bigger pieces" {
+    assert chunk_size(1) == CHUNK && chunk_size(300_000_000) == CHUNK * 4 && chunk_size(5_000_000_000) == MAX_CHUNK
+}
+
+test "conflict copies are recognised" {
+    assert is_conflict(conflict_path("a/b.txt", "0123456789ab")) && !is_conflict("a (conflict).txt")
+}
+
+test "a conflict copy only ever stands for a file beside it" {
+    assert original("docs/a (conflict 0123456789ab).txt") == .Some("docs/a.txt")
+    assert original(conflict_path("a (conflict 0123456789ab).txt", "ffffffffffff")) == .Some("a (conflict 0123456789ab).txt")
+    for name in [". (conflict aaaaaaaaaaaa)./.zshrc", "x/. (conflict aaaaaaaaaaaa).", " (conflict aaaaaaaaaaaa)", "x/.same (conflict aaaaaaaaaaaa)box", "a (conflict nothexnothex).txt", "a (conflict 123456789012) (conflict éééééééééé", "a (conflict 0123"] {
+        assert original(name) is .None && !is_conflict(name)
+    }
+}
+
+test "dates no clock can hold and endless rule lists are refused" {
+    let e = Entry { path: "a", clock: [tick("a", 1)], chunks: [], size: 0, deleted: false, exec: false, modified: 0 }
+    assert valid(e) && valid(Entry { modified: -2_000_000_000_000_000_000, ..e.clone() })
+    assert !valid(Entry { modified: -9_223_372_036_854_775_000, ..e.clone() }) && !valid(Entry { modified: 9_223_372_036_854_775_000, ..e.clone() })
+    assert rules(std.text.join(Vec.filled<str>(50_000, "x"), "\n")).len() == 1000
+}

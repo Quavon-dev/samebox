@@ -1,0 +1,103 @@
+namespace samebox.world
+
+priv fn sample() -> World {
+    let key = std.enc.hex_str(Vec.filled<u8>(32, 1u8))
+    let b = samebox.config.Saved {
+        id: "one", name: "Work", path: "/w", key, device: "0000000000000001", begun: true, paused: false, keep_days: 90, limit: 0, addresses: [], known: [],
+    }
+    let w = World.new(Facts { home: "/h", user: "/u", search: 1, unit: "" }, samebox.config.Config { device: "aaaaaaaaaaaaaaaa", name: "me", boxes: [b] }, "5555555555555555")
+    change(mut w, "one") { mut l => l.running = true; l.ready = true }
+    w
+}
+
+priv fn link(instance: str, ours: bool) -> Link {
+    Link {
+        box: "one", device: "bbbbbbbbbbbbbbbb", name: "other", address: "10.0.0.2:47320", instance: instance.clone(), ours, closing: false, ready: true,
+        left_files: 0, left_bytes: 0, owed: 0, asked: Set.new(), queued: 0, out: [],
+    }
+}
+
+priv fn open_links(w: World) -> u64 { let n: u64 = 0; for l in w.links.values() { if !l.closing { n += 1 } }; n }
+
+test "two computers that call each other at once agree on one connection" {
+    for (theirs, ours_stays) in [("9999999999999999", true), ("1111111111111111", false)] {
+        for first in [true, false] {
+            let w = sample()
+            let one = meet(mut w, link(theirs, first))
+            let two = meet(mut w, link(theirs, !first))
+            assert one is .Some(_)
+            assert open_links(w) == 1
+            for l in w.links.values() { if !l.closing { assert l.ours == ours_stays } }
+            assert (two is .Some(_)) == (first != ours_stays)
+        }
+    }
+}
+
+test "a restarted computer replaces its old connection and we never talk to ourselves" {
+    let w = sample()
+    assert meet(mut w, link("9999999999999999", true)) is .Some(_)
+    assert meet(mut w, link("8888888888888888", false)) is .Some(_)
+    assert open_links(w) == 1
+    assert meet(mut w, link("5555555555555555", true)) is .None
+    change(mut w, "one") { mut l => l.running = false }
+    assert meet(mut w, link("7777777777777777", true)) is .None
+}
+
+priv fn state(w: World) -> str { view(w, w.config.boxes[0], 100).state }
+
+priv fn k(device: str, address: str, seen: i64) -> samebox.config.Known { samebox.config.Known { device: device.clone(), name: "n", address: address.clone(), seen } }
+
+test "a box says what is true about it" {
+    let w = sample()
+    assert state(w) == "alone"
+    acquaint(mut w, "one", samebox.config.Known { device: "bbbbbbbbbbbbbbbb", name: "other", address: "x", seen: 50 })
+    assert state(w) == "waiting"
+    let .Some(conn) = meet(mut w, link("9999999999999999", true)) else { assert false; return }
+    assert state(w) == "same"
+    alter(mut w, conn) { mut l => l.left_files = 1; l.left_bytes = 7 }
+    assert state(w) == "syncing"
+    assert view(w, w.config.boxes[0], 100).computers[0].left == 7
+    leave(mut w, conn)
+    assert state(w) == "waiting"
+    change(mut w, "one") { mut l => l.error = "gone" }
+    assert state(w) == "error"
+}
+
+test "news about members spreads, but not about ourselves, strangers' nonsense or long gone computers" {
+    let w = sample()
+    let now: i64 = 100_000_000
+    gossip(mut w, "one", [k("aaaaaaaaaaaaaaaa", "a", now), k("not hex", "b", now), k("cccccccccccccccc", "c", now), k("dddddddddddddddd", "d", 5), k("eeeeeeeeeeeeeeee", "e", now * 2)], now)
+    assert w.config.boxes[0].known.len() == 1 && w.config.boxes[0].known[0].address == "c"
+    gossip(mut w, "one", [k("cccccccccccccccc", "old", now - 9)], now)
+    assert w.config.boxes[0].known[0].address == "c"
+    gossip(mut w, "one", [k("cccccccccccccccc", "new", now + 9)], now)
+    assert w.config.boxes[0].known[0].address == "new"
+    assert friends(w, "one", now).len() == 1 && friends(w, "one", now * 2).is_empty()
+}
+
+test "a computer from before time is ignored and the list of members stays short" {
+    let w = sample()
+    gossip(mut w, "one", [k("cccccccccccccccc", "c", -9_223_372_036_854_775_000)], 1_800_000_000)
+    assert w.config.boxes[0].known.is_empty()
+    for i in 0..70 { acquaint(mut w, "one", k(std.enc.hex_str(Vec.filled<u8>(8, (i + 1).to_u8())), "$i", 100 + i.to_i64())) }
+    let left: Vec<str> = [x.address.clone() for x in w.config.boxes[0].known]
+    assert left.len() == 64 && left.contains("69") && !left.contains("0")
+}
+
+test "a computer that does not listen is let go before it fills the memory" {
+    let w = sample()
+    let .Some(slow) = meet(mut w, link("6666666666666666", true)) else { assert false; return }
+    let place = samebox.store.Place { path: std.text.join(Vec.filled<str>(1000, "x"), ""), at: 0, size: 1 }
+    let job = samebox.engine.Job.Give { pieces: Vec.filled<samebox.engine.Give>(5000, samebox.engine.Give { piece: "p", places: [place] }) }
+    for _ in 0..9 { queue(mut w, slow, job) }
+    assert w.links.get_view(slow) is .Some(l) && !l.closing && l.out.len() == 9
+    for _ in 0..9 { queue(mut w, slow, job) }
+    assert w.links.get_view(slow) is .Some(l) && l.closing && l.out.is_empty()
+}
+
+test "troubles from countless computers stay few" {
+    let w = sample()
+    for i in 0..1000 { complain(mut w, "$i", "no") }
+    complain(mut w, "3", "still no")
+    assert w.trouble.len() < 100 && w.trouble.lookup("3") == .Some("still no")
+}

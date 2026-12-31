@@ -1,0 +1,68 @@
+namespace samebox.app
+
+fn say_bytes(fd: std.os.Fd, text: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    let b = std.bytes.Bytes.new()
+    b.push_str(text)
+    let _ = std.sys.Net.send_from(fd, b, 0)?
+}
+
+fn status_ask() -> samebox.control.Ask { samebox.control.Ask { verb: "status", box: "", path: "", value: "" } }
+
+test "a question is one line and the answer may come in pieces" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new_in("/tmp", "samebox-app")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = std.path.join(std.r#test.TempDir.path(dir), "c.sock")
+        let listener = std.sys.Unix.listen(path, 4)?
+        defer std.sys.Net.close_quiet(move listener)
+        let c = call(path, .Status, status_ask(), 100)?
+        defer Call.close(move c)
+        let peer = std.sys.Unix.accept(listener)?
+        defer std.sys.Net.close_quiet(move peer)
+        let heard = std.bytes.Bytes.new()
+        let _ = std.sys.Net.recv(peer, mut heard)?
+        assert (heard.to_str() ?? "") == "{\"verb\":\"status\",\"box\":\"\",\"path\":\"\",\"value\":\"\"}\n"
+        assert c.pull() is .Waiting
+        let r = samebox.control.Reply.new()
+        r.name = "Büro \"1\"\n"
+        let line = std.json.encode(r)
+        say_bytes(peer, line[0..20])?
+        assert c.pull() is .Waiting
+        say_bytes(peer, "${line[20..line.len()]}\n")?
+        assert c.pull() is .Whole { reply } && reply.name == "Büro \"1\"\n"
+        assert c.until == 110
+    }
+}
+
+test "nonsense and an early goodbye are both broken" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new_in("/tmp", "samebox-app")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = std.path.join(std.r#test.TempDir.path(dir), "c.sock")
+        let listener = std.sys.Unix.listen(path, 4)?
+        defer std.sys.Net.close_quiet(move listener)
+        for words in ["not json\n", "{\"error\":", ""] {
+            let c = call(path, .Join, status_ask(), 100)?
+            defer Call.close(move c)
+            assert c.until == 140
+            let peer = std.sys.Unix.accept(listener)?
+            errdefer std.sys.Net.close_quiet(move peer)
+            if !words.is_empty() { say_bytes(peer, words)? }
+            std.sys.Net.close_quiet(move peer)
+            assert c.pull() is .Broken
+        }
+    }
+}
+
+test "no service is a failure at once" {
+    provide { std.sys.Host } {
+        let c = try call("/nonexistent/samebox.sock", .Status, status_ask(), 100)
+        match move c {
+            .Ok(open) => {
+                Call.close(move open)
+                assert false
+            }
+            .Err(_) => {}
+        }
+    }
+}

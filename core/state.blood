@@ -1,0 +1,225 @@
+namespace samebox.state
+
+pub const CHUNK: u64 = 262144
+pub const MAX_CHUNK: u64 = 4194304
+pub const META: str = ".samebox"
+pub const MAX_NAME: u64 = 255
+pub const MAX_DATE: i64 = 4_611_686_018_427_387_904
+priv const MAX_RULES: u64 = 1000
+priv const MARK: str = " (conflict "
+
+@derive(std.Json, Eq, Show)
+pub struct Tick { pub device: str, pub count: u64 }
+
+@derive(std.Json, Eq, Show)
+pub struct Entry {
+    pub path: str,
+    pub clock: Vec<Tick>,
+    pub chunks: Vec<str>,
+    pub size: u64,
+    pub deleted: bool,
+    pub exec: bool,
+    pub private: bool = false,
+    pub modified: i64,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Order { Same, Older, Newer, Split }
+
+@derive(Copy, Eq, Show)
+pub enum Step { Keep, Adopt, Take, Rescue }
+
+pub fn count_of(clock: Vec<Tick>, device: str) -> u64 {
+    for t in clock { if t.device == device { return t.count } }
+    0
+}
+
+pub fn order(left: Vec<Tick>, right: Vec<Tick>) -> Order {
+    let ahead = false
+    let behind = false
+    for t in left { if t.count > count_of(right, t.device) { ahead = true } }
+    for t in right { if t.count > count_of(left, t.device) { behind = true } }
+    match (ahead, behind) {
+        (true, true) => .Split,
+        (true, false) => .Newer,
+        (false, true) => .Older,
+        (false, false) => .Same,
+    }
+}
+
+pub fn join(left: Vec<Tick>, right: Vec<Tick>) -> Vec<Tick> {
+    let out: Vec<Tick> = []
+    for t in left { out.push(Tick { device: t.device.clone(), count: std.num.max(t.count, count_of(right, t.device)) }) }
+    for t in right { if count_of(left, t.device) == 0 { out.push(t.clone()) } }
+    out
+}
+
+pub fn bump(clock: Vec<Tick>, device: str) -> Vec<Tick> {
+    let count = count_of(clock, device)
+    join(clock, [Tick { device: device.clone(), count: if count == std.u64.MAX { count } else { count + 1 } }])
+}
+
+pub fn same_content(left: Entry, right: Entry) -> bool {
+    left.deleted == right.deleted && left.size == right.size && left.exec == right.exec && left.chunks == right.chunks
+}
+
+pub fn wins(left: Entry, right: Entry) -> bool {
+    if left.deleted != right.deleted { return !left.deleted }
+    let (one, two) = (std.text.join(left.chunks, ""), std.text.join(right.chunks, ""))
+    one > two || (one == two && left.exec && !right.exec)
+}
+
+pub fn decide(local: Entry, remote: Entry) -> Step {
+    let relation = order(remote.clock, local.clock)
+    if same_content(local, remote) {
+        if relation is .Newer && local.private != remote.private { return .Take }
+        return if relation is .Newer | .Split { .Adopt } else { .Keep }
+    }
+    match relation {
+        .Newer => .Take,
+        .Older => .Keep,
+        .Same | .Split => if wins(local, remote) { .Keep } else if local.deleted { .Take } else { .Rescue },
+    }
+}
+
+priv const INVISIBLE: str = "\u{200c}\u{200d}\u{200e}\u{200f}\u{206a}\u{206b}\u{206c}\u{206d}\u{206e}\u{206f}\u{feff}"
+
+priv fn plain(part: str) -> str {
+    let out = part.replace("\u{17f}", "s")
+    for i in 0..INVISIBLE.len() / 3 { out = out.replace(INVISIBLE[i * 3..i * 3 + 3], "") }
+    std.text.ascii_lower_str(out)
+}
+
+pub fn trick_at(text: str, at: u64) -> u64 {
+    let b = text.byte(at)
+    if b < 32 || b == 127 { return 1 }
+    if at + 1 < text.len() && b == 0xc2 && text.byte(at + 1) < 0xa0 { return 2 }
+    if at + 2 < text.len() && b == 0xe2 {
+        let (second, third) = (text.byte(at + 1), text.byte(at + 2))
+        if second == 0x80 && third >= 0xaa && third <= 0xae { return 3 }
+        if second == 0x81 && third >= 0xa6 && third <= 0xa9 { return 3 }
+    }
+    0
+}
+
+pub fn safe_path(path: str) -> bool {
+    if path.is_empty() || path.len() > 1024 { return false }
+    for i in 0..path.len() { if path.byte(i) == '\\' || trick_at(path, i) > 0 { return false } }
+    for part in path.split("/") {
+        if part.is_empty() || part.len() > MAX_NAME || part == "." || part == ".." { return false }
+        if plain(part) == META { return false }
+    }
+    true
+}
+
+pub fn weight(entry: Entry) -> u64 { 320 + entry.path.len() * 2 + entry.clock.len() * 80 + entry.chunks.len() * 67 }
+
+pub fn chunk_size(size: u64) -> u64 {
+    if size < CHUNK * 1024 { CHUNK } else if size < CHUNK * 16384 { CHUNK * 4 } else { MAX_CHUNK }
+}
+
+priv fn glob(pattern: str, text: str) -> bool {
+    let (p, t): (u64, u64) = (0, 0)
+    let (star, mark): (Option<u64>, u64) = (.None, 0)
+    while t < text.len() {
+        if p < pattern.len() && pattern.byte(p) == '*' { star = .Some(p); mark = t; p += 1; continue }
+        if p < pattern.len() && (pattern.byte(p) == text.byte(t) || (pattern.byte(p) == '?' && text.byte(t) != '/')) { p += 1; t += 1; continue }
+        let .Some(back) = star else { return false }
+        if text.byte(mark) == '/' { return false }
+        mark += 1
+        p = back + 1
+        t = mark
+    }
+    while p < pattern.len() && pattern.byte(p) == '*' { p += 1 }
+    p == pattern.len()
+}
+
+pub fn rules(text: str) -> Vec<str> {
+    let out: Vec<str> = [".DS_Store", "Thumbs.db", "desktop.ini", "~$*", ".~lock.*", "*.swp", ".#*", "*.part", "*.partial", "*.crdownload"]
+    for line in text.split("\n") {
+        let rule = line.trim()
+        if !rule.is_empty() && !rule.starts_with("#") && rule.len() <= 1024 && out.len() < MAX_RULES { out.push(rule.clone()) }
+    }
+    out
+}
+
+pub fn ignored(rules: Vec<str>, path: str, folder: bool) -> bool {
+    for i in 1..path.len() + 1 {
+        if i < path.len() && path.byte(i) != '/' { continue }
+        let part = path[0..i]
+        let is_folder = folder || i < path.len()
+        for rule in rules {
+            let only_folder = rule.ends_with("/")
+            if only_folder && !is_folder { continue }
+            let plain = rule[0..if only_folder { rule.len() - 1 } else { rule.len() }]
+            let rooted = plain.contains("/")
+            let pattern = if plain.starts_with("/") { plain[1..plain.len()] } else { plain }
+            if glob(pattern, if rooted { part } else { leaf(part) }) { return true }
+        }
+    }
+    false
+}
+
+pub fn is_hash(text: str) -> bool {
+    if text.len() != 64 { return false }
+    for i in 0..64 {
+        let b = text.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+pub fn valid(entry: Entry) -> bool {
+    if !safe_path(entry.path) || entry.clock.is_empty() || entry.clock.len() > 64 { return false }
+    if entry.modified > MAX_DATE || entry.modified < 0 - MAX_DATE { return false }
+    for t in entry.clock {
+        if t.device.is_empty() || t.device.len() > 32 || t.count == 0 { return false }
+        for i in 0..t.device.len() {
+            let b = t.device.byte(i)
+            if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'z')) { return false }
+        }
+    }
+    if entry.deleted { return entry.size == 0 && !entry.exec && entry.chunks.is_empty() }
+    let chunk = chunk_size(entry.size)
+    let whole = entry.size / chunk
+    let expected = if entry.size % chunk == 0 { whole } else { whole + 1 }
+    if entry.chunks.len() != expected { return false }
+    for h in entry.chunks { if !is_hash(h) { return false } }
+    true
+}
+
+pub fn leaf(path: str) -> str {
+    let at: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '/' { at = i + 1 } }
+    path[at..path.len()].clone()
+}
+
+pub fn folder_of(path: str) -> str {
+    let at: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '/' { at = i } }
+    path[0..at].clone()
+}
+
+pub fn original(copy: str) -> Option<str> {
+    let at = std.text.rfind(copy, MARK) ?? return .None
+    let end = at + MARK.len() + 12
+    if end >= copy.len() || copy.byte(end) != ')' { return .None }
+    for i in at + MARK.len()..end { let b = copy.byte(i); if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return .None } }
+    let out = "${copy[0..at]}${copy[end + 1..copy.len()]}"
+    if folder_of(out) == folder_of(copy) && safe_path(out) { .Some(out) } else { .None }
+}
+
+pub fn is_conflict(path: str) -> bool { original(path) is .Some(_) }
+
+pub fn conflict_path(path: str, tag: str) -> str {
+    let slash: u64 = 0
+    let dot: u64 = path.len()
+    for i in 0..path.len() {
+        if path.byte(i) == '/' { slash = i + 1; dot = path.len() }
+        if path.byte(i) == '.' && i > slash { dot = i }
+    }
+    let suffix = "$MARK$tag)"
+    if path.len() - dot > 32 { dot = path.len() }
+    let stem = std.num.min(dot, slash + MAX_NAME - suffix.len() - (path.len() - dot))
+    "${path[0..path.floor_char_boundary(stem)]}$suffix${path[dot..path.len()]}"
+}

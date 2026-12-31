@@ -1,0 +1,530 @@
+namespace samebox.app
+
+const SIDE_W: f32 = 212.0
+const EDGE: f32 = 40.0
+
+fn draw(m: Model, mut v: ui.View<Msg>) {
+    let l = Look.of(m.dark)
+    let ground = v.style(ui.Style { bg: .Some(l.paper), corners: .Sharp })
+    v.stack("root", ui.Box { h: .Fill, style: ground }) { mut v =>
+        match m.link {
+            .Loading | .Starting if m.status.device.is_empty() => waiting_room(m, l, mut v)
+            .Lost => lost(l, mut v)
+            _ => if m.status.boxes.is_empty() && m.page == .Box { first_run(l, mut v) } else {
+                v.row("main", ui.Box { h: .Fill }) { mut v =>
+                    sidebar(m, l, mut v)
+                    let bar = v.style(ui.Style { bg: .Some(l.line), corners: .Sharp })
+                    v.rect("edge", ui.Box { w: .Fixed(1.0), h: .Fill, style: bar })
+                    v.scroll("${m.box}${if m.page == .Box { "" } else { "computer" }}", ui.Box { h: .Fill }) { mut v =>
+                        let room = v.vp().w - SIDE_W - 1.0 - EDGE * 2.0
+                        v.col("page", ui.Box { pad: ui.Insets { left: EDGE, top: 34.0, right: EDGE, bottom: 32.0 } }) { mut v =>
+                            if m.page == .Computer { computer_page(m, l, mut v) }
+                            else if m.index() is .Some(i) { box_page(m, m.status.boxes[i], l, room, mut v) }
+                        }
+                    }
+                }
+            }
+        }
+        sheets(m, l, mut v)
+        toast(m, l, mut v)
+    }
+}
+
+priv fn centered(mut v: ui.View<Msg>, key: str, w: f32, gap: f32, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { h: .Fill, justify: .Center, pad: ui.Insets.all(32.0) }) { mut v =>
+        v.row("across", ui.Box { justify: .Center }) { mut v =>
+            v.col("body", ui.Box { max_w: w, gap }) { mut v => body(mut v) }
+        }
+    }
+}
+
+priv fn middle(mut v: ui.View<Msg>, key: str, words: str, pt: f32, face: u8, ink: ui.Color) {
+    wide_text(mut v, key, words, ui.Font.aligned(pt, face, .Center), ink)
+}
+
+priv fn waiting_room(m: Model, l: Look, mut v: ui.View<Msg>) {
+    centered(mut v, "waiting", 420.0, 18.0) { mut v =>
+        v.row("mark", ui.Box { justify: .Center }) { mut v => mark(mut v, l, "mark", 56.0) }
+        middle(mut v, "text", if m.link == .Loading { "Opening your boxes." } else { "Starting Samebox." }, 15.0, ui.FACE_REGULAR, l.soft)
+    }
+}
+
+priv fn lost(l: Look, mut v: ui.View<Msg>) {
+    centered(mut v, "lost", 440.0, 12.0) { mut v =>
+        v.row("sign", ui.Box { justify: .Center, pad: ui.Insets { bottom: 8.0 } }) { mut v => sign(mut v, "sign", 84.0, 9.0, 1.0, l.ink, l.tape, false) }
+        middle(mut v, "title", "Samebox is not answering.", 26.0, DISPLAY, l.ink)
+        middle(mut v, "why", "The part that works in the background did not start. Your files are safe and stay where they are.", 14.0, ui.FACE_REGULAR, l.soft)
+        v.row("retry", ui.Box { justify: .Center, pad: ui.Insets { top: 14.0 } }) { mut v => button(mut v, l, "retry", "Try again", .Main, .Hug, .Retry) }
+        v.key(.Enter, ui.Mods {}, .Retry)
+    }
+}
+
+priv fn choice(mut v: ui.View<Msg>, l: Look, key: str, title: str, words: str, sheet: Sheet, art: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style {
+        bg: .Some(l.card)
+        hover_bg: .Some(mix(l.card, l.kraft, 0.08))
+        pressed_bg: .Some(mix(l.card, l.kraft, 0.16))
+        border_w: 1.0
+        border: .Some(l.line)
+        hover_border: .Some(l.kraft)
+        radius: 14.0
+        pad: ui.Insets { left: 24.0, top: 26.0, right: 24.0, bottom: 24.0 }
+        focus_for: v.scope_id().child(key)
+    })
+    v.col(key, ui.Box { style: st, gap: 6.0 }) { mut v =>
+        v.on_click(.Open { sheet })
+        v.describe_label(title)
+        v.row("art", ui.Box { h: .Fixed(104.0), justify: .Center, align: .Center }) { mut v => art(mut v) }
+        v.spacer("gap", .Fill, .Fixed(12.0))
+        middle(mut v, "title", title, 17.0, ui.FACE_SEMIBOLD, l.ink)
+        middle(mut v, "words", words, 13.0, ui.FACE_REGULAR, l.soft)
+    }
+}
+
+priv fn first_run(l: Look, mut v: ui.View<Msg>) {
+    centered(mut v, "first", 600.0, 10.0) { mut v =>
+        v.row("mark", ui.Box { justify: .Center, pad: ui.Insets { bottom: 4.0 } }) { mut v => mark(mut v, l, "mark", 44.0) }
+        middle(mut v, "title", "Same files. Every computer.", 38.0, DISPLAY, l.ink)
+        middle(mut v, "words", "A box is a folder that stays identical on all your computers. No cloud.", 15.0, ui.FACE_REGULAR, l.soft)
+        v.spacer("gap", .Fill, .Fixed(26.0))
+        v.grid("choices", ui.Box { gap: 20.0 }, [.Fr(1.0), .Fr(1.0)]) { mut v =>
+            choice(mut v, l, "create", "Create a box", "Start with a folder on this computer.", .Create) { mut v => carton(mut v, l, "art", 1.0) }
+            choice(mut v, l, "join", "Join a box", "Use a code from your other computer.", .Join) { mut v => label_art(mut v, l) }
+        }
+    }
+}
+
+priv fn label_art(mut v: ui.View<Msg>, l: Look) {
+    v.canvas_static("art", ui.Size { w: 150.0, h: 92.0 }) { mut c =>
+        let paper = mix(l.kraft, rgb(0xFFFBF3), 0.26)
+        quad(mut c, at(26.0, 14.0), at(142.0, 14.0), at(142.0, 78.0), at(26.0, 78.0), paper)
+        quad(mut c, at(26.0, 14.0), at(26.0, 78.0), at(8.0, 60.0), at(8.0, 32.0), paper)
+        c.ring(at(24.0, 46.0), 4.5, 0.0, 6.2831853, 1.0, stroke(l.on_kraft, 2.4))
+        let ink = stroke(l.on_kraft, 3.4)
+        for g in 0..3u64 {
+            let x = 46.0 + g.to_f32() * 31.0
+            c.line(at(x, 40.0), at(x + 20.0, 40.0), ink)
+        }
+        let soft = stroke(mix(paper, l.on_kraft, 0.35), 2.2)
+        c.line(at(46.0, 54.0), at(128.0, 54.0), soft)
+        c.line(at(46.0, 62.0), at(98.0, 62.0), soft)
+    }
+    v.decorative()
+}
+
+priv fn side_row(mut v: ui.View<Msg>, l: Look, key: str, icon: str, ink: ui.Color, words: str, chosen: bool, move msg: Msg) {
+    let clear = ui.Color.clear()
+    let st = v.style(ui.Style {
+        bg: .Some(if chosen { l.card } else { clear })
+        hover_bg: .Some(if chosen { l.card } else { mix(l.side, l.ink, 0.05) })
+        pressed_bg: .Some(mix(l.side, l.ink, 0.09))
+        border_w: 1.0
+        border: .Some(if chosen { l.line } else { clear })
+        radius: 8.0
+        pad: ui.Insets.xy(10.0, 0.0)
+        focus_for: v.scope_id().child(key)
+    })
+    v.row(key, ui.Box { h: .Fixed(34.0), gap: 10.0, align: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe_label(words)
+        glyph(mut v, "icon", icon, 14.0, ink)
+        let f = font(13.0, if chosen { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+        text(mut v, "name", fit(mut v, words, f, SIDE_W - 24.0 - 46.0), f, l.ink)
+    }
+}
+
+priv fn sidebar(m: Model, l: Look, mut v: ui.View<Msg>) {
+    let ground = v.style(ui.Style { bg: .Some(l.side), corners: .Sharp })
+    v.col("side", ui.Box { w: .Fixed(SIDE_W), h: .Fill, style: ground, pad: ui.Insets { left: 12.0, top: 48.0, right: 12.0, bottom: 12.0 } }) { mut v =>
+        v.row("head", ui.Box { gap: 9.0, align: .Center, pad: ui.Insets { left: 9.0, bottom: 14.0 } }) { mut v =>
+            mark(mut v, l, "mark", 20.0)
+            text(mut v, "name", "Samebox", font(18.0, DISPLAY), l.ink)
+        }
+        let tall = std.num.min<f32>(m.status.boxes.len().to_f32() * 36.0, v.vp().h - 224.0)
+        v.scroll("boxes", ui.Box { h: .Fixed(tall) }) { mut v =>
+            v.col("list", ui.Box { gap: 2.0 }) { mut v =>
+                for b in m.status.boxes {
+                    let state = if m.status.paused { "paused" } else { b.state.clone() }
+                    let ink = match state { "same" => l.same, "syncing" | "error" => l.tape, _ => l.soft }
+                    side_row(mut v, l, b.id, state, ink, b.name, m.page == .Box && b.id == m.box, .Select { box: b.id.clone() })
+                }
+            }
+        }
+        v.spacer("gap", .Fill, .Fixed(8.0))
+        side_row(mut v, l, "new", "plus", l.soft, "New box", false, .Open { sheet: .Create })
+        v.spacer("gap2", .Fill, .Fixed(2.0))
+        side_row(mut v, l, "join", "join", l.soft, "Join a box", false, .Open { sheet: .Join })
+        v.spacer("rest", .Fill, .Fill)
+        side_row(mut v, l, "computer", "computer", l.soft, m.status.name, m.page == .Computer, .ShowComputer)
+    }
+}
+
+priv fn box_page(m: Model, b: samebox.control.Box, l: Look, room: f32, mut v: ui.View<Msg>) {
+    v.row("head", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        let quiet = v.style(ui.Style { color: .Some(l.soft), hover_color: .Some(l.ink), radius: 4.0, focus_for: v.scope_id().child("names").child("path") })
+        v.col("names", ui.Box { gap: 1.0 }) { mut v =>
+            let f = font(25.0, DISPLAY)
+            text(mut v, "name", fit(mut v, b.name, f, room - 260.0), f, l.ink)
+            v.describe_heading()
+            let small = font(12.5, ui.FACE_REGULAR)
+            let shown = fit(mut v, short_path(b.path, m.home), small, room - 280.0)
+            v.row("path", ui.Box { w: .Hug, h: .Fixed(20.0), gap: 6.0, align: .Center, style: quiet }) { mut v =>
+                v.on_click(.Reveal { path: b.path.clone() })
+                v.describe_label("Open the folder")
+                glyph(mut v, "icon", "folder", 12.0, l.soft)
+                let st = v.style(ui.Style { font: small, color: .Some(l.soft), hover_color: .Some(l.ink), inherit_hover: true })
+                v.text("text", shown, st)
+            }
+        }
+        if !m.status.paused { button(mut v, l, "pause", if b.state == "paused" { "Resume" } else { "Pause" }, .Quiet, .Hug, .Pause) }
+        else { button(mut v, l, "pause", "Resume", .Quiet, .Hug, .PauseAll) }
+        button(mut v, l, "add", "Add a computer", if b.computers.is_empty() { .Main } else { .Plain }, .Hug, .Open { sheet: .Pair })
+    }
+    hero(m, b, l, room, mut v)
+    tabs(m, b, l, mut v)
+    match m.tab {
+        .Activity => activity(m, b, l, room, mut v)
+        .History => history(m, l, room, mut v)
+        .Conflicts => conflicts(m, b, l, room, mut v)
+        .Settings => settings(m, b, l, mut v)
+    }
+}
+
+@derive(Copy, Eq) priv enum Cargo { Here, Coming, Away }
+
+priv fn is_desktop(name: str) -> bool {
+    let n = std.text.ascii_lower_str(name)
+    n.contains("studio") || n.contains("mini") || n.contains("imac") || n.contains("desktop") || n.contains("server") || n.contains("tower") || n.contains("nas")
+}
+
+priv fn machine(mut v: ui.View<Msg>, l: Look, key: str, name: str, note: str, big: bool, cargo: Cargo) {
+    let w: f32 = if big { 136.0 } else { 104.0 }
+    let k: f32 = if big { 1.0 } else { 0.76 }
+    let ink = if cargo == .Away { l.faint } else { l.ink }
+    v.col(key, ui.Box { w: .Fixed(w), gap: 0.0 }) { mut v =>
+        v.row("picture", ui.Box { justify: .Center }) { mut v =>
+            v.canvas_static("machine", ui.Size { w: 120.0 * k, h: 80.0 * k }) { mut c =>
+                let st = stroke(ink, 2.6 * k)
+                if is_desktop(name) {
+                    outline(mut c, 12.0 * k, 3.0 * k, 96.0 * k, 58.0 * k, 6.0 * k, st)
+                    c.line(at(60.0 * k, 62.0 * k), at(60.0 * k, 75.0 * k), st)
+                    c.line(at(42.0 * k, 76.0 * k), at(78.0 * k, 76.0 * k), st)
+                } else {
+                    outline(mut c, 18.0 * k, 5.0 * k, 84.0 * k, 58.0 * k, 6.0 * k, st)
+                    c.line(at(5.0 * k, 74.0 * k), at(115.0 * k, 74.0 * k), stroke(ink, 5.0 * k))
+                }
+                let x = 48.0 * k
+                let y = (if is_desktop(name) { 20.0 } else { 22.0 }) * k
+                let s = 24.0 * k
+                if cargo == .Coming {
+                    outline(mut c, x + 1.0, y + 1.0, s - 2.0, s - 2.0, 5.0 * k, ui.canvas.StrokeStyle { width: 1.8 * k, ink: l.kraft })
+                } else {
+                    let fill = if cargo == .Here { l.kraft } else { mix(l.paper, l.kraft, 0.35) }
+                    outline(mut c, x + 3.0 * k, y + 3.0 * k, s - 6.0 * k, s - 6.0 * k, 2.0 * k, stroke(fill, 6.0 * k))
+                    quad(mut c, at(x + 3.0 * k, y + 3.0 * k), at(x + s - 3.0 * k, y + 3.0 * k), at(x + s - 3.0 * k, y + s - 3.0 * k), at(x + 3.0 * k, y + s - 3.0 * k), fill)
+                    let bar = stroke(if cargo == .Here { l.on_kraft } else { mix(fill, l.ink, 0.3) }, 2.4 * k)
+                    c.line(at(x + 7.0 * k, y + 9.6 * k), at(x + 17.0 * k, y + 9.6 * k), bar)
+                    c.line(at(x + 7.0 * k, y + 14.4 * k), at(x + 17.0 * k, y + 14.4 * k), bar)
+                }
+            }
+            v.decorative()
+        }
+        v.spacer("gap", .Fill, .Fixed(7.0))
+        let f = ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, .Center)
+        wide_text(mut v, "name", fit(mut v, name, f, w), f, if cargo == .Away { l.soft } else { l.ink })
+        let small = ui.Font.aligned(11.5, ui.FACE_REGULAR, .Center)
+        wide_text(mut v, "note", if note.is_empty() { " " } else { fit(mut v, note, small, w) }, small, l.soft)
+    }
+}
+
+priv fn hero(m: Model, b: samebox.control.Box, l: Look, room: f32, mut v: ui.View<Msg>) {
+    let off = m.status.paused || b.state == "paused"
+    let big = 136.0 + b.computers.len().to_f32() * 226.0 <= room
+    let slot: f32 = if big { 226.0 } else { 160.0 }
+    let first: f32 = if big { 136.0 } else { 104.0 }
+    let fits = std.num.max<f32>(1.0, (room - first) / slot).to_u64()
+    let shown = if b.computers.len() <= fits { b.computers.len() } else { fits - 1 }
+    v.col("hero", ui.Box { pad: ui.Insets { top: 30.0, bottom: 26.0 } }) { mut v =>
+        v.row("row", ui.Box { justify: .Center }) { mut v =>
+            machine(mut v, l, "me", m.status.name, "this computer", big, .Here)
+            if b.computers.is_empty() {
+                between(mut v, l, "none", big, 0.0, l.faint, false)
+                v.col("empty", ui.Box { w: .Fixed(first) }) { mut v =>
+                    v.row("picture", ui.Box { justify: .Center }) { mut v =>
+                        v.canvas_static("machine", ui.Size { w: 120.0, h: 80.0 }) { mut c =>
+                            let st = ui.canvas.StrokeStyle { width: 2.2, ink: l.faint, dash_period: 8.0, dash_duty: 0.55 }
+                            outline(mut c, 18.0, 5.0, 84.0, 58.0, 6.0, st)
+                            c.line(at(5.0, 74.0), at(115.0, 74.0), st)
+                        }
+                        v.decorative()
+                    }
+                    v.spacer("gap", .Fill, .Fixed(7.0))
+                    middle(mut v, "name", "Your other computer", 13.0, ui.FACE_REGULAR, l.soft)
+                }
+            }
+            for i in 0..shown {
+                let c = b.computers[i]
+                let moving = c.online && !off && b.state == "syncing" && (c.left > 0 || b.computers.len() == 1)
+                let ink = if moving { l.ink } else if c.online && !off && (b.state == "same" || b.state == "syncing") { l.same } else { l.faint }
+                between(mut v, l, "sign$i", big, if moving { 1.0 } else { 0.0 }, ink, !m.calm)
+                machine(mut v, l, c.id, c.name, seen(c, m.now, b.state == "same"), big, if !c.online { .Away } else if moving { .Coming } else { .Here })
+            }
+            if shown < b.computers.len() {
+                v.col("more", ui.Box { w: .Fixed(slot * 0.5), h: .Fixed(if big { 80.0 } else { 61.0 }), justify: .Center }) { mut v =>
+                    middle(mut v, "count", "+${b.computers.len() - shown}", 20.0, DISPLAY, l.soft)
+                }
+            }
+        }
+        v.spacer("gap", .Fill, .Fixed(20.0))
+        middle(mut v, "headline", headline(b, m.status.paused), 28.0, DISPLAY, l.ink)
+        v.describe_live_polite()
+        v.spacer("gap2", .Fill, .Fixed(3.0))
+        middle(mut v, "subline", subline(b, m.status.paused), 14.0, ui.FACE_REGULAR, if b.state == "error" { l.tape } else { l.soft })
+        if b.state == "syncing" && !off && b.left_bytes > 0 { progress(mut v, l, m.progress(b.left_bytes)) }
+        for p in b.problems { middle(mut v, p, p, 13.0, ui.FACE_REGULAR, l.tape) }
+    }
+}
+
+priv fn between(mut v: ui.View<Msg>, l: Look, key: str, big: bool, slash: f32, ink: ui.Color, breathing: bool) {
+    let w: f32 = if big { 66.0 } else { 40.0 }
+    let grown = v.spring(key, slash, motion.POP)
+    v.col(key, ui.Box { w: .Fixed(if big { 90.0 } else { 56.0 }), h: .Fixed(if big { 72.0 } else { 54.0 }), justify: .Center }) { mut v =>
+        v.row("center", ui.Box { justify: .Center }) { mut v => sign(mut v, "sign", w, w * 0.12, grown, ink, l.tape, breathing) }
+    }
+}
+
+priv fn progress(mut v: ui.View<Msg>, l: Look, done: f32) {
+    let w: f32 = 300.0
+    let part = v.spring("progress", ui.clamp01(done), motion.REFLOW)
+    v.row("bar", ui.Box { justify: .Center, pad: ui.Insets { top: 14.0 } }) { mut v =>
+        let track = v.style(ui.Style { bg: .Some(l.line), corners: .Capsule, clip_children: true })
+        v.row("track", ui.Box { w: .Fixed(w), h: .Fixed(6.0), style: track }) { mut v =>
+            v.describe_range(done, 0.0, 1.0)
+            let fill = v.style(ui.Style { bg: .Some(l.kraft), corners: .Capsule })
+            v.rect("done", ui.Box { w: .Fixed(std.num.max<f32>(6.0, w * part)), h: .Fill, style: fill })
+        }
+    }
+}
+
+priv fn tabs(m: Model, b: samebox.control.Box, l: Look, mut v: ui.View<Msg>) {
+    v.row("tabs", ui.Box { gap: 24.0 }) { mut v =>
+        for tab in [Tab.Activity, Tab.History, Tab.Conflicts, Tab.Settings] {
+            if tab == .Conflicts && b.conflicts.is_empty() { continue }
+            let name = match tab { .Activity => "Activity", .History => "History", .Conflicts => "Conflicts", .Settings => "Settings" }
+            let on = m.tab == tab
+            let cell = v.style(ui.Style { radius: 4.0, focus_for: v.scope_id().child(name) })
+            v.col(name, ui.Box { w: .Hug, gap: 8.0, style: cell }) { mut v =>
+                v.on_click(.Show { tab })
+                v.describe_label(name)
+                v.row("words", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    let st = v.style(ui.Style {
+                        font: font(13.5, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+                        color: .Some(if on { l.ink } else { l.soft })
+                        hover_color: .Some(l.ink)
+                        inherit_hover: true
+                    })
+                    v.text("name", name, st)
+                    if tab == .Conflicts { text(mut v, "count", "${b.conflicts.len()}", font(12.0, ui.FACE_SEMIBOLD), l.tape) }
+                }
+                let line = v.style(ui.Style { bg: .Some(if on { l.ink } else { ui.Color.clear() }), corners: .Sharp })
+                v.rect("line", ui.Box { h: .Fixed(2.0), style: line })
+            }
+        }
+    }
+    rule(mut v, l, "tabline")
+}
+
+priv fn empty(mut v: ui.View<Msg>, l: Look, words: str) {
+    v.col("empty", ui.Box { pad: ui.Insets.xy(0.0, 34.0) }) { mut v => middle(mut v, "words", words, 13.5, ui.FACE_REGULAR, l.soft) }
+}
+
+priv fn activity(m: Model, b: samebox.control.Box, l: Look, room: f32, mut v: ui.View<Msg>) {
+    let rows = lines(m.events, b.id)
+    if rows.is_empty() {
+        empty(mut v, l, "Nothing has happened yet. Changes show up here.")
+        return
+    }
+    for i in 0..std.num.min<u64>(rows.len(), 60) {
+        let r = rows[i]
+        if i > 0 { rule(mut v, l, "rule$i") }
+        v.row_ix(i, ui.Box { h: .Fixed(46.0), gap: 14.0, align: .Center, pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
+            glyph(mut v, "icon", r.kind, 15.0, match r.kind { "received" | "sent" | "connected" | "restored" => l.same, "conflict" => l.tape, _ => l.soft })
+            let f = font(13.5, ui.FACE_REGULAR)
+            let small = font(12.5, ui.FACE_REGULAR)
+            let main = fit(mut v, r.text, f, room - 130.0)
+            let used = v.measure_text(main, f)
+            text(mut v, "text", main, f, l.ink)
+            v.row("rest", ui.Box {}) { mut v => if !r.detail.is_empty() && room - used > 230.0 { text(mut v, "detail", fit(mut v, r.detail, small, room - used - 140.0), small, l.soft) } }
+            text(mut v, "when", ago(m.now, r.at), small, l.soft)
+        }
+    }
+}
+
+priv fn history(m: Model, l: Look, room: f32, mut v: ui.View<Msg>) {
+    v.row("search", ui.Box { pad: ui.Insets { top: 16.0, bottom: 8.0 } }) { mut v => field(mut v, l, "field", "Search old and deleted files", m.form.search, .Fill, .Search, .None) }
+    let .Some(all) = m.versions else {
+        empty(mut v, l, "Looking.")
+        return
+    }
+    if all.is_empty() {
+        empty(mut v, l, if m.form.search.is_empty() { "No old versions yet. Samebox keeps one whenever a file changes or goes away." } else { "Nothing in History matches that." })
+        return
+    }
+    let most: u64 = 200
+    for i in 0..std.num.min<u64>(all.len(), most) {
+        let f = all[i]
+        if i > 0 { rule(mut v, l, "rule$i") }
+        v.row_ix(i, ui.Box { h: .Fixed(54.0), gap: 14.0, align: .Center, pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
+            glyph(mut v, "icon", "file", 16.0, l.soft)
+            v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+                let name = font(13.5, ui.FACE_MEDIUM)
+                text(mut v, "name", fit(mut v, leaf(f.path), name, room - 140.0), name, l.ink)
+                let small = font(12.0, ui.FACE_REGULAR)
+                let place = folder(f.path)
+                let what = if f.live { "replaced" } else { "deleted" }
+                let facts = "$what ${ago(m.now, f.at)}, ${size(f.size)}"
+                text(mut v, "facts", fit(mut v, if place.is_empty() { facts } else { "$facts, in $place" }, small, room - 140.0), small, l.soft)
+            }
+            button(mut v, l, "restore", "Restore", .Plain, .Hug, .Restore { path: f.path.clone(), id: f.id.clone() })
+        }
+    }
+    if all.len() > most { empty(mut v, l, "${grouped(all.len() - most)} more. Search to find them.") }
+}
+
+priv fn version_facts(now: i64, at: i64, bytes: u64) -> str { if at == 0 { "Deleted" } else { "Changed ${ago(now, at)}, ${size(bytes)}" } }
+
+priv fn version_card(mut v: ui.View<Msg>, l: Look, key: str, title: str, facts: str, whole: str, room: f32, move msg: Msg) {
+    let st = v.style(ui.Style { bg: .Some(l.paper), border_w: 1.0, border: .Some(l.line), radius: 10.0, pad: ui.Insets.all(16.0) })
+    v.col(key, ui.Box { style: st, gap: 3.0 }) { mut v =>
+        text(mut v, "title", title, font(12.0, ui.FACE_REGULAR), l.soft)
+        let f = font(13.5, ui.FACE_MEDIUM)
+        text(mut v, "name", fit(mut v, facts, f, room), f, l.ink)
+        v.spacer("gap", .Fill, .Fixed(9.0))
+        v.row("choose", ui.Box { gap: 6.0 }) { mut v =>
+            button(mut v, l, "keep", "Keep this one", .Plain, .Fill, move msg)
+            button(mut v, l, "show", "Show", .Quiet, .Hug, .Reveal { path: whole.clone() })
+        }
+    }
+}
+
+priv fn conflicts(m: Model, b: samebox.control.Box, l: Look, room: f32, mut v: ui.View<Msg>) {
+    v.col("intro", ui.Box { pad: ui.Insets { top: 16.0, bottom: 14.0 } }) { mut v =>
+        wide_text(mut v, "words", "These files changed on two computers at once. Pick one to keep. The other goes to History.", font(13.5, ui.FACE_REGULAR), l.soft)
+    }
+    for c in b.conflicts {
+        let path = c.path.clone()
+        let st = v.style(ui.Style { bg: .Some(l.card), border_w: 1.0, border: .Some(l.line), radius: 14.0, pad: ui.Insets.all(18.0) })
+        v.col(path, ui.Box { style: st, gap: 14.0 }) { mut v =>
+            v.row("head", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                glyph(mut v, "icon", "conflict", 15.0, l.tape)
+                let f = font(15.0, ui.FACE_SEMIBOLD)
+                text(mut v, "name", fit(mut v, main_path(path), f, room - 70.0), f, l.ink)
+            }
+            v.grid("both", ui.Box { gap: 14.0 }, [.Fr(1.0), .Fr(1.0)]) { mut v =>
+                let half = (room - 50.0) / 2.0 - 34.0
+                version_card(mut v, l, "main", "In its place now", version_facts(m.now, c.other_at, c.other_size), "${b.path}/${main_path(path)}", half, .Resolve { path: path.clone(), keep: false })
+                version_card(mut v, l, "copy", "Kept beside it", version_facts(m.now, c.at, c.size), "${b.path}/$path", half, .Resolve { path: path.clone(), keep: true })
+            }
+        }
+        v.spacer("after$path", .Fill, .Fixed(14.0))
+    }
+}
+
+priv fn setting(mut v: ui.View<Msg>, l: Look, key: str, title: str, words: str, body: |mut ui.View<Msg>| -> ()) {
+    let narrow = v.vp().w < 820.0
+    let tracks: Vec<ui.GridTrack> = if narrow { [.Fr(1.0)] } else { [.Fixed(178.0), .Fr(1.0)] }
+    v.grid(key, ui.Box { gap: if narrow { 12.0 } else { 24.0 }, pad: ui.Insets.xy(0.0, 18.0) }, tracks) { mut v =>
+        v.col("about", ui.Box { gap: 3.0, pad: ui.Insets { top: if narrow { 0.0 } else { 7.0 } } }) { mut v =>
+            text(mut v, "title", title, font(13.5, ui.FACE_SEMIBOLD), l.ink)
+            wide_text(mut v, "words", words, font(12.0, ui.FACE_REGULAR), l.soft)
+        }
+        v.col("control", ui.Box { gap: 8.0 }) { mut v => body(mut v) }
+    }
+    rule(mut v, l, "rule$key")
+}
+
+priv fn option(mut v: ui.View<Msg>, l: Look, label: str, on: bool, move msg: Msg) {
+    let st = v.style(ui.Style {
+        font: ui.Font.aligned(12.5, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, .Center)
+        bg: .Some(if on { l.ink } else { l.card })
+        hover_bg: .Some(if on { l.ink } else { mix(l.card, l.ink, 0.06) })
+        color: .Some(if on { l.paper } else { l.ink })
+        border_w: 1.0
+        border: .Some(if on { l.ink } else { l.line })
+        radius: 8.0
+        pad: ui.Insets.xy(11.0, 7.0)
+        focus_for: v.scope_id().child(label)
+    })
+    v.button_box(label, label, .Hug, .Fixed(31.0), st, move msg)
+    v.describe_radio(on)
+}
+
+const KEEP: [u64; 5] = [7, 30, 90, 365, 0]
+const SPEEDS: [u64; 4] = [0, 1_000_000, 5_000_000, 20_000_000]
+
+priv fn settings(m: Model, b: samebox.control.Box, l: Look, mut v: ui.View<Msg>) {
+    setting(mut v, l, "name", "Name", "The folder keeps its own name.") { mut v =>
+        v.row("line", ui.Box { gap: 8.0 }) { mut v =>
+            field(mut v, l, "field", "Name of this box", m.form.box_name, .Fill, .BoxName, .Some(.RenameBox))
+            if m.form.box_name.trim() != b.name { button(mut v, l, "save", "Save", .Main, .Hug, .RenameBox) }
+        }
+    }
+    setting(mut v, l, "keep", "Old versions", "${size(b.history_bytes)} in History.") { mut v =>
+        v.row("line", ui.Box { gap: 6.0 }) { mut v =>
+            for days in KEEP { option(mut v, l, match days { 0 => "Forever", 365 => "1 year", _ => "$days days" }, b.keep_days == days, .Keep { days }) }
+            if !KEEP.to_vec().contains(b.keep_days) { option(mut v, l, "${b.keep_days} days", true, .Keep { days: b.keep_days }) }
+        }
+    }
+    setting(mut v, l, "limit", "Speed limit", "For this box only.") { mut v =>
+        v.row("line", ui.Box { gap: 6.0 }) { mut v =>
+            for bytes in SPEEDS { option(mut v, l, if bytes == 0 { "No limit" } else { "${size(bytes)}/s" }, b.limit == bytes, .Limit { bytes }) }
+            if !SPEEDS.to_vec().contains(b.limit) { option(mut v, l, "${size(b.limit)}/s", true, .Limit { bytes: b.limit }) }
+        }
+    }
+    setting(mut v, l, "address", "Computers elsewhere", "Computers on the same network find each other. Over a VPN, add an address.") { mut v =>
+        for a in b.addresses {
+            v.row(a, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                let f = font(12.5, ui.FACE_MONO)
+                let shown = fit(mut v, a, f, 260.0)
+                text(mut v, "text", shown, f, l.ink)
+                v.space()
+                button(mut v, l, "drop", "Remove", .Quiet, .Hug, .DropAddress { text: a.clone() })
+            }
+        }
+        v.row("line", ui.Box { gap: 8.0 }) { mut v =>
+            field(mut v, l, "field", "100.64.0.2:47320", m.form.extra, .Fill, .Extra, .Some(.AddAddress))
+            button(mut v, l, "add", "Add", .Plain, .Hug, .AddAddress)
+        }
+    }
+    setting(mut v, l, "key", "Lost a computer?", "A new key locks it out.") { mut v => button(mut v, l, "reset", "Make a new key", .Plain, .Hug, .Open { sheet: .Reset }) }
+    v.row("stop", ui.Box { pad: ui.Insets { top: 20.0 } }) { mut v => button(mut v, l, "stop", "Stop using this box", .Danger, .Hug, .Open { sheet: .Forget }) }
+}
+
+priv fn switch(mut v: ui.View<Msg>, l: Look, key: str, label: str, on: bool, move msg: Msg) {
+    let x = v.spring(key, if on { 1.0 } else { 0.0 }, motion.SNAP)
+    let st = v.style(ui.Style { bg: .Some(mix(l.line, l.same, x)), border_w: 1.0, border: .Some(mix(mix(l.line, l.ink, 0.12), l.same, x)), corners: .Capsule, focus_for: v.scope_id().child(key) })
+    v.row(key, ui.Box { w: .Fixed(42.0), h: .Fixed(25.0), style: st, align: .Center, pad: ui.Insets { left: 3.0 + 17.0 * x } }) { mut v =>
+        v.on_click(move msg)
+        v.describe_label(label)
+        v.describe_switch(on)
+        let knob = v.style(ui.Style { bg: .Some(rgb(0xFFFBF3)), corners: .Circle })
+        v.rect("knob", ui.Box { w: .Fixed(19.0), h: .Fixed(19.0), style: knob })
+    }
+}
+
+priv fn computer_page(m: Model, l: Look, mut v: ui.View<Msg>) {
+    text(mut v, "title", "This computer", font(25.0, DISPLAY), l.ink)
+    v.describe_heading()
+    v.spacer("gap", .Fill, .Fixed(14.0))
+    rule(mut v, l, "top")
+    setting(mut v, l, "name", "Name", "How your other computers see this one.") { mut v =>
+        v.row("line", ui.Box { gap: 8.0 }) { mut v =>
+            field(mut v, l, "field", "Name of this computer", m.form.computer, .Fill, .ComputerName, .Some(.RenameComputer))
+            if m.form.computer.trim() != m.status.name { button(mut v, l, "save", "Save", .Main, .Hug, .RenameComputer) }
+        }
+    }
+    setting(mut v, l, "login", "Start at login", "Keeps your boxes the same without opening this window.") { mut v => switch(mut v, l, "switch", "Start at login", m.status.autostart, .Autostart) }
+    setting(mut v, l, "pause", "Pause everything", "Nothing is sent or received until you turn this off.") { mut v => switch(mut v, l, "switch", "Pause everything", m.status.paused, .PauseAll) }
+    v.spacer("gap2", .Fill, .Fixed(18.0))
+    text(mut v, "version", "Samebox ${samebox.control.VERSION}", font(12.0, ui.FACE_REGULAR), l.soft)
+}

@@ -1,0 +1,247 @@
+namespace samebox.world
+
+priv const EVENTS: u64 = 500
+priv const FORGOTTEN: i64 = 5_184_000
+pub const BOXES: u64 = 32
+priv const MEMBERS: u64 = 64
+pub const TRIES: u64 = 4096
+priv const TROUBLES: u64 = 64
+priv const BACKLOG: u64 = 4096
+priv const HEAVY: u64 = 64_000_000
+
+pub struct Link {
+    pub box: str,
+    pub device: str,
+    pub name: str,
+    pub address: str,
+    pub instance: str,
+    pub ours: bool,
+    pub closing: bool,
+    pub ready: bool,
+    pub left_files: u64,
+    pub left_bytes: u64,
+    pub owed: u64,
+    pub asked: Set<str>,
+    pub queued: u64,
+    pub out: Vec<samebox.engine.Job>,
+}
+
+pub struct Live {
+    pub inbox: Vec<samebox.engine.Note>,
+    pub large: bool,
+    pub changed: Set<str>,
+    pub rescan: bool,
+    pub watched: bool,
+    pub running: bool,
+    pub ready: bool,
+    pub retry: u64,
+    pub error: str,
+    pub files: u64,
+    pub bytes: u64,
+    pub history_bytes: u64,
+    pub left_files: u64,
+    pub left_bytes: u64,
+    pub conflicts: Vec<samebox.control.Clash>,
+    pub problems: Vec<str>,
+    pub moved: u64,
+    pub counted: u64,
+    pub speed: u64,
+}
+
+pub fn Live.new() -> Live {
+    Live {
+        inbox: [], large: false, changed: Set.new(), rescan: false, watched: false, running: false, ready: false, retry: 0, error: "", files: 0, bytes: 0, history_bytes: 0, left_files: 0, left_bytes: 0,
+        conflicts: [], problems: [], moved: 0, counted: 0, speed: 0,
+    }
+}
+
+pub struct Pairing { pub box: str, pub code: str, pub key: [u8; 32], pub until: i64 }
+
+pub struct Try { pub next: u64, pub wait: u64, pub device: str }
+
+pub struct Facts { pub home: str, pub user: str, pub search: u16, pub unit: str }
+
+pub struct World {
+    pub facts: Facts,
+    pub config: samebox.config.Config,
+    pub instance: str,
+    pub port: u16,
+    pub live: Map<str, Live>,
+    pub links: Map<u64, Link>,
+    pub last: u64,
+    pub events: Vec<samebox.control.Event>,
+    pub answers: Map<u64, str>,
+    pub pairings: Vec<Pairing>,
+    pub tries: Map<str, Try>,
+    pub seeking: Vec<[u8; 32]>,
+    pub sought: Map<str, Vec<str>>,
+    pub trouble: Map<str, str>,
+    pub closing: bool,
+    pub dirty: bool,
+    pub noted: bool,
+}
+
+pub fn World.new(facts: Facts, config: samebox.config.Config, instance: str) -> World {
+    let w = World {
+        facts: facts.clone(), config: config.clone(), instance: instance.clone(), port: 0, live: Map.new(), links: Map.new(), last: 0, events: [],
+        answers: Map.new(), pairings: [], tries: Map.new(), seeking: [], sought: Map.new(), trouble: Map.new(), closing: false, dirty: false, noted: false,
+    }
+    for b in config.boxes { w.live.insert(b.id.clone(), Live.new()) }
+    w
+}
+
+pub fn next_id(mut w: World) -> u64 { w.last += 1; w.last }
+
+pub fn find(w: World, id: str) -> Option<samebox.config.Saved> {
+    for b in w.config.boxes { if b.id == id { return .Some(b.clone()) } }
+    .None
+}
+
+pub fn put(mut w: World, b: samebox.config.Saved) {
+    for i in 0..w.config.boxes.len() { if w.config.boxes[i].id == b.id { w.config.boxes[i] = b.clone(); w.dirty = true; return } }
+    w.config.boxes.push(b.clone())
+    w.live.insert(b.id.clone(), Live.new())
+    w.dirty = true
+}
+
+pub fn alive(w: World, id: str) -> bool {
+    let .Some(b) = find(w, id) else { return false }
+    let .Some(l) = w.live.get_view(id) else { return false }
+    !w.closing && !b.paused && l.running
+}
+
+pub fn change(mut w: World, id: str, f: |mut Live| -> ()) {
+    let .Some(at) = w.live.index_of_opt(id) else { return }
+    w.live.with_value_mut(at, f)
+}
+
+pub fn alter(mut w: World, conn: u64, f: |mut Link| -> ()) {
+    let .Some(at) = w.links.index_of_opt(conn) else { return }
+    w.links.with_value_mut(at, f)
+}
+
+pub fn tell(mut w: World, id: str, note: samebox.engine.Note) { change(mut w, id) { mut l => if l.running { l.inbox.push(note.clone()) } } }
+
+pub fn heft(job: samebox.engine.Job) -> u64 {
+    match job {
+        .Index { entries, .. } => { let n: u64 = 0; for e in entries { n += samebox.state.weight(e) }; n }
+        .Give { pieces } => { let n: u64 = 0; for g in pieces { n += 160; for p in g.places { n += 64 + p.path.len() } }; n }
+        .Want { pieces } => pieces.len() * 100,
+        _ => 64,
+    }
+}
+
+pub fn queue(mut w: World, conn: u64, job: samebox.engine.Job) {
+    let .Some(to) = w.links.get_view(conn) else { return }
+    if to.closing { return }
+    let waiting: u64 = 0
+    for l in w.links.values_view() { if l.box == to.box { waiting += l.queued } }
+    let more = heft(job)
+    let fits = to.out.len() < BACKLOG && (to.queued == 0 || waiting + more <= HEAVY)
+    alter(mut w, conn) { mut l => if fits { l.out.push(job.clone()); l.queued += more } else { l.closing = true; l.out = [] } }
+}
+
+pub fn complain(mut w: World, about: str, why: str) {
+    if w.trouble.len() < TROUBLES || w.trouble.contains(about) { w.trouble.insert(about.clone(), why.clone()) }
+}
+
+pub fn part(mut w: World, id: str) {
+    for conn in w.links.keys() { alter(mut w, conn) { mut l => if l.box == id { l.closing = true } } }
+}
+
+pub fn meet(mut w: World, link: Link) -> Option<u64> {
+    if link.instance == w.instance || !alive(w, link.box) { return .None }
+    let ours_first = w.instance < link.instance
+    for conn in w.links.keys() {
+        let .Some(old) = w.links.get_view(conn) else { continue }
+        if old.box != link.box || old.device != link.device || old.closing { continue }
+        if old.instance == link.instance && old.ours == ours_first && link.ours != ours_first { return .None }
+        alter(mut w, conn) { mut l => l.closing = true }
+    }
+    let conn = next_id(mut w)
+    w.links.insert(conn, link.clone())
+    tell(mut w, link.box, .Joined { conn, device: link.device.clone(), name: link.name.clone() })
+    .Some(conn)
+}
+
+pub fn leave(mut w: World, conn: u64) {
+    let .Some(l) = w.links.remove(conn) else { return }
+    tell(mut w, l.box, .Left { conn })
+}
+
+pub fn acquaint(mut w: World, id: str, who: samebox.config.Known) {
+    let .Some(b) = find(w, id) else { return }
+    b.known.retain { k => k.device != who.device }
+    if b.known.len() >= MEMBERS {
+        b.known.sort_by { (one: samebox.config.Known, two: samebox.config.Known) -> Ordering => two.seen.cmp(one.seen) }
+        b.known.truncate(MEMBERS - 1)
+    }
+    b.known.push(who.clone())
+    put(mut w, b)
+}
+
+pub fn friends(w: World, id: str, now: i64) -> Vec<samebox.config.Known> {
+    let .Some(b) = find(w, id) else { return [] }
+    let out: Vec<samebox.config.Known> = []
+    for k in b.known {
+        if now - k.seen > FORGOTTEN { continue }
+        let online = w.links.values().any { l => l.box == id && l.device == k.device && !l.closing }
+        out.push(samebox.config.Known { seen: if online { now / 3600 * 3600 } else { k.seen }, ..k.clone() })
+    }
+    out
+}
+
+pub fn gossip(mut w: World, id: str, known: Vec<samebox.config.Known>, now: i64) {
+    let .Some(b) = find(w, id) else { return }
+    let news = false
+    for k in known {
+        if k.device == w.config.device || k.device.len() != 16 || !std.enc.is_lower_hex(k.device) || k.address.len() > 260 || k.seen < 0 || k.seen > now + 86400 || now - k.seen > FORGOTTEN { continue }
+        let mine = b.known.filter { o => o.device == k.device }
+        if (if mine.is_empty() { b.known.len() >= MEMBERS } else { mine[0].seen >= k.seen || mine[0].address == k.address }) { continue }
+        b.known.retain { o => o.device != k.device }
+        b.known.push(samebox.config.Known { name: samebox.config.plain(k.name), ..k.clone() })
+        news = true
+    }
+    if news { put(mut w, b) }
+}
+
+pub fn note(mut w: World, at: i64, box: str, news: samebox.engine.News) {
+    w.noted = true
+    let id = next_id(mut w)
+    w.events.push(samebox.control.Event { id, at, box: box.clone(), kind: news.kind.clone(), path: news.path.clone(), from: news.from.clone(), size: news.size })
+    if w.events.len() > EVENTS { let _ = try w.events.remove(0) }
+}
+
+priv fn state_of(w: World, b: samebox.config.Saved, l: Live) -> str {
+    if b.paused { return "paused" }
+    if !l.error.is_empty() { return "error" }
+    if !l.ready { return "syncing" }
+    let online = false
+    let busy = l.left_files > 0
+    for x in w.links.values_view() {
+        if x.box != b.id || x.closing { continue }
+        online = true
+        if !x.ready || x.left_files > 0 { busy = true }
+    }
+    if !online { return if b.known.is_empty() { "alone" } else { "waiting" } }
+    if busy { "syncing" } else { "same" }
+}
+
+pub fn view(w: World, b: samebox.config.Saved, now: i64) -> samebox.control.Box {
+    match w.live.get_view(b.id) { .Some(l) => shown(w, b, l, now), .None => shown(w, b, Live.new(), now) }
+}
+
+priv fn shown(w: World, b: samebox.config.Saved, l: Live, now: i64) -> samebox.control.Box {
+    let computers: Vec<samebox.control.Computer> = []
+    for k in b.known {
+        let c = samebox.control.Computer { id: k.device.clone(), name: k.name.clone(), address: k.address.clone(), online: false, seen: k.seen, left: 0 }
+        for x in w.links.values_view() { if x.box == b.id && x.device == k.device && !x.closing { c.online = true; c.seen = now; c.left = x.left_bytes; c.name = x.name.clone() } }
+        computers.push(c)
+    }
+    computers.sort_by { (one: samebox.control.Computer, two: samebox.control.Computer) -> Ordering => one.name.cmp(two.name) }
+    samebox.control.Box {
+        id: b.id.clone(), name: b.name.clone(), path: b.path.clone(), state: state_of(w, b, l), detail: l.error.clone(), files: l.files, bytes: l.bytes,
+        history_bytes: l.history_bytes, left_files: l.left_files, left_bytes: l.left_bytes, speed: l.speed, keep_days: b.keep_days, limit: b.limit,
+        conflicts: l.conflicts.clone(), problems: l.problems.clone(), addresses: b.addresses.clone(), computers,
+    }
+}

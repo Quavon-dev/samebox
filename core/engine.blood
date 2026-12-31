@@ -1,0 +1,438 @@
+namespace samebox.engine
+
+priv const WINDOW: u64 = 32
+priv const BATCH_WEIGHT: u64 = 2_000_000
+priv const RETRY: u64 = 2_000_000_000
+priv const TELL: u64 = 500_000_000
+priv const TURN: u64 = 200
+priv const TURN_SIZE: u64 = 67_108_864
+priv const MAX_OFFERS: u64 = 400_000_000
+priv const CROWDED: str = "the rest"
+
+pub struct Give { pub piece: str, pub places: Vec<samebox.store.Place> }
+
+pub enum Job {
+    Index { entries: Vec<samebox.state.Entry>, more: bool },
+    Done,
+    Want { pieces: Vec<str> },
+    Give { pieces: Vec<Give> },
+    Left { files: u64, bytes: u64 },
+}
+
+pub enum Note {
+    Joined { conn: u64, device: str, name: str },
+    Left { conn: u64 },
+    Sent { conn: u64 },
+    Index { conn: u64, entries: Vec<samebox.state.Entry> },
+    Want { conn: u64, pieces: Vec<str> },
+    Stored { conn: u64, piece: str },
+    Missing { conn: u64, piece: str },
+    Full { conn: u64, piece: str },
+    Changed { scope: samebox.store.Scope },
+    Restore { ticket: u64, path: str, version: str },
+    Resolve { ticket: u64, path: str, keep: bool },
+}
+
+pub struct Peer { pub device: str, pub name: str, pub busy: u64 }
+
+pub struct Offer { pub conn: u64, pub entry: samebox.state.Entry }
+
+pub struct Out { pub conn: u64, pub job: Job }
+
+pub struct News { pub kind: str, pub path: str, pub from: str, pub size: u64 }
+
+pub struct Engine {
+    pub folder: samebox.store.Folder,
+    pub peers: Map<u64, Peer>,
+    pub offers: Map<str, Vec<Offer>>,
+    pub coming: Vec<str>,
+    pub going: Vec<str>,
+    pub asked: Map<str, u64>,
+    pub have: Map<str, Vec<samebox.store.Place>>,
+    pub stored: Set<str>,
+    pub later: Map<str, u64>,
+    pub problems: Map<str, str>,
+    pub notes: Vec<str>,
+    pub out: Vec<Out>,
+    pub news: Vec<News>,
+    pub answers: Vec<(u64, str)>,
+    pub left_files: u64,
+    pub left_bytes: u64,
+    pub offered: u64,
+    pub room: u64 = MAX_OFFERS,
+    priv listed: Map<u64, u64>,
+    priv told: (u64, u64),
+    priv next_tell: u64,
+}
+
+pub fn Engine.new(move folder: samebox.store.Folder) -> Engine needs { std.sys.Fs } fails { std.sys.IoError } {
+    let stored = samebox.store.stored(folder.root)?
+    let e = Engine {
+        folder, peers: Map.new(), offers: Map.new(), coming: [], going: [], asked: Map.new(), have: Map.new(), stored,
+        later: Map.new(), problems: Map.new(), notes: [], out: [], news: [], answers: [], left_files: 0, left_bytes: 0, offered: 0, listed: Map.new(), told: (0, 0), next_tell: 0,
+    }
+    recount(mut e)
+    e
+}
+
+priv fn hold(mut e: Engine, entry: samebox.state.Entry) {
+    if entry.deleted || !samebox.store.readable(e.folder, entry.path) { return }
+    for (h, place) in samebox.store.places(entry) {
+        let places = e.have.lookup(h) ?? []
+        places.retain { p => p.path != place.path }
+        if places.len() >= 8 { let _ = try places.remove(0) }
+        places.push(place.clone())
+        e.have.insert(h.clone(), places)
+    }
+}
+
+priv fn recount(mut e: Engine) {
+    e.have = Map.new()
+    for t in e.folder.files.values() { hold(mut e, t.entry) }
+}
+
+priv fn step_for(e: Engine, r: samebox.state.Entry) -> samebox.state.Step {
+    match e.folder.files.get_view(r.path) {
+        .Some(t) => samebox.state.decide(t.entry, r),
+        .None => .Take,
+    }
+}
+
+priv fn send_index(mut e: Engine, conn: u64, entries: Vec<samebox.state.Entry>) {
+    let batch: Vec<samebox.state.Entry> = []
+    let weight: u64 = 0
+    for entry in entries {
+        batch.push(entry.clone())
+        weight += samebox.state.weight(entry)
+        if weight > BATCH_WEIGHT {
+            e.out.push(Out { conn, job: .Index { entries: batch, more: false } })
+            batch = []
+            weight = 0
+        }
+    }
+    if !batch.is_empty() { e.out.push(Out { conn, job: .Index { entries: batch, more: false } }) }
+}
+
+priv fn go_on(mut e: Engine, conn: u64) {
+    let .Some(from) = e.listed.lookup(conn) else { return }
+    let all = e.folder.files.values_view()
+    let entries: Vec<samebox.state.Entry> = []
+    let weight: u64 = 0
+    let at = from
+    while at < all.len && weight <= BATCH_WEIGHT {
+        entries.push(all[at].entry.clone())
+        weight += samebox.state.weight(all[at].entry)
+        at += 1
+    }
+    let more = at < all.len
+    if !entries.is_empty() { e.out.push(Out { conn, job: .Index { entries, more } }) }
+    if more { e.listed.insert(conn, at); return }
+    let _ = e.listed.remove(conn)
+    e.out.push(Out { conn, job: .Done })
+    e.out.push(Out { conn, job: .Left { files: e.left_files, bytes: e.left_bytes } })
+}
+
+priv fn load(offers: Vec<Offer>) -> u64 { let n: u64 = 0; for o in offers { n += samebox.state.weight(o.entry) }; n }
+
+priv fn offer(mut e: Engine, path: str, offers: Vec<Offer>) {
+    e.offered += load(offers)
+    e.offered -= load(e.offers.lookup(path) ?? [])
+    if offers.is_empty() { let _ = e.offers.remove(path) } else { e.offers.insert(path.clone(), offers.clone()) }
+}
+
+priv fn consider(mut e: Engine, conn: u64, r: samebox.state.Entry) {
+    if samebox.state.ignored(e.folder.rules, r.path, false) || e.folder.refused.contains(r.path) { return }
+    let offers = (e.offers.lookup(r.path) ?? []).filter { o => o.conn != conn }
+    match step_for(e, r) {
+        .Keep => {}
+        .Adopt => if samebox.store.admit(mut e.folder, r) { samebox.store.adopt(mut e.folder, r) },
+        .Take | .Rescue => {
+            if e.offered + samebox.state.weight(r) > e.room { e.problems.insert(CROWDED.clone(), "too many files at once; pause and resume the box to go on"); return }
+            if offers.is_empty() && !e.offers.contains(r.path) { if r.deleted { e.going.push(r.path.clone()) } else { e.coming.push(r.path.clone()) } }
+            offers.push(Offer { conn, entry: r.clone() })
+        }
+    }
+    offer(mut e, r.path, offers)
+}
+
+priv fn free(mut e: Engine, piece: str) {
+    let Some(conn) = e.asked.lookup(piece) else { return }
+    let _ = e.asked.remove(piece)
+    if e.peers.lookup(conn) is .Some(p) { e.peers.insert(conn, Peer { busy: p.busy.saturating_sub(1), ..p }) }
+}
+
+priv fn drop_peer(mut e: Engine, conn: u64) {
+    let _ = e.peers.remove(conn)
+    let _ = e.listed.remove(conn)
+    for piece in e.asked.keys() { if e.asked.lookup(piece) == .Some(conn) { let _ = e.asked.remove(piece) } }
+    for path in e.offers.keys() {
+        let kept = (e.offers.lookup(path) ?? []).filter { o => o.conn != conn }
+        offer(mut e, path, kept)
+    }
+}
+
+priv fn attempt(mut e: Engine, ticket: u64, scope: str, done: Result<(), std.sys.IoError>) {
+    let _ = e.folder.again.insert(scope.clone())
+    e.answers.push((ticket, match done { .Ok(_) => "", .Err(x) => "${x.path}: ${x.kind.message()}" }))
+}
+
+pub fn on(mut e: Engine, move note: Note) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    match move note {
+        .Joined { conn, device, name } => {
+            e.peers.insert(conn, Peer { device, name: name.clone(), busy: 0 })
+            let _ = e.problems.remove(CROWDED)
+            e.news.push(News { kind: "connected", path: "", from: name, size: 0 })
+            publish(mut e)?
+            e.listed.insert(conn, 0)
+            go_on(mut e, conn)
+        }
+        .Sent { conn } => go_on(mut e, conn),
+        .Left { conn } => {
+            if e.peers.lookup(conn) is .Some(p) { e.news.push(News { kind: "disconnected", path: "", from: p.name.clone(), size: 0 }) }
+            drop_peer(mut e, conn)
+        }
+        .Index { conn, entries } => for r in entries { consider(mut e, conn, r) },
+        .Want { conn, pieces } => {
+            let out: Vec<Give> = []
+            for h in pieces { out.push(Give { piece: h.clone(), places: e.have.lookup(h) ?? [] }) }
+            e.out.push(Out { conn, job: .Give { pieces: out } })
+        }
+        .Stored { conn: _, piece } => { free(mut e, piece); let _ = e.stored.insert(piece) }
+        .Missing { conn: _, piece } => {
+            free(mut e, piece)
+            for path in e.coming {
+                if ((e.offers.lookup(path) ?? []).any { o => o.entry.chunks.contains(piece) }) { e.later.insert(path.clone(), std.sys.Clock.now() + RETRY) }
+            }
+        }
+        .Full { conn: _, piece } => {
+            free(mut e, piece)
+            for path in e.coming {
+                if !((e.offers.lookup(path) ?? []).any { o => o.entry.chunks.contains(piece) }) { continue }
+                if !samebox.store.refuse(mut e.folder, path) { e.later.insert(path.clone(), std.sys.Clock.now() + RETRY); continue }
+                e.problems.insert(path.clone(), "no space for this file: free some space, then pause and resume the box")
+            }
+        }
+        .Changed { scope } => {
+            e.notes = samebox.store.scan(mut e.folder, scope)?
+            tell_edits(mut e)
+        }
+        .Restore { ticket, path, version } => {
+            let done = try samebox.store.restore(e.folder.root, path, version)
+            if done is .Ok(_) { e.news.push(News { kind: "restored", path: path.clone(), from: "", size: 0 }) }
+            attempt(mut e, ticket, samebox.state.folder_of(path), done)
+        }
+        .Resolve { ticket, path, keep } => attempt(mut e, ticket, samebox.state.folder_of(path), try samebox.store.resolve(e.folder.root, path, keep)),
+    }
+}
+
+priv fn tell_edits(mut e: Engine) {
+    let edited = std.mem.take(mut e.folder.edited)
+    if e.peers.is_empty() || edited.is_empty() { return }
+    if edited.len() > 20 { e.news.push(News { kind: "sent", path: "${edited.len()} files", from: "", size: 0 }); return }
+    for path in edited {
+        let size: u64 = if e.folder.files.get_view(path) is .Some(t) { t.entry.size } else { 0 }
+        e.news.push(News { kind: "sent", path: path.clone(), from: "", size })
+    }
+}
+
+priv fn publish(mut e: Engine) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let changed = samebox.store.commit(mut e.folder)?
+    if changed.is_empty() { return }
+    for entry in changed { hold(mut e, entry) }
+    for conn in e.peers.keys() { send_index(mut e, conn, changed) }
+}
+
+priv fn best(mut e: Engine, path: str) -> Option<Offer> {
+    let kept: Vec<Offer> = []
+    let out: Option<Offer> = .None
+    for o in e.offers.lookup(path) ?? [] {
+        if !(step_for(e, o.entry) is .Take | .Rescue) { continue }
+        kept.push(o.clone())
+        let better = if out is .Some(b) {
+            let relation = samebox.state.order(o.entry.clock, b.entry.clock)
+            relation is .Newer || (relation is .Split && samebox.state.wins(o.entry, b.entry))
+        } else { true }
+        if better { out = .Some(o.clone()) }
+    }
+    offer(mut e, path, kept)
+    out
+}
+
+priv fn busy(mut e: Engine, path: str, now: u64) {
+    let _ = e.folder.again.insert(samebox.state.folder_of(path))
+    e.later.insert(path.clone(), now + RETRY / 8)
+}
+
+priv fn look_again(mut e: Engine) needs { std.sys.Fs } {
+    e.stored = try { samebox.store.stored(e.folder.root)? } catch { std.sys.IoError { .. } => Set.new() }
+    recount(mut e)
+}
+
+priv fn failed(mut e: Engine, path: str, at: str, kind: std.sys.IoKind, now: u64) needs { std.sys.Fs, std.sys.Clock } {
+    e.later.insert(path.clone(), now + RETRY)
+    if kind is .NotDir {
+        let leaving: Set<str> = Set.new()
+        for p in e.going { let _ = leaving.insert(p.clone()) }
+        let moved = try { samebox.store.make_room(e.folder, path, leaving)? } catch { _ => false }
+        if moved { let _ = e.folder.again.insert(""); let _ = e.later.remove(path) }
+    }
+    if samebox.store.no_space(kind) { let _ = samebox.store.refuse(mut e.folder, path) }
+    if kind is .Denied && at.starts_with("${e.folder.root}/") {
+        let _ = e.folder.unreadable.insert(at[e.folder.root.len() + 1..at.len()].clone())
+        recount(mut e)
+    }
+    e.problems.insert(path.clone(), if kind is .Exists { "something else here already has this name; rename one of them" } else { kind.message() })
+}
+
+priv fn apply(mut e: Engine, offers: Vec<Offer>, now: u64) needs { std.sys.Fs, std.sys.Clock } {
+    let ready: Vec<(Offer, samebox.store.Ready)> = []
+    let dirs: Set<str> = Set.new()
+    let stale = false
+    for i in 0..offers.len() {
+        let r = offers[i].entry.clone()
+        if !samebox.store.admit(mut e.folder, r) {
+            if e.folder.refused.contains(r.path) { e.problems.insert(r.path.clone(), "too many files or computers") } else { e.problems.insert(CROWDED.clone(), "too many files or computers") }
+            offer(mut e, r.path, [])
+            continue
+        }
+        try { ready.push((offers[i].clone(), samebox.store.prepare(e.folder, e.have, r, step_for(e, r) is .Rescue, i, mut dirs)?)) } catch {
+            samebox.store.Busy {} => { busy(mut e, r.path, now); stale = true }
+            std.sys.IoError { path, kind } => failed(mut e, r.path, path, kind, now),
+        }
+    }
+    if stale { look_again(mut e); stale = false }
+    try { samebox.store.sync_dirs(mut dirs)? } catch {
+        std.sys.IoError { path, kind } => {
+            for (o, r) in ready { samebox.store.discard(r); failed(mut e, o.entry.path, path, kind, now) }
+            return
+        }
+    }
+    let placed: Vec<(Offer, samebox.store.Ready)> = []
+    for (o, was) in ready {
+        let r = was.clone()
+        try { samebox.store.place(e.folder, mut r, mut dirs)?; placed.push((o.clone(), r)) } catch {
+            samebox.store.Busy {} => { busy(mut e, o.entry.path, now); stale = true }
+            std.sys.IoError { path, kind } => failed(mut e, o.entry.path, path, kind, now),
+        }
+    }
+    if stale { look_again(mut e) }
+    try { samebox.store.sync_dirs(mut dirs)? } catch {
+        std.sys.IoError { path, kind } => {
+            for (o, _) in placed { failed(mut e, o.entry.path, path, kind, now) }
+            return
+        }
+    }
+    for (o, r) in placed {
+        samebox.store.record(mut e.folder, r)
+        let path = o.entry.path.clone()
+        if r.conflict { let _ = e.folder.again.insert(samebox.state.folder_of(path)) }
+        let _ = e.problems.remove(path)
+        let _ = e.later.remove(path)
+        let kind = if r.conflict { "conflict" } else if o.entry.deleted { "deleted" } else { "received" }
+        let from = if e.peers.lookup(o.conn) is .Some(p) { p.name.clone() } else { "" }
+        e.news.push(News { kind, path: path.clone(), from, size: o.entry.size })
+        hold(mut e, o.entry)
+        for h in o.entry.chunks { if e.have.contains(h) && e.stored.remove(h) { samebox.store.drop_piece(e.folder.root, h) } }
+        let _ = best(mut e, path)
+    }
+}
+
+priv fn wait_over(e: Engine, path: str, now: u64) -> bool {
+    match e.later.lookup(path) { .Some(t) => now >= t, .None => true }
+}
+
+priv fn progress(mut e: Engine, now: u64) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let batch: Vec<Offer> = []
+    let taken: Set<str> = Set.new()
+    let size: u64 = 0
+    let wants: Map<u64, Vec<str>> = Map.new()
+    let coming: Vec<str> = []
+    let queue = std.mem.take(mut e.coming)
+    let full = false
+    for i in 0..queue.len() {
+        let path = queue[i]
+        if full || batch.len() >= TURN || size >= TURN_SIZE { coming.push(path.clone()); continue }
+        let .Some(o) = best(mut e, path) else { let _ = e.later.remove(path); let _ = e.problems.remove(path); continue }
+        if o.entry.deleted { e.going.push(path.clone()); continue }
+        if e.folder.refused.contains(path) { offer(mut e, path, []); continue }
+        if !wait_over(e, path, now) { coming.push(path.clone()); continue }
+        let complete = true
+        for h in o.entry.chunks {
+            if e.have.contains(h) || e.stored.contains(h) { continue }
+            complete = false
+            if e.asked.contains(h) { continue }
+            let chosen: Option<(u64, u64)> = .None
+            for other in e.offers.lookup(path) ?? [] {
+                if !other.entry.chunks.contains(h) { continue }
+                let .Some(p) = e.peers.lookup(other.conn) else { continue }
+                if p.busy < WINDOW && (if chosen is .Some(c) { p.busy < c.1 } else { true }) { chosen = .Some((other.conn, p.busy)) }
+            }
+            let .Some(c) = chosen else { full = true; break }
+            e.asked.insert(h.clone(), c.0)
+            if e.peers.lookup(c.0) is .Some(p) { e.peers.insert(c.0, Peer { busy: p.busy + 1, ..p }) }
+            let list = wants.lookup(c.0) ?? []
+            list.push(h.clone())
+            wants.insert(c.0, list)
+        }
+        if !taken.insert(path.clone()) { continue }
+        if complete { size += o.entry.size; batch.push(o) }
+        coming.push(path.clone())
+    }
+    for path in e.coming { coming.push(path.clone()) }
+    e.coming = coming
+    let going: Vec<str> = []
+    for path in e.going {
+        let .Some(o) = best(mut e, path) else { continue }
+        if !o.entry.deleted { e.coming.push(path.clone()); continue }
+        if !taken.insert(path.clone()) { continue }
+        if batch.len() < TURN && wait_over(e, path, now) { batch.push(o) }
+        going.push(path.clone())
+    }
+    e.going = going
+    apply(mut e, batch, now)
+    for list in [true, false] {
+        let left: Vec<str> = []
+        for path in if list { e.coming } else { e.going } { if e.offers.contains(path) { left.push(path.clone()) } }
+        if list { e.coming = left } else { e.going = left }
+    }
+    for conn in wants.keys() { e.out.push(Out { conn, job: .Want { pieces: wants.lookup(conn) ?? [] } }) }
+    !batch.is_empty()
+}
+
+priv fn measure(mut e: Engine) {
+    e.left_files = e.folder.refused.len()
+    e.left_bytes = 0
+    for path in e.coming {
+        if e.folder.refused.contains(path) { continue }
+        let offers = e.offers.lookup(path) ?? []
+        if offers.is_empty() { continue }
+        e.left_files += 1
+        for (h, place) in samebox.store.places(offers[0].entry) { if !e.stored.contains(h) && !e.have.contains(h) { e.left_bytes += place.size } }
+    }
+    for path in e.going { if e.offers.contains(path) { e.left_files += 1 } }
+}
+
+pub fn tick(mut e: Engine, now: u64) -> bool needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    if !e.folder.again.is_empty() {
+        let shallow = e.folder.again.clone()
+        e.folder.again = Set.new()
+        e.notes = samebox.store.scan(mut e.folder, samebox.store.Scope { shallow, deep: Set.new() })?
+        tell_edits(mut e)
+    }
+    publish(mut e)?
+    let moved = progress(mut e, now)
+    publish(mut e)?
+    if e.coming.is_empty() && e.asked.is_empty() && !e.stored.is_empty() {
+        for h in e.stored.items_view() { samebox.store.drop_piece(e.folder.root, h) }
+        e.stored = Set.new()
+    }
+    if now >= e.next_tell {
+        e.next_tell = now + TELL
+        measure(mut e)
+        if (e.left_files, e.left_bytes) != e.told {
+            e.told = (e.left_files, e.left_bytes)
+            for conn in e.peers.keys() { e.out.push(Out { conn, job: .Left { files: e.left_files, bytes: e.left_bytes } }) }
+        }
+    }
+    moved
+}

@@ -1,0 +1,177 @@
+namespace samebox.app
+
+const SHOTS: [str; 19] = [
+    "first", "same", "syncing", "history", "conflict", "pair", "settings", "paused", "error"
+    "alone", "many", "create", "join", "linked", "stop", "key", "computer", "lost", "loading"
+]
+
+priv const NOW: i64 = 1_800_000_000
+
+fn sample_computer(id: str, name: str, online: bool) -> samebox.control.Computer {
+    samebox.control.Computer { id: id.clone(), name: name.clone(), address: "", online, seen: NOW - 7_300, left: 0 }
+}
+
+fn sample_box(id: str, name: str, state: str) -> samebox.control.Box {
+    samebox.control.Box {
+        id: id.clone(), name: name.clone(), path: "/home/sample/$name", state: state.clone(), detail: ""
+        files: 1_284, bytes: 18_240_000_000, history_bytes: 2_310_000_000, left_files: 0, left_bytes: 0, speed: 0
+        keep_days: 30, limit: 0, conflicts: [], problems: [], addresses: []
+        computers: [sample_computer("studio", "Studio", true)]
+    }
+}
+
+priv fn sample_event(id: u64, minutes: i64, kind: str, path: str, from: str) -> samebox.control.Event {
+    samebox.control.Event { id, at: NOW - minutes * 60, box: "work", kind: kind.clone(), path: path.clone(), from: from.clone(), size: 482_000 }
+}
+
+priv fn sample_version(path: str, hours: i64, size: u64, live: bool) -> samebox.control.Version {
+    samebox.control.Version { path: path.clone(), id: "$path$hours", at: NOW - hours * 3600, size, live }
+}
+
+fn sample(name: str) -> Model {
+    let m = Model { home: "/home/sample", now: NOW, link: .Ready, calm: true }
+    m.status.name = "MacBook"
+    m.status.device = "sample"
+    m.status.autostart = true
+    if name == "first" { return m }
+    m.status.boxes = [sample_box("work", "Work", "same"), sample_box("photos", "Photos", "same"), sample_box("notes", "Notes", "waiting")]
+    m.status.boxes[0].computers.push(sample_computer("thinkpad", "ThinkPad", false))
+    m.box = "work"
+    m.form.box_name = "Work"
+    m.events = [
+        sample_event(1, 1520, "connected", "", "ThinkPad"),
+        sample_event(2, 190, "deleted", "Drafts/outline-old.md", "Studio"),
+        sample_event(3, 131, "sent", "Contracts/lease-2027.pdf", "ThinkPad"),
+        sample_event(4, 122, "disconnected", "", "ThinkPad"),
+        sample_event(5, 41, "sent", "Plans/kitchen.sketch", "Studio"),
+        sample_event(6, 12, "received", "Website/header.svg", "Studio"),
+        sample_event(7, 12, "received", "Website/footer.svg", "Studio"),
+        sample_event(8, 11, "received", "Website/index.html", "Studio"),
+        sample_event(9, 2, "received", "Budget 2027.xlsx", "Studio"),
+    ]
+    match name {
+        "same" => {}
+        "syncing" => {
+            m.status.boxes[0].state = "syncing"
+            m.status.boxes[0].left_files = 3
+            m.status.boxes[0].left_bytes = 240_000_000
+            m.status.boxes[0].speed = 92_000_000
+            m.status.boxes[0].computers[0].left = 240_000_000
+            m.peak = 640_000_000
+        }
+        "history" => {
+            m.tab = .History
+            m.versions = .Some([
+                sample_version("Budget 2027.xlsx", 0, 84_000, true),
+                sample_version("Drafts/outline-old.md", 3, 12_400, false),
+                sample_version("Website/index.html", 5, 38_000, true),
+                sample_version("Contracts/lease-2026.pdf", 52, 1_940_000, false),
+                sample_version("Plans/kitchen.sketch", 80, 24_600_000, true),
+            ])
+        }
+        "conflict" => {
+            m.tab = .Conflicts
+            m.status.boxes[0].conflicts = [samebox.control.Clash { path: "Budget 2027 (conflict 7c1f09ab42de).xlsx", size: 81_600, at: NOW - 1560, other_size: 84_000, other_at: NOW - 240 }]
+        }
+        "pair" => {
+            m.sheet = .Pair
+            m.code = "k7qp-3m9x-tw4c"
+            m.until = NOW + 581
+        }
+        "settings" => {
+            m.tab = .Settings
+            m.status.boxes[0].addresses = ["100.64.0.2:47320"]
+        }
+        "paused" => m.status.boxes[0].state = "paused"
+        "alone" => {
+            m.status.boxes[0].state = "alone"
+            m.status.boxes[0].computers = []
+            m.events = []
+        }
+        "many" => {
+            m.status.boxes[0].name = "Every single photograph from the archive, sorted by year and place"
+            m.status.boxes[0].path = "/home/sample/Pictures/Archive/Every single photograph from the archive"
+            for i in 0..6u64 { m.status.boxes[0].computers.push(sample_computer("extra$i", "Workshop computer number $i", true)) }
+            for i in 0..20u64 { m.status.boxes.push(sample_box("more$i", "Project $i", "same")) }
+            m.events.push(sample_event(20, 0, "received", "Scans/A very long file name that nobody would ever type by hand but cameras do (final, really final).tiff", "Workshop computer number 1"))
+        }
+        "create" => {
+            m.sheet = .Create
+            m.form.folder = "~/Samebox"
+        }
+        "join" => {
+            m.sheet = .Join
+            m.form.code = "k7qp-3m9x-tw4c"
+            m.form.folder = "~/Samebox"
+            m.problem = "No computer answered to this code. Check it and try again."
+        }
+        "linked" => {
+            m.sheet = .Linked
+            m.linked = "Studio"
+        }
+        "stop" => m.sheet = .Forget
+        "key" => m.sheet = .Reset
+        "computer" => {
+            m.page = .Computer
+            m.form.computer = "MacBook"
+            m.toast = "outline-old.md is back."
+        }
+        "lost" => m.link = .Lost
+        "loading" => {
+            m.link = .Starting
+            m.status.device = ""
+        }
+        _ => {
+            m.status.boxes[0].state = "error"
+            m.status.boxes[0].detail = "The disk is full. Free some space and Samebox carries on by itself."
+        }
+    }
+    m
+}
+
+priv fn number(text: str, else_: f32) -> f32 { (std.num.parse_u64(text) ?? else_.to_u64()).to_f32() }
+
+fn shot(args: Vec<str>) -> u8 needs { ui.WindowHost, std.sys.Stdio } {
+    if args.len() < 3 || !SHOTS.to_vec().contains(args[1]) {
+        std.sys.Stdio.eprintln("samebox-app --shot NAME OUT.png [--dark] [--size WxH]\nnames: ${std.text.join(SHOTS.to_vec(), ", ")}")
+        return 2
+    }
+    let m = sample(args[1])
+    m.dark = args.contains("--dark")
+    let w: f32 = 940.0
+    let h: f32 = 640.0
+    for i in 3..args.len() {
+        if args[i] == "--size" && i + 1 < args.len() {
+            let parts = args[i + 1].split("x")
+            if parts.len() == 2 {
+                w = number(parts[0], w)
+                h = number(parts[1], h)
+            }
+        }
+    }
+    let theme: ui.tokens.Theme = if m.dark { .Dark } else { .Light }
+    let sh = ui.Window.open(w, h, "Samebox", theme, .Headless {})
+    defer sh.close()
+    if !sh.is_open() { return 2 }
+    let _ = sh.font(DISPLAY, display_family(), DISPLAY_WEIGHT)
+    let scene = ui.Scene.open<Msg>(512, w, h)
+    scene.prefer(.Instant)
+    for _ in 0..3u64 {
+        scene.invalidate()
+        let kind = scene.step_host_with(m, mut sh) { m, mut v =>
+            draw(m, mut v)
+            lights(mut v)
+        }
+        let _ = sh.present_offscreen(mut scene, kind, false)
+    }
+    if sh.screenshot(args[2]) { 0 } else { 1 }
+}
+
+priv fn lights(mut v: ui.View<Msg>) {
+    v.row("lights", ui.Box { w: .Hug, gap: 9.0, pad: ui.Insets { left: 9.0, top: 9.0 } }) { mut v =>
+        for hex in [0xFF5F57u32, 0xFEBC2E, 0x28C840] {
+            let st = v.style(ui.Style { bg: .Some(rgb(hex)), corners: .Circle })
+            v.rect("light$hex", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), style: st })
+        }
+    }
+}

@@ -1,0 +1,22 @@
+# Security
+
+## Report a problem
+
+Please use "Report a vulnerability" in the Security tab of this repository instead of a public issue.
+
+## What is protected
+
+- **Every connection is encrypted and authenticated.** Both computers prove that they know the key of the box, agree on fresh keys with X25519 for each connection, and encrypt with ChaCha20-Poly1305. Recording the traffic today does not help someone who steals the key later.
+- **Pairing codes** carry 60 random bits, work once and expire after ten minutes. Testing one guess costs 200,000 rounds of PBKDF2.
+- **Keys** are in the settings folder, which only your user can read. Samebox refuses to start if others can.
+- **Paths from other computers** are checked before use. They cannot leave the box or follow a link out of it. Names, dates, list sizes and file counts have limits, so a broken computer in your group does not take the others down with it. A hostile one can still be a nuisance: it has the key.
+- **Nothing is sent to anyone else.** No telemetry, no update check, no server.
+
+- **Releases** are built in public by GitHub from pinned tools. `gh attestation verify Samebox.dmg --repo MadebyLeopold/samebox` proves that a download came from there.
+
+## What is not
+
+- **A computer you added is trusted.** It can read, change and delete everything in that box. `samebox reset` locks it out of the future, but cannot take back what it already has.
+- **Files are not encrypted on your disk.** Use FileVault or LUKS.
+- **Someone on your network** can see that Samebox is running and how much it sends, and can disturb the connection. They cannot read or change anything.
+- **The cryptography has had no independent audit.** It uses Blood's standard library, and Blood is still young.

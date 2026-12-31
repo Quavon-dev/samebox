@@ -1,0 +1,95 @@
+namespace samebox.session
+
+test "pairing codes forgive case, spaces and look-alike letters, and bad ones are refused" {
+    assert new_code(Vec.filled<u8>(12, 9u8)) == "9999-9999-9999"
+    assert code_key("k7q0-1m9x-tw4c")? == code_key(" K7QO lM9X TW4C")?
+    assert code_key("k7q0-1m9x-tw4c")? != code_key("k7q0-1m9x-tw4d")?
+    assert (try code_key("short")).is_err()
+    assert (try code_key("9999-9999-999!")).is_err()
+}
+
+test "a beacon names many boxes, reveals no key and cannot be moved to another port" {
+    let keys: Vec<[u8; 32]> = []
+    for i in 0..100 { keys.push(array32(Vec.filled<u8>(32, i.to_u8()))) }
+    let shouts = beacons(keys, 47320, "0123456789abcdef", Vec.filled<u8>(8, 1u8))
+    assert shouts.len() == 3
+    let .Some(b) = read_beacon(shouts[0]) else { assert false; return }
+    assert b.port == 47320 && b.instance == "0123456789abcdef"
+    assert b.knows(keys[0]) && b.knows(keys[47]) && !b.knows(keys[48])
+    assert !shouts[0].contains(std.enc.hex_str(keys[0]))
+    let .Some(moved) = read_beacon(shouts[0].replace("47320", "47321")) else { assert false; return }
+    assert !moved.knows(keys[0])
+    for bad in ["", "samebox3 1 2", "samebox3 0 0123456789abcdef aa bb", "samebox3 99999 0123456789abcdef aa bb", "samebox3 1 short aa bb"] { assert read_beacon(bad) is .None }
+}
+
+test "a changed, reordered or repeated message is refused" {
+    let lane = Lane { key: array32(Vec.filled<u8>(32, 7u8)), count: 0 }
+    let frame = std.bytes.Bytes.into_vec(seal(lane, 'Q', "hello")?)
+    let (header, sealed) = (frame.view_of()[0..4].to_vec(), frame.view_of()[4..frame.len()].to_vec())
+    assert (std.text.from_utf8(unseal(lane, header, sealed)?) ?? "") == "Qhello"
+    assert (try unseal(Lane { count: 1, ..lane }, header, sealed)).is_err()
+    for i in 0..sealed.len() {
+        let changed = sealed.clone()
+        changed[i] ^= 1
+        assert (try unseal(lane, header, changed)).is_err()
+    }
+    header[3] ^= 1
+    assert (try unseal(lane, header, sealed)).is_err()
+}
+
+priv fn host(listener: std.os.Fd, keys: Vec<(str, [u8; 32])>) -> str needs { std.sys.Net, std.sys.Random, std.tasks.Tasks } {
+    try {
+        let fd = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move fd)
+        let (name, k) = answer(fd, keys)?
+        let got = recv(fd, mut k.recv)?
+        send(fd, mut k.send, 'R', got.view_of()[1..got.len()], 0)?
+        name
+    } catch { Refused { why } => why, _ => "failed" }
+}
+
+priv fn guest(at: std.sys.SocketAddr, key: [u8; 32]) -> str needs { std.sys.Net, std.sys.Random, std.tasks.Tasks } {
+    try {
+        let fd = std.sys.Net.connect(at, .None)?
+        defer std.sys.Net.close_quiet(move fd)
+        let k = call(fd, key)?
+        send(fd, mut k.send, 'Q', "hello", 0)?
+        std.text.from_utf8(recv(fd, mut k.recv)?) ?? "?"
+    } catch { Refused { why } => why, _ => "failed" }
+}
+
+priv fn meet(key: [u8; 32], keys: Vec<(str, [u8; 32])>) -> (str, str)
+    needs { std.sys.Net, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    let at = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, std.sys.Net.local_port(listener)?)
+    scope {
+        let hosting = fork { host(listener, keys) }
+        let got = guest(at, key)
+        (got, hosting.join_ok())
+    }
+}
+
+test "the right key finds its box and a wrong one learns nothing" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (one, two, three) = (array32(Vec.filled<u8>(32, 1u8)), array32(Vec.filled<u8>(32, 2u8)), array32(Vec.filled<u8>(32, 3u8)))
+        let known: Vec<(str, [u8; 32])> = [("one", one), ("two", two)]
+        assert meet(two, known)? == ("Rhello", "two")
+        assert meet(three, known)? == ("the other computer did not accept us", "a computer without a matching key tried to connect")
+    }
+}
+
+test "a recorded greeting is worthless on the next connection" {
+    let key = array32(Vec.filled<u8>(32, 1u8))
+    let public = Vec.filled<u8>(32, 5u8)
+    let old = hello(key, "join", public, Vec.filled<u8>(32, 6u8))
+    assert genuine(key, "join", old, Vec.filled<u8>(32, 6u8))
+    assert !genuine(key, "join", old, Vec.filled<u8>(32, 7u8))
+    assert !genuine(key, "host", old, Vec.filled<u8>(32, 6u8))
+}
+
+test "a code in any alphabet is refused politely and names cannot play tricks" {
+    assert (try code_key("éééééé")).is_err() && (try code_key("k7qp-3m9x-tw4\u{e9}")).is_err()
+    assert samebox.config.plain("Bo\u{202e}b\u{9b}31m\n") == "Bob31m" && samebox.config.plain("\u{2066}") == "computer"
+    assert samebox.config.plain("Zoë 🎁") == "Zoë 🎁"
+}

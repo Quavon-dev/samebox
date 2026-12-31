@@ -1,0 +1,216 @@
+namespace samebox.app
+
+fn status(boxes: Vec<str>) -> samebox.control.Reply {
+    let r = samebox.control.Reply.new()
+    r.device = "d"
+    r.name = "MacBook"
+    r.boxes = [sample_box(b, b, "same") for b in boxes]
+    r
+}
+
+fn ready(boxes: Vec<str>) -> Model {
+    let m = Model { home: "/home/sample", now: 100 }
+    receive(mut m, .Status, status(boxes))
+    m.acts = []
+    m
+}
+
+fn asked(m: Model) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in m.acts { if a is .Ask { ask, .. } { out.push("${ask.verb} ${ask.box} ${ask.path} ${ask.value}") } }
+    out
+}
+
+fn starts(m: Model) -> u64 {
+    let n: u64 = 0
+    for a in m.acts { if a is .Start { n += 1 } }
+    n
+}
+
+test "the first answer selects the first box and asks for its events" {
+    let m = Model {}
+    receive(mut m, .Status, status(["work", "photos"]))
+    assert m.link == .Ready
+    assert m.box == "work"
+    assert m.form.box_name == "work"
+    assert asked(m) == ["events work  0"]
+}
+
+test "a box that is gone gives way to one that is there" {
+    let m = ready(["work", "photos"])
+    m.sheet = .Forget
+    receive(mut m, .Status, status(["photos"]))
+    assert m.box == "photos"
+    assert m.sheet == .None
+    receive(mut m, .Status, status([]))
+    assert m.box == ""
+}
+
+test "a silent service is started once, then given up on, then retried" {
+    let m = Model { now: 100 }
+    unanswered(mut m, .Status)
+    assert m.link == .Starting
+    m.now = 109
+    unanswered(mut m, .Status)
+    assert m.link == .Starting
+    m.now = 110
+    unanswered(mut m, .Status)
+    assert m.link == .Lost
+    assert starts(m) == 1
+    m.acts = []
+    update(mut m, .Tick)
+    assert asked(m).is_empty()
+    update(mut m, .Retry)
+    assert m.link == .Starting
+    assert starts(m) == 1
+}
+
+test "the pairing sheet turns happy only for a computer that is new and online" {
+    let m = ready(["work"])
+    update(mut m, .Open { sheet: .Pair })
+    assert asked(m) == ["share work  "]
+    let code = samebox.control.Reply.new()
+    code.value = "k7qp-3m9x-tw4c"
+    code.until = 700
+    receive(mut m, .Share, move code)
+    receive(mut m, .Status, status(["work"]))
+    assert m.sheet == .Pair
+    let more = status(["work"])
+    more.boxes[0].computers.push(sample_computer("new", "ThinkPad", false))
+    receive(mut m, .Status, more.clone())
+    assert m.sheet == .Pair
+    more.boxes[0].computers[1].online = true
+    receive(mut m, .Status, move more)
+    assert m.sheet == .Linked
+    assert m.linked == "ThinkPad"
+    m.now = 103
+    update(mut m, .Tick)
+    assert m.sheet == .None
+}
+
+test "events are added once and in order" {
+    let m = ready(["work"])
+    let r = samebox.control.Reply.new()
+    r.events = [event(4, 1, "sent", "a", "Studio"), event(5, 2, "sent", "b", "Studio")]
+    receive(mut m, .Events, r.clone())
+    receive(mut m, .Events, r.clone())
+    assert m.events.len() == 2
+    update(mut m, .Tick)
+    assert asked(m).contains("events work  5")
+}
+
+test "history for an earlier search is dropped" {
+    let m = ready(["work"])
+    m.tab = .History
+    update(mut m, .Type { field: .Search, text: "tax" })
+    assert asked(m) == ["history work  tax"]
+    receive(mut m, .Versions { box: "work", search: "ta" }, samebox.control.Reply.new())
+    assert m.versions is .None
+    receive(mut m, .Versions { box: "work", search: "tax" }, samebox.control.Reply.new())
+    assert m.versions is .Some(_)
+}
+
+test "joining needs a folder and a whole code, and sends both once" {
+    let m = ready(["work"])
+    update(mut m, .Open { sheet: .Join })
+    m.form.code = "k7qp-3m9x"
+    update(mut m, .Submit)
+    assert m.problem == "The code has 12 letters and digits."
+    m.form.code = " K7QP-3M9X-TW4C "
+    m.form.address = "100.64.0.2:47320"
+    m.form.folder = "Samebox"
+    update(mut m, .Submit)
+    assert m.problem == "The folder must start with / or ~/."
+    m.form.folder = "~/Samebox"
+    update(mut m, .Submit)
+    update(mut m, .Submit)
+    assert asked(m) == ["join work /home/sample/Samebox k7qp-3m9x-tw4c 100.64.0.2:47320"]
+}
+
+test "a failure shows in the open sheet, or as a passing message" {
+    let m = ready(["work"])
+    let r = samebox.control.Reply.new()
+    r.error = "This folder is already a box."
+    update(mut m, .Open { sheet: .Create })
+    update(mut m, .Submit)
+    receive(mut m, .Create, r.clone())
+    assert m.problem == "This folder is already a box."
+    assert m.sheet == .Create
+    assert !m.busy
+    update(mut m, .Close)
+    receive(mut m, .Change { verb: "keep" }, move r)
+    assert m.toast == "This folder is already a box."
+    m.now += TOAST_SECONDS
+    update(mut m, .Tick)
+    assert m.toast == ""
+}
+
+test "restoring and resolving say what happened" {
+    let m = ready(["work"])
+    receive(mut m, .Restore { path: "Drafts/plan.md" }, samebox.control.Reply.new())
+    assert m.toast == "plan.md is back."
+    update(mut m, .Resolve { path: "a (conflict 0123456789ab).txt", keep: false })
+    assert asked(m).contains("resolve work a (conflict 0123456789ab).txt drop")
+    receive(mut m, .Resolve { path: "a (conflict 0123456789ab).txt" }, samebox.control.Reply.new())
+    assert m.toast == "Kept your choice of a.txt. The other one is in History."
+}
+
+test "progress is measured from the most that was left" {
+    let m = ready(["work"])
+    let r = status(["work"])
+    r.boxes[0].state = "syncing"
+    r.boxes[0].left_bytes = 400
+    receive(mut m, .Status, r.clone())
+    assert m.syncing()
+    assert m.progress(100) == 0.75
+    receive(mut m, .Status, status(["work"]))
+    assert m.peak == 0
+}
+
+test "pausing asks for the opposite of what is" {
+    let m = ready(["work"])
+    update(mut m, .Pause)
+    m.status.boxes[0].state = "paused"
+    update(mut m, .Pause)
+    update(mut m, .PauseAll)
+    assert asked(m) == ["pause work  ", "resume work  ", "pause   "]
+}
+
+test "a new key keeps the box in view and asks for the other computers again" {
+    let m = ready(["work", "photos"])
+    m.sheet = .Reset
+    submit(mut m)
+    assert asked(m).contains("reset work  ")
+    let r = samebox.control.Reply.new()
+    r.value = "work2"
+    receive(mut m, .Change { verb: "keep" }, samebox.control.Reply.new())
+    assert m.box == "work" && m.sheet == .Reset
+    receive(mut m, .Change { verb: "reset" }, r)
+    assert m.box == "work2" && m.sheet == .None && m.toast.contains("Add your other computers again")
+    receive(mut m, .Status, status(["work2", "photos"]))
+    assert m.box == "work2"
+}
+
+fn told(m: Model) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in m.acts { match a { .Tell { title, .. } => out.push(title.clone()), .Badge { count } => out.push("$count"), _ => {} } }
+    out
+}
+
+test "a new conflict is announced once, an old one is only counted" {
+    let m = Model { now: 100 }
+    let r = status(["work"])
+    let clash = samebox.control.Clash { path: "plans/a (conflict 0123456789ab).txt", size: 1, at: 1, other_size: 1, other_at: 1 }
+    r.boxes[0].conflicts = [clash.clone()]
+    receive(mut m, .Status, r.clone())
+    assert told(m) == ["1"]
+    m.acts = []
+    r.boxes[0].conflicts = [clash.clone(), samebox.control.Clash { path: "b (conflict 0123456789ab).txt", ..clash }]
+    receive(mut m, .Status, r.clone())
+    receive(mut m, .Status, r.clone())
+    assert told(m) == ["2", "Two versions of b.txt"]
+    m.acts = []
+    r.boxes[0].conflicts = []
+    receive(mut m, .Status, r)
+    assert told(m) == ["0"]
+}

@@ -1,0 +1,87 @@
+# Help
+
+The commands below need `samebox` in your terminal. The install command puts it there. If you used the disk image, it is `/Applications/Samebox.app/Contents/MacOS/samebox`.
+
+## The computers do not find each other
+
+Run `samebox doctor` on both. The usual reasons:
+
+- **They are on different networks.** Guest Wi-Fi often keeps devices apart. Use the same network, or [an address](#reach-a-computer-outside-your-network).
+- **macOS blocks the local network.** Open System Settings, Privacy & Security, Local Network, and switch Samebox on. If you started it from a terminal, the terminal needs the switch.
+- **A firewall is in the way.** Samebox uses TCP port 47320 for files and UDP port 47321 to find other computers.
+- **The code is old.** It works once and for ten minutes. Make a new one.
+
+## Reach a computer outside your network
+
+Samebox has no servers, so it cannot connect two homes by itself. A private network such as Tailscale or WireGuard can. Take the address your other computer has there and add it in the window under Settings, or:
+
+```sh
+samebox address Work 100.64.0.2
+```
+
+When joining for the first time: `samebox join ~/Work 100.64.0.2` or fill in the address below the code in the window. You can also forward TCP port 47320 on your router; nobody gets in without the key, but they can see that something answers.
+
+## A computer that is always on
+
+Your computers must be on at the same time to become the same. One that is always on, such as a small server, a NAS or an old laptop, solves that: the others meet through it.
+
+On a Linux server, install Samebox, join the box and run `samebox autostart on`. To keep it running while you are logged out, also run `loginctl enable-linger`.
+
+With Docker, download the archive for your processor from the releases next to the [Dockerfile](../Dockerfile), then:
+
+```sh
+docker build -t samebox .
+docker run -d --name samebox --restart unless-stopped --network host -v samebox-files:/box -v samebox-state:/state samebox
+docker exec -it samebox samebox join /box
+```
+
+`--network host` lets it find your other computers by itself. Without it, publish TCP port 47320 and give the server's address when joining.
+
+## Leave files out
+
+Put a text file called `.sameboxignore` into the folder, one rule per line. The file itself is synced, so the rules are the same everywhere.
+
+```
+node_modules/
+*.log
+/build
+drafts/*.tmp
+```
+
+A rule with a slash at the end is for folders only. A rule with a slash elsewhere starts at the top of the box. `*` stands for any text and `?` for one character. `.DS_Store`, `Thumbs.db`, `desktop.ini`, half-finished downloads and lock files of office programs are always left out. Up to 1000 rules and 64 KB count.
+
+## What is not synced
+
+- Links (symbolic links), empty folders, and names with control characters or a backslash.
+- File owners, tags and comments. The time of the last change and whether a file can be run are kept. A file only you can read stays that way on the other computers.
+- On a Mac, two names that differ only in capital letters cannot live in one folder. The first one stays, and the window and `samebox status` tell you about the second.
+
+## Which disks work?
+
+Any disk that supports hard links and private permissions: APFS, Mac OS Extended, ext4, Btrfs, XFS, ZFS. FAT and exFAT sticks do not. A new version is written completely before it replaces the old one, so there must be room for a second copy of the largest file.
+
+## Where do old versions go?
+
+Into the hidden folder `.samebox/history` inside the box, on each computer that received the change. They are removed after 90 days; change that in Settings or with `samebox keep Work 30`. Versions you replace yourself, on your own computer, are not kept there, but the other computers keep them.
+
+## macOS says it cannot check Samebox
+
+The disk image is not notarised by Apple yet, so macOS stops it on the first start. The install command from the README avoids this. Otherwise open the app once, then go to System Settings, Privacy & Security, and press *Open Anyway*.
+
+## Stop using a box, or Samebox
+
+`samebox forget Work`, or *Stop using this box* in Settings. Every file stays. To forget the history too, delete the hidden folder `.samebox` in it afterwards.
+
+To remove Samebox:
+
+```sh
+samebox autostart off
+samebox stop
+rm -f ~/.local/bin/samebox ~/.local/bin/samebox-app
+```
+
+Then delete `Samebox.app`, or `~/.local/share/samebox` and `~/.local/share/applications/samebox.desktop` on Linux. Settings are in `~/Library/Application Support/samebox` on a Mac and in `~/.local/state/samebox` on Linux.
+
+## A computer was lost or stolen
+
+It has the files and the key. On one of your remaining computers run `samebox reset Work`, or *Make a new key* in Settings. On each of the others stop using the box (`samebox forget Work`), then join the same folder again with a new code; nothing is copied twice. The lost one is locked out of everything that happens from then on.

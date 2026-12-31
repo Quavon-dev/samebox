@@ -1,0 +1,66 @@
+namespace samebox.control
+
+pub const VERSION: str = "1.0.0"
+
+@derive(std.Json)
+pub struct Computer { pub id: str, pub name: str, pub address: str, pub online: bool, pub seen: i64, pub left: u64 }
+
+@derive(std.Json)
+pub struct Clash { pub path: str, pub size: u64, pub at: i64, pub other_size: u64, pub other_at: i64 }
+
+@derive(std.Json)
+pub struct Box {
+    pub id: str,
+    pub name: str,
+    pub path: str,
+    pub state: str,
+    pub detail: str,
+    pub files: u64,
+    pub bytes: u64,
+    pub history_bytes: u64,
+    pub left_files: u64,
+    pub left_bytes: u64,
+    pub speed: u64,
+    pub keep_days: u64,
+    pub limit: u64,
+    pub conflicts: Vec<Clash>,
+    pub problems: Vec<str>,
+    pub addresses: Vec<str>,
+    pub computers: Vec<Computer>,
+}
+
+@derive(std.Json)
+pub struct Event { pub id: u64, pub at: i64, pub box: str, pub kind: str, pub path: str, pub from: str, pub size: u64 }
+
+@derive(std.Json)
+pub struct Version { pub path: str, pub id: str, pub at: i64, pub size: u64, pub live: bool }
+
+@derive(std.Json)
+pub struct Ask { pub verb: str, pub box: str, pub path: str, pub value: str }
+
+@derive(std.Json)
+pub struct Reply {
+    pub error: str,
+    pub value: str,
+    pub until: i64,
+    pub name: str,
+    pub device: str,
+    pub autostart: bool,
+    pub paused: bool,
+    pub boxes: Vec<Box>,
+    pub events: Vec<Event>,
+    pub versions: Vec<Version>,
+}
+
+pub fn Reply.new() -> Reply {
+    Reply { error: "", value: "", until: 0, name: "", device: "", autostart: false, paused: false, boxes: [], events: [], versions: [] }
+}
+
+pub fn send(socket: str, ask: Ask) -> Reply needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Unix.connect(socket)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, "${std.json.encode(ask)}\n")?
+    let got = std.bytes.Bytes.new()
+    while !(got.len() > 0 && got.view_of()[got.len() - 1] == '\n') { if std.sys.Net.recv_upto(fd, mut got, 1_048_576)? == 0 { break } }
+    try { std.json.decode<Reply>(got.to_str()?)? } catch { std.json.Bad { .. } | std.Malformed { .. } => fail std.sys.io(.Invalid, socket) }
+}
