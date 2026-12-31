@@ -373,6 +373,7 @@ pub fn main() -> u8 {
             std.os.Errno { .. } => "no random numbers",
         }
         for c in all { let _ = try c.run(["stop"]) }
+        if !why.is_empty() { for c in all { let log: Option<str> = try std.sys.Fs.read_text("${c.home()}/service.log"); if !(log ?? "").is_empty() { std.sys.Stdio.eprintln("${c.name}: ${log ?? ""}") } } }
         if !why.is_empty() { std.sys.Stdio.eprintln("failed: $why"); return 1 }
         say("all good")
         0

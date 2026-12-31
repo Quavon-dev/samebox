@@ -26,9 +26,23 @@ jobs:
           blood build --release samebox.cli.main -o dist/samebox.exe
           dist/samebox.exe --version
       - if: always()
-        run: blood build --release samebox.app.main -o dist/samebox-app.exe
+        run: |
+          blood build --release samebox.app.main -o dist/samebox-app.exe || true
+          mkdir vendor
+          cp -r "$(cygpath "$LOCALAPPDATA")"/blood/cache/v1/pkgs/e4e07d* vendor/desktop
+          sed -i 's|"film"|"film", "vendor/desktop"|' workspace.blood
+          sed -i 's|name: "ui.desktop", source: .Blood|name: "ui.desktop"|' app/package.blood
+          blood pkg lock | tail -3
+          blood build --release samebox.app.main -o dist/samebox-app.exe
       - if: always()
-        run: for part in state control system session world node service engine cli app; do echo "== $part"; blood test samebox.$part --engine native 2>&1 | grep -v "^  pass\|native$" | tail -60; done
+        run: |
+          bad=0
+          for part in state control system session world node service engine cli app; do
+            echo "== $part"
+            blood test samebox.$part --engine native > part.log 2>&1 || bad=1
+            grep -v "^  pass\|native$" part.log | cut -c1-600 | tail -60 || true
+          done
+          exit $bad
       - if: always()
         run: |
           blood build samebox.tools.e2e.main -o dist/e2e.exe
