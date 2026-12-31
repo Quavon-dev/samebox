@@ -32,6 +32,10 @@ Each computer calls out on the local network every five seconds, and every secon
 
 A pairing code has 60 random bits. Both computers stretch it into a temporary key, prove to each other that they know it, and the first one hands over the real key of the box through the encrypted connection. The code is then used up.
 
+## Sending once
+
+`samebox send` makes a code like the one for pairing, but stretches it into a different key, so it cannot open a box. The other computer finds the sender by that code and gets a list of names and sizes. It checks every name, collects the files in a hidden folder and compares each with its SHA-256 fingerprint. Only when all have arrived do they appear in the folder you chose. A name that is taken gets a number. After a broken connection the transfer carries on where it stopped.
+
 ## How it is tested
 
 Blood passes the disk, the clock, the network and randomness into a function as things it needs. The tests replace the disk with a simulated one that can fail any write, forget everything that was not made permanent and cut the power.
@@ -53,6 +57,7 @@ This runs 3,000 stories of three computers. In each, files are edited, renamed, 
 | `core/engine.blood` | decides what to fetch, replace and announce |
 | `core/session.blood` | pairing and encryption |
 | `core/node.blood` | one connection between two computers |
+| `core/parcel.blood` | sending files once |
 | `core/world.blood`, `core/service.blood` | boxes, computers and the background service |
 | `cli/`, `app/` | the command and the window |
 | `tools/` | end-to-end test, benchmark and packager |

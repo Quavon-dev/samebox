@@ -41,6 +41,10 @@ pub fn Computer.join(c: Computer, code: str, host: str) needs { std.sys.Process 
     if !(out.status is .Code { code: 0 }) { fail Broken { why: "join on ${c.name}: ${out.stderr}${out.stdout}" } }
 }
 
+pub fn Computer.get(c: Computer, code: str, into: str, host: str) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    typing(c, code, if host.is_empty() { ["get", into.clone()] } else { ["get", into.clone(), host.clone()] })?
+}
+
 pub fn Computer.join_refused(c: Computer, code: str, host: str, with: str) needs { std.sys.Process } fails { std.sys.IoError, Broken } {
     let out = typing(c, code, ["join", c.folder(), host.clone()])?
     if out.status is .Code { code: 0 } || !out.stderr.contains(with) { fail Broken { why: "join on ${c.name} should say \"$with\" but said: ${out.stderr}${out.stdout}" } }

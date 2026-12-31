@@ -21,6 +21,12 @@ samebox address Work 100.64.0.2
 
 When joining for the first time: `samebox join ~/Work 100.64.0.2` or fill in the address below the code in the window. You can also forward TCP port 47320 on your router; nobody gets in without the key, but they can see that something answers.
 
+## Send something once
+
+`samebox send FILE` shows a code. On the other computer `samebox get` asks for it and puts the files in Downloads. `samebox get FOLDER` puts them elsewhere; in the container, for example, `samebox get /box/Inbox`. If the computers do not find each other, add the sender's address: `samebox get FOLDER HOST`.
+
+Ctrl-C on either side stops it. After a crash, run `samebox get` again with the same code within ten minutes and it carries on. What an interrupted transfer left behind is removed after an hour.
+
 ## A computer that is always on
 
 Your computers must be on at the same time to become the same. One that is always on, such as a small server, a NAS or an old laptop, solves that: the others meet through it.

@@ -6,7 +6,7 @@ You need [Blood 0.0.28](https://blood-lang.org). Before you send a change:
 
 ```sh
 blood check
-for part in state session world node service engine cli app; do blood test samebox.$part --engine native; done
+for part in state session world node parcel service engine cli app; do blood test samebox.$part --engine native; done
 blood test samebox.engine -k "no version is lost" --engine native --release --seeds 0:3000
 ```
 

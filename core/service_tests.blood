@@ -37,7 +37,22 @@ test "a question without the right password is not answered" {
         let world = samebox.world.World.new(samebox.world.Facts { home: "/h", user: "/u", search: 1, unit: "", pass: "right" }, samebox.config.Config { device: "aaaaaaaaaaaaaaaa", name: "me", boxes: [] }, "5555555555555555")
         let w = std.sync.Shared.new_mutex<samebox.world.World>(move world)
         defer std.sync.Shared.release_mutex(move w)
-        for pass in ["", "wrong", "right "] { assert reply_to(w, std.json.encode(samebox.control.Ask { verb: "events", box: "", path: "", value: "0", pass: pass.clone() })).error == "not allowed" }
-        assert reply_to(w, std.json.encode(samebox.control.Ask { verb: "events", box: "", path: "", value: "0", pass: "right" })).error.is_empty()
+        let errands = std.sync.Channel.new<samebox.parcel.Errand>(1)
+        defer std.sync.Channel.release(move errands)
+        for pass in ["", "wrong", "right "] { assert reply_to(w, errands, std.json.encode(samebox.control.Ask { verb: "events", box: "", path: "", value: "0", pass: pass.clone() })).error == "not allowed" }
+        assert reply_to(w, errands, std.json.encode(samebox.control.Ask { verb: "events", box: "", path: "", value: "0", pass: "right" })).error.is_empty()
+    }
+}
+
+test "a folder is recognised by what it is, not by how it is spelled" {
+    provide { std.sys.Host } {
+        let base = std.r#test.TempDir.with_prefix("samebox")?
+        defer { let _ = try base.close() }
+        let root = base.path().clone()
+        std.sys.Fs.make_dir_all("$root/home/inner")?
+        std.sys.Fs.make_dir_all("$root/other")?
+        std.sys.Fs.symlink("$root/home", "$root/alias")?
+        assert same_folder("$root/alias", "$root/home") && !same_folder("$root/other", "$root/home") && !same_folder("$root/none", "$root/none")
+        assert within("$root/alias/inner", "$root/home") && !within("$root/other", "$root/home")
     }
 }

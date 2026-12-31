@@ -147,6 +147,13 @@ $ samebox history Work budget
 $ samebox restore Work "Budget 2027.xlsx"
 ```
 
+To hand something over once, without a shared folder:
+
+```console
+$ samebox send ~/Movies/holiday.mov
+$ samebox get                      # on the other computer, then type the code
+```
+
 `samebox help` lists the rest. On a server or NAS, use the terminal alone or [the container](docs/help.md#a-computer-that-is-always-on).
 
 ## Why is it written in Blood?

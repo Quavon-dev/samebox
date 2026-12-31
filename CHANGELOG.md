@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Send files or folders once to another computer on your network with `samebox send` and `samebox get`, without sharing a box
+
 ## 1.0.0
 
 The first release.

@@ -1,0 +1,181 @@
+namespace samebox.parcel
+
+priv fn file(path: str) -> Item { Item { path: path.clone(), size: 1, modified: 0, exec: false, private: false, folder: false } }
+
+priv fn folder(path: str) -> Item { Item { size: 0, folder: true, ..file(path) } }
+
+test "a code for sending is not a code for a box" {
+    let code = "k7qp-3m9x-tw4c"
+    assert key(code)? == key(" K7QP 3M9X TW4C")?
+    assert key(code)? != samebox.session.code_key(code)?
+}
+
+test "an offer cannot reach outside its folder or contradict itself" {
+    assert acceptable([folder("a"), file("a/b"), file("c")])
+    for path in ["../x", "/etc/passwd", "a/../../x", "", ".", ".samebox", "x/.samebox/y", "a\\b", "a\nb"] { assert !acceptable([folder("a"), folder("x"), file(path)]) }
+    assert !acceptable([]) && !acceptable([file("a"), file("a")]) && !acceptable([file("a/b")]) && !acceptable([file("a"), file("a/b")])
+    assert !acceptable([Item { size: 5, ..folder("a") }]) && !acceptable([Item { size: 1 << 60, ..file("a") }])
+}
+
+test "a taken name gets a number before its ending" {
+    assert numbered("a.txt", 1) == "a.txt" && numbered("a.txt", 2) == "a 2.txt" && numbered("Trip", 3) == "Trip 3" && numbered(".env", 2) == ".env 2"
+}
+
+test "an offer nobody fetched expires, one that is moving does not" {
+    let x = samebox.world.World.new(samebox.world.Facts { home: "/h", user: "/u", search: 1, unit: "" }, samebox.config.Config { device: "aaaaaaaaaaaaaaaa", name: "me", boxes: [] }, "5555555555555555")
+    for (id, until) in [(1u64, 100i64), (2u64, std.i64.MAX)] {
+        x.parcels.insert(id, samebox.world.Parcel { key: [0u8; 32], until, device: "", load: Load { items: [], sources: [], links: 0 } })
+        list(mut x, samebox.control.Transfer { id, sending: true, state: "waiting", name: "n" })
+    }
+    expire(mut x, 99)
+    assert x.parcels.len() == 2
+    expire(mut x, 100)
+    assert x.parcels.len() == 1 && x.parcels.contains(2)
+    assert (x.transfers.lookup(1) ?? return).state == "failed" && (x.transfers.lookup(2) ?? return).state == "waiting"
+    assert cancel(mut x, 2) && !cancel(mut x, 2) && x.parcels.is_empty()
+}
+
+priv fn world() -> samebox.world.World {
+    samebox.world.World.new(samebox.world.Facts { home: "/h", user: "/u", search: 1, unit: "" }, samebox.config.Config { device: "aaaaaaaaaaaaaaaa", name: "me", boxes: [] }, "5555555555555555")
+}
+
+priv fn stands(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, turn: u64) -> bool { let ok: Option<()> = try current(w, 1, turn); ok is .Some(_) }
+
+priv fn deadline(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>) -> i64 { w.with_mutex { mut x => if x.parcels.get_view(1) is .Some(p) { p.until } else { 0 } } }
+
+test "an old connection cannot end a newer one, and only one computer gets the files" {
+    let x = world()
+    x.parcels.insert(1, samebox.world.Parcel { key: [0u8; 32], until: 100, device: "", load: Load { items: [], sources: [], links: 0 } })
+    list(mut x, samebox.control.Transfer { id: 1, sending: true, state: "moving", name: "n" })
+    let w = std.sync.Shared.new_mutex<samebox.world.World>(move x)
+    defer std.sync.Shared.release_mutex(move w)
+    let them = samebox.node.Hello { instance: "6666666666666666", device: "bbbbbbbbbbbbbbbb", name: "b", port: 1, addresses: [], version: "" }
+    assert (try claim(w, 1, samebox.node.Hello { instance: "5555555555555555", ..them.clone() })).is_err()
+    let old = claim(w, 1, them) catch { Aside { .. } => { assert false; return } }
+    let new = claim(w, 1, them) catch { Aside { .. } => { assert false; return } }
+    assert (try claim(w, 1, samebox.node.Hello { device: "cccccccccccccccc", ..them.clone() })).is_err()
+    assert !stands(w, old.turn) && stands(w, new.turn)
+    let_go(w, 1, old.turn, 1000)
+    assert deadline(w) == std.i64.MAX
+    let_go(w, 1, new.turn, 1000)
+    assert deadline(w) == 1000 + CODE_TIME
+    assert w.with_mutex { mut y => cancel(mut y, 1) }
+    assert !stands(w, new.turn)
+}
+
+test "leftovers go away, but not while they are in use nor when their disk is unplugged" {
+    provide { std.sys.Host } {
+        let base = std.r#test.TempDir.with_prefix("samebox")?
+        defer { let _ = try base.close() }
+        let home = base.path().clone()
+        std.sys.Fs.make_dir_all("$home/parcels")?
+        for name in ["old", "busy", "new"] {
+            std.sys.Fs.make_dir_all("$home/.samebox-$name.partial")?
+            std.sys.write_text("$home/parcels/$name", std.json.encode(Note { path: "$home/.samebox-$name.partial" }))?
+        }
+        std.sys.Fs.make_dir_all("$home/precious")?
+        std.sys.write_text("$home/parcels/wrong", std.json.encode(Note { path: "$home/precious" }))?
+        std.sys.write_text("$home/parcels/away", std.json.encode(Note { path: "$home/unplugged/.samebox-x.partial" }))?
+        let past = std.time.Timestamp { ns: std.sys.Clock.wall().ns - 7_200_000_000_000 }
+        for name in ["old", "busy", "wrong", "away"] { std.sys.Fs.set_times("$home/parcels/$name", .Omit, .At(past))? }
+        let x = world()
+        x.facts.home = home.clone()
+        let _ = x.receiving.insert("busy")
+        let w = std.sync.Shared.new_mutex<samebox.world.World>(move x)
+        defer std.sync.Shared.release_mutex(move w)
+        tidy(w)
+        assert !std.sys.Fs.exists("$home/.samebox-old.partial")? && !std.sys.Fs.exists("$home/parcels/old")?
+        assert std.sys.Fs.exists("$home/.samebox-busy.partial")? && std.sys.Fs.exists("$home/.samebox-new.partial")?
+        assert std.sys.Fs.lstat("$home/parcels/busy")?.modified.ns > past.ns
+        assert std.sys.Fs.exists("$home/precious")? && std.sys.Fs.exists("$home/parcels/away")?
+    }
+}
+
+priv fn staged(root: str) -> Vec<Item> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let items = [folder("Trip"), file("Trip/a"), file("note.txt")].to_vec()
+    std.sys.Fs.make_dir_all("$root/in")?
+    std.sys.Fs.create_dir_mode("$root/s", 0o700)?
+    std.sys.write_text("$root/s/1", "a")?
+    std.sys.write_text("$root/s/2", "n")?
+    std.sys.write_text("$root/s/list", std.json.encode(items))?
+    items
+}
+
+test "a crash while unpacking is finished later without the sender" {
+    provide { std.sys.Host } {
+        for stage in 0..3 {
+            let base = std.r#test.TempDir.with_prefix("samebox")?
+            defer { let _ = try base.close() }
+            let root = base.path().clone()
+            let items = staged(root)?
+            if stage == 1 {
+                std.sys.Fs.make_dir_all("$root/s/tree/Trip")?
+                std.sys.Fs.rename("$root/s/1", "$root/s/tree/Trip/a")?
+            }
+            if stage == 2 {
+                build("$root/s", items)?
+                let _ = settle("$root/s/tree/Trip", "$root/in", "Trip", true)?
+            }
+            let again = kept("$root/s")
+            assert again.len() == 3
+            build("$root/s", again)?
+            let _ = put("$root/s", "$root/in", again)?
+            assert std.sys.Fs.read_text("$root/in/Trip/a")? == "a" && std.sys.Fs.read_text("$root/in/note.txt")? == "n"
+            assert std.sys.Fs.list("$root/in")?.len() == 2
+        }
+    }
+}
+
+test "a transfer that is being put in place can no longer be cancelled, a cancelled one is not put in place" {
+    let x = world()
+    for id in 1..3 { list(mut x, samebox.control.Transfer { id, sending: false, state: "moving", name: "n" }) }
+    let w = std.sync.Shared.new_mutex<samebox.world.World>(move x)
+    defer std.sync.Shared.release_mutex(move w)
+    begin_placing(w, 1, [file("a")]) catch { Stop { .. } => { assert false } }
+    assert !(w.with_mutex { mut y => cancel(mut y, 1) }) && w.with_mutex { mut y => cancel(mut y, 2) }
+    assert (try begin_placing(w, 2, [file("a")])).is_err()
+}
+
+priv fn boast(listener: std.os.Fd) -> bool needs { std.sys.Net, std.sys.Random, std.tasks.Tasks } {
+    try {
+        let fd = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move fd)
+        samebox.session.answer(fd, [("one", [7u8; 32])])?
+        let size = std.bytes.Bytes.new()
+        size.push_u32_le(1_000_000)
+        std.sys.Net.send(fd, size)?
+        samebox.session.await_message(fd)?
+        true
+    } catch { _ => false }
+}
+
+priv fn brush_off(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, at: std.sys.SocketAddr) -> (bool, u64)
+    needs { std.sys.Net, std.sys.Random, std.sys.Clock, std.tasks.Tasks } {
+    try {
+        let fd = std.sys.Net.connect(at, .None)?
+        defer std.sys.Net.close_quiet(move fd)
+        let k = samebox.session.call(fd, [7u8; 32])?
+        let began = std.sys.Clock.now()
+        let got: Option<Vec<u8>> = try hear(w, 1, 0, fd, mut k, SMALL)
+        (got is .None, std.sys.Clock.now() - began)
+    } catch { _ => (false, 0) }
+}
+
+test "a message that is too big for its moment is refused before it is read" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let x = world()
+        list(mut x, samebox.control.Transfer { id: 1, sending: false, state: "moving", name: "n" })
+        let w = std.sync.Shared.new_mutex<samebox.world.World>(move x)
+        defer std.sync.Shared.release_mutex(move w)
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let at = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, std.sys.Net.local_port(listener)?)
+        let (refused, took) = scope {
+            let peer = fork { boast(listener) }
+            let out = brush_off(w, at)
+            peer.join_ok()
+            out
+        }
+        assert refused && took < 5_000_000_000
+    }
+}

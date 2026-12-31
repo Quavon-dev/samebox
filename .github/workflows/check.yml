@@ -29,7 +29,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: sh .github/blood.sh
       - run: blood check
-      - run: for part in state control system session world node service engine cli; do blood test samebox.$part --engine native; done
+      - run: for part in state control system session world node parcel service engine cli; do blood test samebox.$part --engine native; done
       - if: runner.os == 'macOS'
         run: blood test samebox.app --engine native
       - run: blood test samebox.engine -k "no version is lost" --engine native --release --seeds 0:2000

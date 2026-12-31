@@ -98,15 +98,18 @@ pub fn store(home: str, config: Config) needs { std.sys.Fs } fails { std.sys.IoE
     std.sys.Fs.rename(staged, "$home/config.json")?
 }
 
-pub fn plain(name: str) -> str {
+pub fn plain(name: str) -> str { let text = short(name, 60); if text.is_empty() { "computer" } else { text } }
+
+pub fn sentence(text: str) -> str { let said = short(text, 300); if said.is_empty() { "the other computer stopped" } else { said } }
+
+priv fn short(name: str, most: u64) -> str {
     let out = std.bytes.Bytes.new()
     let cut = name.trim()
-    let (at, end): (u64, u64) = (0, cut.floor_char_boundary(std.num.min(60, cut.len())))
+    let (at, end): (u64, u64) = (0, cut.floor_char_boundary(std.num.min(most, cut.len())))
     while at < end {
         let trick = samebox.state.trick_at(cut, at)
         if trick == 0 { out.push_byte(cut.byte(at)) }
         at += std.num.max(trick, 1)
     }
-    let text = out.to_str() ?? ""
-    if text.is_empty() { "computer" } else { text }
+    out.to_str() ?? ""
 }
