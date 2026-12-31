@@ -291,7 +291,7 @@ priv fn give(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, gifts: std
     let paths = try { std.json.decode<Vec<str>>(text)? } catch { std.json.Bad { .. } => fail No { why: "that request makes no sense" } }
     if paths.is_empty() { fail No { why: "choose a file or folder to send" } }
     for p in paths { if !samebox.config.is_full(p) { fail No { why: "give the full path of a file or folder" } } }
-    let items = samedrop.quick.items(paths, { n => samebox.state.left_out(n) }) catch { samedrop.quick.Broken { why } => fail No { why }, _ => ? }
+    let items = samebeam.quick.items(paths, { n => samebox.state.left_out(n) }) catch { samebeam.quick.Broken { why } => fail No { why }, _ => ? }
     let bytes: u64 = 0
     for i in items { bytes = bytes.saturating_add(i.size) }
     let name = std.path.file_name_in(std.path.host_flavor(), paths[0]) ?? "Files"
@@ -883,7 +883,7 @@ priv fn open_door(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.
 }
 
 pub fn run(home: str)
-    needs { samebox.air.Radio, objc.BlockRuntime, samedrop.mdns.Ether, samedrop.radio.Radio, std.sys.Poll, std.sys.FsSys, std.os.Libc, std.sys.Unix, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks }
+    needs { samebox.air.Radio, objc.BlockRuntime, samebeam.mdns.Ether, samebeam.radio.Radio, std.sys.Poll, std.sys.FsSys, std.os.Libc, std.sys.Unix, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks }
     fails { Stopped, std.sys.IoError, std.os.Errno, samebox.config.Bad } {
     samebox.config.prepare(home)?
     let .Some(lock) = samebox.config.own("$home/service")? else { fail Stopped { why: "samebox is already running" } }

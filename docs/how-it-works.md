@@ -40,7 +40,7 @@ Macs can do this without a shared network. From making the code until the files 
 
 ### Nearby
 
-Android phones and computers find each other with Quick Share, which Samebox speaks through its library [`drop/`](../drop). A device that can receive announces itself with multicast DNS. The two agree on keys (UKEY2, P-256) and encrypt with AES-256 and HMAC-SHA256. The four digits come from those keys, so they match if nobody sits in between. Four digits could be hit by trying again and again, so after a few connections that led to no question a receiver makes that device wait, for up to a minute. All devices together get at most 24 such connections in a minute and 150 in an hour. And a sender waits at most a minute for the answer. A sender tells the names and sizes first, because the other side shows them with its question, but sends nothing from the files until the person has confirmed that both sides show the same digits. Everything arrives in the same hidden folder as other transfers and is put in place at the end without replacing anything. Names that Samebox uses itself are changed.
+Android phones and computers find each other with Quick Share, which Samebox speaks through its library [`beam/`](../beam). A device that can receive announces itself with multicast DNS. The two agree on keys (UKEY2, P-256) and encrypt with AES-256 and HMAC-SHA256. The four digits come from those keys, so they match if nobody sits in between. Four digits could be hit by trying again and again, so after a few connections that led to no question a receiver makes that device wait, for up to a minute. All devices together get at most 24 such connections in a minute and 150 in an hour. And a sender waits at most a minute for the answer. A sender tells the names and sizes first, because the other side shows them with its question, but sends nothing from the files until the person has confirmed that both sides show the same digits. Everything arrives in the same hidden folder as other transfers and is put in place at the end without replacing anything. Names that Samebox uses itself are changed.
 
 Only one question can be open at a time. After each "no" that device has to wait: 5 seconds, then 20, up to 5 minutes. The others only wait too when several devices were refused in the last minutes, or more than 20 offers in the last hour.
 
@@ -75,7 +75,7 @@ This runs 3,000 stories of three computers. In each, files are edited, renamed, 
 | `core/air.blood` | direct Wi-Fi between Macs |
 | `core/phone.blood`, `core/page.blood`, `core/qr.blood` | sending with a phone: the service, its page and the QR code |
 | `core/near.blood` | devices nearby |
-| `drop/` | Samedrop, the library that speaks Quick Share and AirDrop |
+| `beam/` | Samebeam, the library that speaks Quick Share and AirDrop |
 | `core/world.blood`, `core/service.blood` | boxes, computers and the background service |
 | `cli/`, `app/` | the command and the window |
 | `tools/` | end-to-end test, benchmark and packager |

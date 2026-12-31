@@ -1,4 +1,4 @@
-namespace samedrop.wake
+namespace samebeam.wake
 
 fn signal(noise: [u8]) -> str { "2cfefc128e0142${"00".repeat(9)}${std.enc.hex_str(noise)}" }
 
@@ -31,7 +31,7 @@ pub fn phones(seconds: i64, going: () -> bool) -> bool needs { std.sys.Process, 
     let cmd = std.sys.command("powershell.exe")
     let noise: Vec<u8> = (try std.sys.Random.bytes(10)).ok() ?? { return false }
     cmd.args = ["-NoProfile", "-NonInteractive", "-Command", script(signal(noise), seconds)]
-    match samedrop.ask.run(cmd, (seconds + 15).to_u64(), going) { .Done { it } => it.status is .Code { code: 0 }, .Stopped => true, .Failed => false }
+    match samebeam.ask.run(cmd, (seconds + 15).to_u64(), going) { .Done { it } => it.status is .Code { code: 0 }, .Stopped => true, .Failed => false }
 }
 
 test "the signal is the one that Android listens for" {

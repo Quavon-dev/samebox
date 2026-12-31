@@ -5,9 +5,9 @@ Bug reports with the output of `samebox doctor` help the most. For a bigger chan
 You need [Blood 0.0.28](https://blood-lang.org). Before you send a change:
 
 ```sh
-blood check core/ drop/ cli/ app/ tools/ film/
-for file in drop/aes.blood drop/apple.blood drop/archive.blood drop/cert.blood drop/ask.blood drop/code.blood drop/plist.blood drop/quick.blood drop/wake.blood drop/wire.blood drop/words.blood core/*_tests.blood cli/*_tests.blood app/*_tests.blood; do blood test $file --engine native; done
-blood test "samedrop.guard.nobody can try connections until the four digits fit" "samedrop.mdns.an offer that is written can be read, and broken packets are refused" "samedrop.mdns.an offer ends on time" --engine native
+blood check core/ beam/ cli/ app/ tools/ film/
+for file in beam/aes.blood beam/apple.blood beam/archive.blood beam/cert.blood beam/ask.blood beam/code.blood beam/plist.blood beam/quick.blood beam/wake.blood beam/wire.blood beam/words.blood core/*_tests.blood cli/*_tests.blood app/*_tests.blood; do blood test $file --engine native; done
+blood test "samebeam.guard.nobody can try connections until the four digits fit" "samebeam.mdns.an offer that is written can be read, and broken packets are refused" "samebeam.mdns.an offer ends on time" --engine native
 blood test samebox.engine -k "no version is lost" --engine native --release --seeds 0:3000
 ```
 

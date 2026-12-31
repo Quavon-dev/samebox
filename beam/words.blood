@@ -1,4 +1,4 @@
-namespace samedrop.words
+namespace samebeam.words
 
 priv fn among(u: u32, spans: Vec<(u32, u32)>) -> bool { for (from, to) in spans { if u >= from && u <= to { return true } }; false }
 

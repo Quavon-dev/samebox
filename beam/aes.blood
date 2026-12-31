@@ -1,4 +1,4 @@
-namespace samedrop.aes
+namespace samebeam.aes
 
 pub struct Bad {}
 

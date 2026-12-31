@@ -1,4 +1,4 @@
-namespace samedrop.code
+namespace samebeam.code
 
 pub struct Met { pub name: str, pub kind: u8, pub scanned: bool }
 
@@ -6,7 +6,7 @@ priv fn part(key: [u8], what: str) -> Vec<u8> { std.crypto.hkdf_sha256_expand(st
 
 pub fn fresh() -> Vec<u8> needs { std.sys.Random } fails { std.os.Errno } {
     let point = std.bytes.Bytes.new()
-    tls.p256_public(samedrop.cert.secret()?, mut point)
+    tls.p256_public(samebeam.cert.secret()?, mut point)
     let out: Vec<u8> = [0, 0, 2 + point.view_of()[64] % 2]
     out.push_bytes(point.view_of()[1..33])
     out
@@ -25,7 +25,7 @@ priv fn info(txt: [u8]) -> Option<Vec<u8>> {
     .None
 }
 
-pub fn who(txt: [u8]) -> (str, u8) { let b = info(txt) ?? []; (samedrop.quick.named(b), if b.is_empty() { 0 } else { (b[0] >> 1) & 7 }) }
+pub fn who(txt: [u8]) -> (str, u8) { let b = info(txt) ?? []; (samebeam.quick.named(b), if b.is_empty() { 0 } else { (b[0] >> 1) & 7 }) }
 
 pub fn met(key: [u8], txt: [u8]) -> Option<Met> {
     let b = info(txt)?
@@ -119,7 +119,7 @@ test "a phone that scanned the code is recognised, with its name open or hidden"
         let token = part(key, "advertisingContext")
         let sealed = std.bytes.Bytes.new()
         std.crypto.aes_gcm_seal(part(key, "encryptionKey"), Vec.filled(12, 9u8), token, "S20+", mut sealed)?
-        let open = samedrop.quick.about("S20+", 3, Vec.filled(16, 1u8))
+        let open = samebeam.quick.about("S20+", 3, Vec.filled(16, 1u8))
         let shut: Vec<u8> = [18]
         shut.push_bytes(Vec.filled(16, 1u8))
         let secret = Vec.filled(12, 9u8)

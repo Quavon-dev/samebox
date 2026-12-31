@@ -1,4 +1,4 @@
-namespace samedrop.ask
+namespace samebeam.ask
 
 priv fn coded(s: str) -> str { "[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${std.enc.base64_str(s, .Standard)}'))" }
 

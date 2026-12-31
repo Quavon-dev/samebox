@@ -2,8 +2,8 @@ namespace samebox.near
 
 priv fn at(host: u8, port: u16) -> std.sys.SocketAddr { std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([10, 0, 0, host]), port) }
 
-priv fn found(name: str, called: str, host: u8, port: u16) -> samedrop.mdns.Found needs { std.sys.Random } fails { std.os.Errno } {
-    samedrop.mdns.Found { name: name.clone(), at: at(host, port), notes: samedrop.quick.sign(called, 1)?.1 }
+priv fn found(name: str, called: str, host: u8, port: u16) -> samebeam.mdns.Found needs { std.sys.Random } fails { std.os.Errno } {
+    samebeam.mdns.Found { name: name.clone(), at: at(host, port), notes: samebeam.quick.sign(called, 1)?.1 }
 }
 
 test "devices are listed once, keep their name, and leave when they go quiet" {
@@ -11,7 +11,7 @@ test "devices are listed once, keep their name, and leave when they go quiet" {
         let s = State { own: "me" }
         note(mut s, [found("a", "Phone", 2, 1)?, found("a", "Phone", 3, 1)?, found("me", "This computer", 4, 1)?], 100)
         assert s.spots.len() == 1 && s.spots[0].at.len() == 2 && s.spots[0].name == "Phone" && s.spots[0].kind == 1
-        note(mut s, [samedrop.mdns.Found { name: "a", at: at(2, 9), notes: [] }], 105)
+        note(mut s, [samebeam.mdns.Found { name: "a", at: at(2, 9), notes: [] }], 105)
         assert s.spots.len() == 1 && s.spots[0].name == "Phone" && s.spots[0].at == [at(2, 9)]
         note(mut s, [], 116)
         assert shown(s, 105).len() == 1 && shown(s, 116).is_empty() && s.spots.len() == 1

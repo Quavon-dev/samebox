@@ -1,4 +1,4 @@
-namespace samedrop.archive
+namespace samebeam.archive
 
 priv const BLOCK: u64 = 4_194_304
 
