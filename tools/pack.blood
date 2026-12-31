@@ -19,7 +19,7 @@ priv fn fresh(path: str) needs { std.sys.Fs } fails { std.sys.IoError, Failed } 
 
 priv fn facts() -> str {
     let pairs: Vec<(str, str)> = [
-        ("CFBundleIdentifier", "app.samebox"), ("CFBundleName", "Samebox"), ("CFBundleDisplayName", "Samebox"), ("CFBundleExecutable", "samebox-app"),
+        ("CFBundleIdentifier", "de.quavon.samebox"), ("CFBundleName", "Samebox"), ("CFBundleDisplayName", "Samebox"), ("CFBundleExecutable", "samebox-app"),
         ("CFBundleIconFile", "samebox"), ("CFBundlePackageType", "APPL"), ("CFBundleShortVersionString", samebox.control.VERSION), ("CFBundleVersion", samebox.control.VERSION),
         ("LSMinimumSystemVersion", "15.0"), ("LSApplicationCategoryType", "public.app-category.productivity"),
         ("NSLocalNetworkUsageDescription", "Samebox looks for your other computers on this network and sends your files straight to them."),

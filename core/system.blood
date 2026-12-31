@@ -1,6 +1,6 @@
 namespace samebox.system
 
-priv const LABEL: str = "app.samebox.service"
+priv const LABEL: str = "de.quavon.samebox.service"
 
 pub fn unit() -> str needs { std.sys.Env } {
     if std.os.target() is .MacOs { return "${samebox.config.user_home()}/Library/LaunchAgents/$LABEL.plist" }
