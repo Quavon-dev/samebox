@@ -3,7 +3,7 @@ namespace samebox.session
 priv const MAX_FRAME: u64 = 67108864
 priv const PIECE: u64 = 131072
 priv const HELLO: u64 = 64
-priv const SEND_BUFFER: i32 = 4_194_304
+priv const SEND_BUFFER: i32 = 1_048_576
 pub const PATIENCE: i64 = 20
 pub const LONG_PATIENCE: i64 = 160
 priv const ALPHABET: str = "0123456789abcdefghjkmnpqrstvwxyz"
@@ -147,7 +147,7 @@ priv fn glue(one: [u8], two: [u8], three: [u8]) -> Vec<u8> {
 }
 
 priv fn widen(fd: std.os.Fd) needs { std.os.Libc } {
-    if !(std.os.target() is .Windows) { return }
+    if !samebox.config.windows() { return }
     let _: Option<()> = try std.os.set_option(fd, std.os.SOL_SOCKET, std.os.SO_SNDBUF, SEND_BUFFER)
 }
 

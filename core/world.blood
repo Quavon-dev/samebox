@@ -1,6 +1,6 @@
 namespace samebox.world
 
-priv const EVENTS: u64 = 500
+pub const EVENTS: u64 = 500
 priv const FORGOTTEN: i64 = 5_184_000
 pub const BOXES: u64 = 32
 priv const MEMBERS: u64 = 64

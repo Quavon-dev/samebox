@@ -349,7 +349,7 @@ priv fn accept_from(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, all
     for at in all {
         try { return samebox.node.take(w, at, key)? } catch {
             samebox.session.Refused { why: said } => why = if said.ends_with("did not accept us") { "the other computer did not accept that code; codes work once and for 10 minutes" } else { said },
-            std.sys.IoError { kind, .. } => why = "cannot reach ${at.text()}: ${kind.message()}",
+            std.sys.IoError { kind, .. } => why = "cannot reach ${at.text()}: ${kind.message()}${if kind is .TimedOut { ". A firewall on the other computer may block Samebox" } else { "" }}",
             std.tasks.Timeout {} => why = "the other computer stopped answering",
             std.os.Errno { code } => fail std.os.Errno { code },
         }
@@ -364,7 +364,7 @@ priv fn seek(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, key: [u8; 
     defer w.with_mutex { mut x => x.seeking.retain { k => k != key }; let _ = x.sought.remove(name) }
     let until = std.sys.Clock.now() + PATIENCE
     let tried: u64 = 0
-    let why = "no computer with that code answered. Check the code, and that both computers are on the same network; otherwise add the other one's address"
+    let why = "no computer with that code answered. Check the code, and that both computers are on the same network; otherwise add the other one's address${if samebox.config.windows() { ". If Windows asks about the network, allow Samebox and try again" } else { "" }}"
     while std.sys.Clock.now() < until {
         let found = w.with_mutex { mut x => x.sought.lookup(name) ?? [] }
         for i in tried..found.len() {

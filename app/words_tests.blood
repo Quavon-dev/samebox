@@ -7,7 +7,7 @@ fn event(id: u64, at: i64, kind: str, path: str, from: str) -> samebox.control.E
 test "sizes are short and round down" {
     assert size(0) == "0 B"
     assert size(999) == "999 B"
-    assert size(1000) == "1 KB"
+    assert size(1000) == "1 kB"
     assert size(240_000_000) == "240 MB"
     assert size(1_250_000_000) == "1.2 GB"
     assert size(18_000_000_000) == "18 GB"
@@ -85,6 +85,28 @@ test "events close together become one sentence, newest first" {
     assert out[1].detail == "one.jpg, two.jpg"
     assert out[2].text == "Studio connected"
     assert lines(events, "b").is_empty()
+}
+
+test "a bundle of sent files counts with all its files" {
+    let bundle = samebox.control.Event { size: 0, ..event(1, 100, "sent", "1305 files", "") }
+    let events: Vec<samebox.control.Event> = [bundle.clone(), event(2, 101, "sent", "a/note.txt", ""), event(3, 102, "sent", "a/list.txt", "")]
+    assert lines(events, "a")[0].text == "1,307 files went to the other computer"
+    assert lines(events, "a")[0].detail.is_empty()
+    assert lines([bundle], "a")[0].text == "1,305 files went to the other computer"
+    let folder = samebox.control.Event { size: 0, ..event(4, 103, "sent", "Tax files", "") }
+    assert lines([folder], "a")[0].text == "Tax files went to the other computer"
+}
+
+test "a full log does not claim to know how many files arrived" {
+    let events: Vec<samebox.control.Event> = [event(i, 100, "received", "$i.txt", "Studio") for i in 0..samebox.world.EVENTS]
+    let out = lines(events, "a")
+    assert out[0].text == "Many files arrived from Studio" && out[0].detail == "499.txt, 498.txt and more"
+    events[0].box = "b"
+    assert lines(events, "a")[0].text == "Many files arrived from Studio"
+    events[0].at = -500
+    assert lines(events, "a")[0].text == "499 files arrived from Studio"
+    let _ = events.remove(0)?
+    assert lines(events, "a")[0].text == "499 files arrived from Studio"
 }
 
 test "long names keep their ending" {
