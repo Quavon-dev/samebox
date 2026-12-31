@@ -33,13 +33,13 @@ test "a question ends once, by an answer, by time or when it is taken back" {
     provide { std.sys.Host } {
         let x = world()
         for (id, state, yes, over, ends, pause) in [(1u64, "asking", false, false, "asking", false), (2, "asking", true, false, "moving", false), (3, "asking", true, true, "moving", false), (4, "cancelled", true, false, "cancelled", true), (5, "asking", false, true, "cancelled", true)] {
-            x.near = State { asking: id }
+            x.near = State { asking: id, asker: 7 }
             x.transfers.insert(id, samebox.control.Transfer { id, sending: false, state: state.clone(), name: "" })
             if yes { let _ = x.near.accepted.insert(id) }
             let said = settle(mut x, id, over)
             assert x.transfers.get_view(id) is .Some(t) && t.state == ends
             assert (said is .None) == (ends == "asking") && (said ?? false) == (ends == "moving")
-            assert (x.near.asking == 0) == (ends != "asking") && (x.near.quiet > 0) == pause && x.near.quiet <= ticks() + SHY
+            assert (x.near.asking == 0) == (ends != "asking") && x.near.shy.contains(7) == pause && x.near.quiet <= ticks()
         }
     }
 }
@@ -72,5 +72,75 @@ test "a clock that is set back does not keep the question from the screen" {
         assert open(w, 1) && !open(w, 2)
         w.with_mutex { mut y => y.near.window = ticks() }
         assert !open(w, 1)
+    }
+}
+
+test "one device that keeps trying does not shut out the others" {
+    let s = State {}
+    let (pest, all) = (0u64, 0u64)
+    for now in 1000..1060i64 { for _ in 0..50 { if admit(mut s, 1, now) { pest += 1 } } }
+    assert pest < 12 && admit(mut s, 2, 1059)
+    for now in 2000..2060i64 { for who in 0..500u32 { if admit(mut s, who, now) { all += 1 } } }
+    assert all == TRIES && s.guards.len() <= CALLERS
+    for now in 2060..5000i64 { for who in 0..64u32 { if admit(mut s, who, now) { all += 1 } } }
+    assert all <= HOURLY + TRIES
+    for now in 9000..9100i64 { assert admit(mut s, 3, now); heard(mut s, 3) }
+    for (who, times) in [(1u32, 4u64), (2, 1), (3, 1)] { for _ in 0..times { s.asker = who; pause(mut s, false, 15000) } }
+    assert s.shy.lookup(1) is .Some(it) && it.quiet == 15080 && s.quiet == 15020
+    s.asker = 1
+    pause(mut s, false, 19000)
+    assert s.quiet == 19000 && s.shy.len() == 1
+    for who in 0..25u32 { s.asker = who; s.shy = Map.new(); pause(mut s, false, 30000) }
+    assert s.quiet == 30000 + SHY
+}
+
+test "what cannot be put in place by itself is kept together" {
+    provide { std.sys.Host } {
+        if samebox.config.windows() { return }
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let (staging, into) = ("${t.path()}/staging", "${t.path()}/into")
+        for d in ["$staging/in/dir", into.clone()] { std.sys.Fs.make_dir_all(d)? }
+        let long = "x".repeat(240)
+        std.sys.Fs.write("$staging/in/a", std.bytes.of_str("a"))?
+        std.sys.Fs.write("$staging/in/$long.y", std.bytes.of_str("b"))?
+        for turn in 1..1000u64 { std.sys.Fs.write("$into/${samebox.parcel.numbered("$long.y", turn)}", [])? }
+        let to = place(staging, into)?
+        assert to == (if std.sys.Fs.exists("$into/a")? { into.clone() } else { "$into/Received" })
+        assert std.sys.Fs.read_text("$into/Received/$long.y")? == "b"
+        assert std.sys.Fs.exists("$into/a")? || std.sys.Fs.exists("$into/Received/a")?
+    }
+}
+
+test "files that arrived but cannot be put in place are kept, and the message says where" {
+    provide { std.sys.Host } {
+        if samebox.config.windows() { return }
+        for count in 1..3 {
+            let names = ["a", "b"][0..count]
+            let t = std.r#test.TempDir.new()?
+            defer std.r#test.TempDir.close_quiet(move t)
+            let (staging, into, notes) = ("${t.path()}/.samebox-00.partial", "${t.path()}/into", "${t.path()}/notes")
+            samebox.parcel.open_staging(notes, "$notes/n", staging)?
+            std.sys.Fs.make_dir_all("$staging/in")?
+            for n in names { std.sys.Fs.write("$staging/in/$n", std.bytes.of_str(n))? }
+            std.sys.Fs.write(into, [])?
+            let why = ""
+            put_away("$notes/n", staging, into) catch { samebox.parcel.Stop { why: said, .. } => { why = said; "" } }
+            assert why.starts_with("the files arrived and are in $staging/in. The reason: ")
+            samebox.parcel.drop_note("$notes/n")
+            for n in names { assert std.sys.Fs.read_text("$staging/in/$n")? == n }
+        }
+    }
+}
+
+test "when only a part could be put in place, the message says so" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        std.sys.Fs.write("${t.path()}/note", [])?
+        assert samebox.parcel.rescue("${t.path()}/note", t.path(), 2, "full").why == "only a part was put in place; the rest is in ${t.path()}. The reason: full"
+        assert !std.sys.Fs.exists("${t.path()}/note")?
+        assert samebox.parcel.rescue("${t.path()}/note", "${t.path()}/gone", 2, "full").why == "full"
+        assert samebox.parcel.rescue("${t.path()}/note", "${t.path()}/unplugged/in", 2, "full").why == "the files arrived and are in ${t.path()}/unplugged/in. Move them within an hour. The reason: full"
     }
 }

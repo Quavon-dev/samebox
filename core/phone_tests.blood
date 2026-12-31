@@ -65,3 +65,28 @@ test "a code belongs to one phone and its newest tab, which change one thing at 
         assert heard(w, 'C', 1, 2, "").contains("did not understand") && heard(w, 'C', 1, 2, "").contains("did not understand")
     }
 }
+
+test "photos that arrived but cannot be put in place are kept" {
+    provide { std.sys.Host } {
+        if samebox.config.windows() { return }
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let (staging, into, notes) = ("${t.path()}/.samebox-00.partial", "${t.path()}/into", "${t.path()}/notes")
+        samebox.parcel.open_staging(notes, "$notes/n", staging)?
+        std.sys.Fs.write("$staging/0", std.bytes.of_str("x"))?
+        std.sys.Fs.write(into, [])?
+        let items = named([Given { name: "a.jpg", size: 1, modified: 5 }])
+        let why = ""
+        put_away("$notes/n", samebox.world.Visit { key: [1u8; 32], until: 0, sending: false, into: into.clone(), place: staging.clone(), items, got: [1] }) catch { samebox.parcel.Stop { why: said, .. } => { why = said; "" } }
+        assert why.starts_with("the files arrived and are in $staging/tree. The reason: ")
+        samebox.parcel.drop_note("$notes/n")
+        assert std.sys.Fs.read_text("$staging/tree/a.jpg")? == "x"
+        samebox.parcel.open_staging(notes, "$notes/m", "$staging-2")?
+        std.sys.Fs.make_dir_all("$staging-2/0")?
+        std.sys.Fs.write("$staging-2/1", std.bytes.of_str("y"))?
+        let two = named([Given { name: "a.jpg", size: 1, modified: 5 }, Given { name: "b.jpg", size: 1, modified: 5 }])
+        put_away("$notes/m", samebox.world.Visit { key: [1u8; 32], until: 0, sending: false, into, place: "$staging-2", items: two, got: [1, 1] }) catch { samebox.parcel.Stop { why: said, .. } => { why = said; "" } }
+        assert why.starts_with("the files arrived and are in $staging-2. ") && !std.sys.Fs.exists("$notes/m")?
+        assert std.sys.Fs.read_text("$staging-2/1")? == "y"
+    }
+}

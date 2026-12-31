@@ -423,6 +423,23 @@ priv fn keep(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64, b
     std.bytes.of_str(std.json.encode(Position { at: end }))
 }
 
+fn put_away(note: str, v: samebox.world.Visit) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { samebox.parcel.Stop } {
+    let tree = "${v.place}/tree"
+    let why = try {
+        for n in 0..v.items.len() {
+            let fd = samebox.parcel.open_part("${v.place}/$n")?
+            defer std.sys.Fs.close_quiet(move fd)
+            let _ = try std.sys.set_file_mode(fd, 0o644)
+            let _ = try std.sys.Fs.set_times_fd(fd, .Omit, .At(std.time.Timestamp { ns: v.items[n].modified }))
+            std.sys.Fs.sync(fd, .Ordered) catch { std.sys.IoError { kind, .. } => fail samebox.parcel.disk(v.items[n].path, kind) }
+        }
+        samebox.parcel.build(v.place, v.items)?
+        return samebox.parcel.put(v.place, v.into, v.items)?
+    } catch { samebox.parcel.Stop { why, .. } => why, std.sys.IoError { path, kind } => samebox.parcel.disk(path, kind).why }
+    let ready = std.sys.Fs.exists("${v.place}/ready") ?? false
+    fail samebox.parcel.rescue(note, if ready { tree } else { v.place.clone() }, if ready { v.items.len() } else { 0 }, why)
+}
+
 priv fn finish(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64)
     needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { samebox.parcel.Stop, std.sys.IoError, Ended, Wait } {
     let v = seen(w, id)?
@@ -434,15 +451,11 @@ priv fn finish(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64)
         t.state = "placing"
         x.transfers.insert(id, t)
     }
-    for n in 0..v.items.len() {
-        let fd = samebox.parcel.open_part("${v.place}/$n")?
-        defer std.sys.Fs.close_quiet(move fd)
-        let _ = try std.sys.set_file_mode(fd, 0o644)
-        let _ = try std.sys.Fs.set_times_fd(fd, .Omit, .At(std.time.Timestamp { ns: v.items[n].modified }))
-        std.sys.Fs.sync(fd, .Ordered) catch { std.sys.IoError { kind, .. } => fail samebox.parcel.disk(v.items[n].path, kind) }
-    }
-    samebox.parcel.build(v.place, v.items)?
-    let to = samebox.parcel.put(v.place, v.into, v.items)?
+    let name = samebox.parcel.note_name(v.key, v.into)
+    let to = put_away("${w.with_mutex { mut x => x.facts.home.clone() }}/parcels/$name", v) catch { err => {
+        w.with_mutex { mut x => alter(mut x, id) { mut v => v.place = "" }; let _ = x.receiving.remove(name) }
+        fail err
+    } }
     let _ = samebox.parcel.update(w, id) { mut t => t.state = "done"; t.moved = t.bytes; t.path = to.clone() }
     clear(w, v)
 }
