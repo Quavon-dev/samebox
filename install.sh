@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+{
 
 from="${SAMEBOX_FROM:-https://github.com/Quavon-dev/samebox/releases/latest/download}"
 bin="$HOME/.local/bin"
@@ -15,8 +16,18 @@ case "$(uname -s)-$(uname -m)" in
 esac
 if [ "$(uname -s)" = Darwin ] && [ "$(sw_vers -productVersion | cut -d. -f1)" -lt 15 ]; then fail "needs macOS 15 or newer"; fi
 
+running=
+target=
+finish() {
+  trap : HUP INT TERM
+  [ -z "$target" ] || [ -e "$target" ] || [ ! -e "$target.old" ] || mv "$target.old" "$target" || say "Your previous version is in $target.old" >&2
+  [ -z "$running" ] || for app in "$target/$inside" "$bin/samebox"; do [ -x "$app" ] && "$app" status >/dev/null && break; done || true
+  [ -z "$target" ] || [ ! -e "$target" ] || rm -rf "$target.old" || true
+  rm -rf "$work" ${target:+"$target.new"}
+}
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+trap finish EXIT
+trap 'exit 1' HUP INT TERM
 say "Downloading Samebox..."
 curl -fsSL "$from/$name" -o "$work/$name" || fail "cannot download $from/$name"
 curl -fsSL "$from/SHA256SUMS" -o "$work/SHA256SUMS" || fail "cannot download the checksums"
@@ -30,29 +41,37 @@ version="$("$new" --version 2>/dev/null | cut -d' ' -f2)"
 [ -n "$version" ] || fail "this build does not run here; it needs macOS 15, or Linux with glibc 2.34 or newer"
 
 mkdir -p "$bin"
-case "$("$new" stop 2>/dev/null)" in *stopped*) running=yes ;; *) running= ;; esac
-
-swap() {
-  if [ ! -e "$2" ] || mv "$2" "$work/old"; then
-    mv "$1" "$2" && return
-    if [ -e "$work/old" ]; then rm -rf "$2"; mv "$work/old" "$2" || true; fi
-  fi
-  [ -z "$running" ] || "$bin/samebox" status >/dev/null || true
-  fail "cannot write to $2"
-}
-
 if [ "$(uname -s)" = Darwin ]; then
   apps=/Applications
   [ -w "$apps" ] || apps="$HOME/Applications"
   apps="${SAMEBOX_APPS:-$apps}"
+  inside=Contents/MacOS/samebox
+  target="$apps/Samebox.app"
+else
+  share="${XDG_DATA_HOME:-$HOME/.local/share}"
+  inside=samebox
+  target="$share/samebox"
+fi
+running=yes
+case "$("$new" stop 2>/dev/null)" in *stopped*) ;; *) running= ;; esac
+
+swap() {
+  rm -rf "$target.new" && mv "$1" "$target.new" || fail "cannot write to $target"
+  if [ -e "$target" ]; then
+    rm -rf "$target.old" || fail "please delete $target.old and try again"
+    mv "$target" "$target.old" || fail "cannot replace $target"
+  fi
+  mv "$target.new" "$target" || fail "cannot write to $target"
+}
+
+if [ "$(uname -s)" = Darwin ]; then
   mkdir -p "$apps"
-  swap "$work/Samebox.app" "$apps/Samebox.app"
+  swap "$work/Samebox.app"
   ln -sf "$apps/Samebox.app/Contents/MacOS/samebox" "$bin/samebox"
   open="open $apps/Samebox.app"
 else
-  share="${XDG_DATA_HOME:-$HOME/.local/share}"
   mkdir -p "$share/applications"
-  swap "$work/samebox" "$share/samebox"
+  swap "$work/samebox"
   ln -sf "$share/samebox/samebox" "$bin/samebox"
   ln -sf "$share/samebox/samebox-app" "$bin/samebox-app"
   printf '[Desktop Entry]\nType=Application\nName=Samebox\nComment=The same folder on all your computers\nExec="%s"\nIcon=%s\nCategories=Utility;FileTools;\nTerminal=false\n' "$share/samebox/samebox-app" "$share/samebox/icon.png" > "$share/applications/samebox.desktop"
@@ -60,9 +79,10 @@ else
   "$share/samebox/samebox-app" --shot 2>&1 | grep -q names: || open="not on this system; it needs a desktop and glibc 2.38 or newer"
 fi
 
-[ -z "$running" ] || "$bin/samebox" status >/dev/null || true
 say "Samebox $version is ready."
 say ""
 say "  Window     $open"
 say "  Terminal   samebox share ~/Samebox"
 case ":$PATH:" in *":$bin:"*) ;; *) say ""; say "Add $bin to your PATH to use the samebox command." ;; esac
+
+}
