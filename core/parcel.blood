@@ -154,7 +154,7 @@ priv fn hear(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64, t
     fails { std.sys.IoError, std.tasks.Timeout, samebox.session.Refused, Stop, Aside } {
     let began = std.sys.Clock.now()
     loop {
-        let header = samebox.session.await_message(fd)?
+        let header = samebox.session.await_message(fd, if turn == 0 { samebox.session.PATIENCE } else { samebox.session.LONG_PATIENCE })?
         if samebox.session.length(header) > most + 16 { fail bad() }
         let lane = k.recv.clone()
         let (message, after) = with_timeout(std.time.seconds(if most == OFFER { 300 } else { 60 })) {
@@ -303,6 +303,7 @@ pub fn serve(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std.os
         Stop { why, disk: ours } => {
             let _: Option<()> = try say(fd, mut k, 'X', farewell(Stop { why: why.clone(), disk: ours }))
             w.with_mutex { mut x => give_up(mut x, id, p.turn, why) }
+            samebox.session.hang_up(fd)
         }
         Aside { .. } => {}
         _ => let_go(w, id, p.turn, wall()),
@@ -526,7 +527,7 @@ priv fn collect(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std
 }
 
 priv fn visit(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, at: std.sys.SocketAddr, e: Errand, staging: str, mut whole: Vec<Item>)
-    needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.tasks.Tasks }
+    needs { std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.tasks.Tasks }
     fails { std.sys.IoError, std.tasks.Timeout, std.os.Errno, samebox.session.Refused, Stop, Aside } {
     let fd = std.sys.Net.connect(at, .Some(std.os.Timespec { sec: 5, nsec: 0 }))?
     defer std.sys.Net.close_quiet(move fd)
@@ -537,10 +538,19 @@ priv fn visit(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, at: std.s
     }
 }
 
+priv fn decline(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, at: std.sys.SocketAddr, e: Errand, why: str)
+    needs { std.os.Libc, std.sys.Net, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout, std.os.Errno, samebox.session.Refused } {
+    let fd = std.sys.Net.connect(at, .Some(std.os.Timespec { sec: 5, nsec: 0 }))?
+    defer std.sys.Net.close_quiet(move fd)
+    let (_, k) = greet(w, fd, with_timeout(std.time.seconds(DOORSTEP)) { samebox.session.call(fd, e.key)? })?
+    say(fd, mut k, 'X', why)?
+    samebox.session.hang_up(fd)
+}
+
 priv fn moving(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64) -> bool { w.with_mutex { mut x => if x.transfers.get_view(id) is .Some(t) { t.state == "moving" } else { false } } }
 
 priv fn chase(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, e: Errand, staging: str, move whole: Vec<Item>) -> Vec<Item>
-    needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.tasks.Tasks } fails { Stop } {
+    needs { std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.tasks.Tasks } fails { Stop } {
     let name = std.enc.hex_str(e.key)
     w.with_mutex { mut x => x.seeking.push(e.key) }
     defer w.with_mutex { mut x => x.seeking.retain { k => k != e.key }; let _ = x.sought.remove(name) }
@@ -553,7 +563,11 @@ priv fn chase(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, e: Errand
         for address in addresses { for at in samebox.node.locate(address) {
             let part = whole.len()
             try { visit(w, at, e, staging, mut whole)?; return whole } catch {
-                Stop { why: said, disk: ours } => fail Stop { why: said, disk: ours },
+                Stop { why: said, disk: ours } => {
+                    let stop = Stop { why: said, disk: ours }
+                    let _: Option<()> = try decline(w, at, e, farewell(stop))
+                    fail stop
+                }
                 Aside { why: said } => why = said,
                 samebox.session.Refused { why: said } => {
                     if !whole.is_empty() { return whole }
@@ -575,7 +589,7 @@ priv fn chase(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, e: Errand
 }
 
 pub fn fetch(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, e: Errand)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.tasks.Tasks } {
+    needs { std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.tasks.Tasks } {
     let notes = "${w.with_mutex { mut x => x.facts.home.clone() }}/parcels"
     let name = note_name(e.key, e.into)
     defer w.with_mutex { mut x => let _ = x.receiving.remove(name) }

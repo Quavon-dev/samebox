@@ -272,7 +272,7 @@ priv fn talk(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std.os
 }
 
 pub fn receive_guest(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std.os.Fd)
-    needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    needs { std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let now = wall()
     let keys = w.with_mutex { mut x =>
         let out: Vec<(str, [u8; 32])> = []
@@ -308,7 +308,7 @@ priv fn give(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std.os
 pub struct Taken { pub key: str, pub name: str, pub host: samebox.config.Known }
 
 pub fn take(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, at: std.sys.SocketAddr, key: [u8; 32]) -> Taken
-    needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.tasks.Tasks }
+    needs { std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.tasks.Tasks }
     fails { std.sys.IoError, std.tasks.Timeout, std.os.Errno, samebox.session.Refused } {
     let fd = std.sys.Net.connect(at, .Some(std.os.Timespec { sec: 5, nsec: 0 }))?
     defer std.sys.Net.close_quiet(move fd)
@@ -322,7 +322,7 @@ pub fn take(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, at: std.sys
 }
 
 pub fn dial(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, t: Target)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    needs { std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let .Some(b) = w.with_mutex { mut x => if samebox.world.alive(x, t.box) { samebox.world.find(x, t.box) } else { Option<samebox.config.Saved>.None } } else { return }
     for at in locate(t.address) {
         let device: Option<str> = try {

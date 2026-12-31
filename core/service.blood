@@ -128,7 +128,7 @@ priv fn admit(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, door: std
 }
 
 priv fn welcome(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, guests: std.sync.Channel<std.os.Fd>)
-    needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    needs { std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     loop {
         match (try guests.recv()) {
             .Ok(fd) => { samebox.node.receive_guest(w, fd); std.sys.Net.close_quiet(move fd) }
@@ -138,7 +138,7 @@ priv fn welcome(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, guests:
 }
 
 priv fn call_out(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, calls: std.sync.Channel<samebox.node.Target>)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    needs { std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     loop {
         let next: Option<samebox.node.Target> = try calls.recv()
         let .Some(t) = next else { return }
@@ -147,7 +147,7 @@ priv fn call_out(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, calls:
 }
 
 priv fn run_errands(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, errands: std.sync.Channel<samebox.parcel.Errand>)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.tasks.Tasks } {
+    needs { std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.tasks.Tasks } {
     loop {
         let next: Option<samebox.parcel.Errand> = try errands.recv()
         let .Some(e) = next else { return }
@@ -344,7 +344,7 @@ priv fn split_code(text: str) -> (str, str) {
 }
 
 priv fn accept_from(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, all: Vec<std.sys.SocketAddr>, key: [u8; 32]) -> samebox.node.Taken
-    needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { No, std.os.Errno } {
+    needs { std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { No, std.os.Errno } {
     let why = ""
     for at in all {
         try { return samebox.node.take(w, at, key)? } catch {
@@ -358,7 +358,7 @@ priv fn accept_from(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, all
 }
 
 priv fn seek(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, key: [u8; 32]) -> samebox.node.Taken
-    needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { No, std.os.Errno } {
+    needs { std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { No, std.os.Errno } {
     let name = std.enc.hex_str(key)
     w.with_mutex { mut x => x.seeking.push(key) }
     defer w.with_mutex { mut x => x.seeking.retain { k => k != key }; let _ = x.sought.remove(name) }
@@ -377,7 +377,7 @@ priv fn seek(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, key: [u8; 
 }
 
 priv fn join(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, path: str, text: str) -> str
-    needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks }
+    needs { std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks }
     fails { No, std.sys.IoError, std.os.Errno } {
     let (code, address) = split_code(text)
     let key = samebox.session.code_key(code) catch { samebox.session.Refused { why } => fail No { why } }
@@ -505,7 +505,7 @@ priv fn get(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, errands: st
 }
 
 priv fn obey(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, errands: std.sync.Channel<samebox.parcel.Errand>, a: samebox.control.Ask, mut r: samebox.control.Reply)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.tasks.Tasks }
+    needs { std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.tasks.Tasks }
     fails { No, std.sys.IoError, std.os.Errno } {
     let unit = w.with_mutex { mut x => x.facts.unit.clone() }
     match a.verb {
@@ -611,7 +611,7 @@ priv fn obey(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, errands: s
 }
 
 priv fn reply_to(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, errands: std.sync.Channel<samebox.parcel.Errand>, line: str) -> samebox.control.Reply
-    needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.tasks.Tasks } {
+    needs { std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.tasks.Tasks } {
     let r = samebox.control.Reply.new()
     try {
         let ask = std.json.decode<samebox.control.Ask>(line)?
@@ -634,7 +634,7 @@ priv fn line_from(fd: std.os.Fd, most: u64) -> str needs { std.sys.Net } fails {
 }
 
 priv fn hear_out(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, errands: std.sync.Channel<samebox.parcel.Errand>, fd: std.os.Fd)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout } {
+    needs { std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout } {
     let pass = w.with_mutex { mut x => x.facts.pass.clone() }
     if !pass.is_empty() {
         let riddle = with_timeout(std.time.millis(500)) { line_from(fd, 65)? }.trim_end()
@@ -648,7 +648,7 @@ priv fn hear_out(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, errand
 }
 
 priv fn attend(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, asks: std.sync.Channel<std.os.Fd>, errands: std.sync.Channel<samebox.parcel.Errand>)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.tasks.Tasks } {
+    needs { std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.tasks.Tasks } {
     loop {
         match (try asks.recv()) {
             .Ok(fd) => { let _: Option<()> = try hear_out(w, errands, fd); std.sys.Net.close_quiet(move fd) }

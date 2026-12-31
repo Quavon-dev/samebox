@@ -33,7 +33,7 @@ test "an address may follow the code, with or without spaces in it" {
 }
 
 test "a question without the right password is not answered" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
         let world = samebox.world.World.new(samebox.world.Facts { home: "/h", user: "/u", search: 1, unit: "", pass: "right" }, samebox.config.Config { device: "aaaaaaaaaaaaaaaa", name: "me", boxes: [] }, "5555555555555555")
         let w = std.sync.Shared.new_mutex<samebox.world.World>(move world)
         defer std.sync.Shared.release_mutex(move w)

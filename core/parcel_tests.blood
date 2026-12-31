@@ -139,7 +139,7 @@ test "a transfer that is being put in place can no longer be cancelled, a cancel
     assert (try begin_placing(w, 2, [file("a")])).is_err()
 }
 
-priv fn boast(listener: std.os.Fd) -> bool needs { std.sys.Net, std.sys.Random, std.tasks.Tasks } {
+priv fn boast(listener: std.os.Fd) -> bool needs { std.os.Libc, std.sys.Net, std.sys.Random, std.tasks.Tasks } {
     try {
         let fd = std.sys.Net.accept(listener)?
         defer std.sys.Net.close_quiet(move fd)
@@ -153,7 +153,7 @@ priv fn boast(listener: std.os.Fd) -> bool needs { std.sys.Net, std.sys.Random, 
 }
 
 priv fn brush_off(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, at: std.sys.SocketAddr) -> (bool, u64)
-    needs { std.sys.Net, std.sys.Random, std.sys.Clock, std.tasks.Tasks } {
+    needs { std.os.Libc, std.sys.Net, std.sys.Random, std.sys.Clock, std.tasks.Tasks } {
     try {
         let fd = std.sys.Net.connect(at, .None)?
         defer std.sys.Net.close_quiet(move fd)
@@ -165,7 +165,7 @@ priv fn brush_off(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, at: s
 }
 
 test "a message that is too big for its moment is refused before it is read" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
         let x = world()
         list(mut x, samebox.control.Transfer { id: 1, sending: false, state: "moving", name: "n" })
         let w = std.sync.Shared.new_mutex<samebox.world.World>(move x)
