@@ -115,3 +115,25 @@ test "long names keep their ending" {
     assert shorten("holiday pictures of the sea.jpeg", 20) == "holiday pict…sea.jpeg"
     assert ending_length("archive.of.everything") == 0
 }
+
+test "a transfer says where it stands" {
+    let t = samebox.control.Transfer { id: 1, sending: true, state: "waiting", name: "film.mov", files: 1, bytes: 2_000_000, links: 2 }
+    assert transfer_text(t) == "Waiting for the other computer. 2 links are left out."
+    t.phone = true
+    assert transfer_text(t) == "Waiting for a phone to scan the code."
+    t.with = "iPhone"
+    t.sending = false
+    assert transfer_text(t) == "Waiting for a choice on the iPhone."
+    t.phone = false
+    t.sending = true
+    t.state = "moving"
+    t.with = "Studio"
+    t.moved = 500_000
+    assert transfer_text(t) == "500 kB of 2 MB to Studio"
+    t.sending = false
+    t.state = "done"
+    assert transfer_text(t) == "1 file, 2 MB, arrived from Studio"
+    t.state = "failed"
+    t.why = "Übung.pdf changed after it was chosen"
+    assert transfer_text(t) == "Stopped: Übung.pdf changed after it was chosen."
+}

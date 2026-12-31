@@ -91,7 +91,7 @@ fn button(mut v: ui.View<Msg>, l: Look, key: str, label: str, kind: Kind, w: ui.
 }
 
 fn field(mut v: ui.View<Msg>, l: Look, key: str, label: str, value: str, w: ui.Sizing, which: Field, move enter: Option<Msg>) {
-    let mono = which == .Code
+    let mono = which == .Code || which == .Ticket
     let st = v.style(ui.Style {
         font: font(13.0, if mono { ui.FACE_MONO } else { ui.FACE_REGULAR })
         bg: .Some(l.card)
@@ -160,6 +160,10 @@ fn glyph(mut v: ui.View<Msg>, key: str, name: str, side: f32, ink: ui.Color) {
                 c.line(at(4.6 * u, 6.0 * u), at(8.0 * u, 2.6 * u), st)
                 c.line(at(11.4 * u, 6.0 * u), at(8.0 * u, 2.6 * u), st)
                 c.line(at(3.0 * u, 14.0 * u), at(13.0 * u, 14.0 * u), st)
+            }
+            "phone" => {
+                outline(mut c, 4.6 * u, 1.8 * u, 6.8 * u, 12.4 * u, 1.4 * u, st)
+                c.line(at(7.2 * u, 11.8 * u), at(8.8 * u, 11.8 * u), st)
             }
             "deleted" => {
                 c.line(at(4.0 * u, 4.0 * u), at(12.0 * u, 12.0 * u), st)

@@ -32,6 +32,24 @@ Each computer calls out on the local network every five seconds, and every secon
 
 A pairing code has 60 random bits. Both computers stretch it into a temporary key, prove to each other that they know it, and the first one hands over the real key of the box through the encrypted connection. The code is then used up.
 
+## Sending once
+
+`samebox send` makes a code like the one for pairing, but stretches it into a different key, so it cannot open a box. The other computer finds the sender by that code and gets a list of names and sizes. It checks every name, collects the files in a hidden folder and compares each with its SHA-256 fingerprint. Only when all have arrived do they appear in the folder you chose. A name that is taken gets a number. After a broken connection the transfer carries on where it stopped.
+
+Macs can do this without a shared network. From making the code until the files have arrived or the code has expired, the sender offers itself through Apple's Network framework, which also reaches nearby Macs over Wi-Fi directly. The offer is named after random characters and a mark that only someone with the code can recognize, so the receiver ignores all others. That connection only carries bytes to the service's usual port, so the handshake, the encryption and the checks are the same as on a network.
+
+### Nearby
+
+Android phones and computers find each other with Quick Share, which Samebox speaks through its library [`drop/`](../drop). A device that can receive announces itself with multicast DNS. The two agree on keys (UKEY2, P-256) and encrypt with AES-256 and HMAC-SHA256. The four digits come from those keys, so they match if nobody sits in between. Four digits could be hit by trying again and again, so a computer that receives refuses for up to a minute after a few connections that led to no question, and a sender waits at most a minute for the answer. A sender sends nothing until the person has confirmed that both sides show the same digits. Everything arrives in the same hidden folder as other transfers and is put in place at the end without replacing anything. Names that Samebox uses itself are changed.
+
+Only one question can be open at a time. After each "no" the service refuses everything for a while: 5 seconds, then 20, up to 5 minutes.
+
+### With a phone
+
+From showing a QR code until ten minutes after its last use, the service also answers on TCP port 47322 and gives anyone who asks a small page without secrets. The link in the QR code ends with `#` and a key, which the browser keeps to itself. The page derives a new key from it for each request and encrypts names, sizes and contents with ChaCha20-Poly1305. It brings its own implementation, because browsers offer theirs only to pages with a certificate, and a computer at home has none. A request without a valid mark is dropped before its contents are read, and none is accepted twice.
+
+Photos travel in pieces of 4 MB. The computer answers each with how much of the file it has, so a lost answer or a phone that slept carries on at the right place. The files wait in the same hidden folder as other transfers and appear together at the end.
+
 ## How it is tested
 
 Blood passes the disk, the clock, the network and randomness into a function as things it needs. The tests replace the disk with a simulated one that can fail any write, forget everything that was not made permanent and cut the power.
@@ -53,6 +71,11 @@ This runs 3,000 stories of three computers. In each, files are edited, renamed, 
 | `core/engine.blood` | decides what to fetch, replace and announce |
 | `core/session.blood` | pairing and encryption |
 | `core/node.blood` | one connection between two computers |
+| `core/parcel.blood` | sending files once |
+| `core/air.blood` | direct Wi-Fi between Macs |
+| `core/phone.blood`, `core/page.blood`, `core/qr.blood` | sending with a phone: the service, its page and the QR code |
+| `core/near.blood` | devices nearby |
+| `drop/` | Samedrop, the library that speaks Quick Share and AirDrop |
 | `core/world.blood`, `core/service.blood` | boxes, computers and the background service |
 | `cli/`, `app/` | the command and the window |
 | `tools/` | end-to-end test, benchmark and packager |

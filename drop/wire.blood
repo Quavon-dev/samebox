@@ -1,0 +1,64 @@
+namespace samedrop.wire
+
+priv const STALL: i64 = 60
+
+pub fn within(seconds: i64) -> i64 needs { std.sys.Clock } { std.sys.Clock.now().to_i64() + seconds * 1_000_000_000 }
+
+pub fn ready(fd: std.os.Fd, what: std.sys.Interest, end: i64) needs { std.sys.Clock, std.sys.Poll } fails { std.sys.IoError, std.tasks.Timeout } {
+    let left = end - std.sys.Clock.now().to_i64()
+    if left <= 0 { fail std.tasks.Timeout {} }
+    let p = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut p) }
+    std.sys.Poll.register_fd(mut p, fd.borrow(), std.sys.Token { raw: 0 }, what)?
+    let events: Vec<std.sys.PollEvent> = []
+    if std.sys.Poll.wait(mut p, mut events, .Some(left.to_u64()))? == 0 { fail std.tasks.Timeout {} }
+}
+
+pub fn gone(fd: std.os.Fd) -> bool needs { std.sys.Poll } { seen(fd) { e => e.hangup || e.error } }
+
+pub fn waiting(fd: std.os.Fd) -> bool needs { std.sys.Poll } { seen(fd) { e => e.readable } }
+
+priv fn seen(fd: std.os.Fd, which: std.sys.PollEvent -> bool) -> bool needs { std.sys.Poll } {
+    let events: Vec<std.sys.PollEvent> = []
+    let _: Option<()> = try {
+        let p = std.sys.Poll.open()?
+        defer { let _ = try std.sys.Poll.close(mut p) }
+        std.sys.Poll.register_fd(mut p, fd.borrow(), std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
+        let _ = std.sys.Poll.wait(mut p, mut events, .Some(0))?
+    }
+    events.any { e => which(e) }
+}
+
+pub fn more(fd: std.os.Fd, mut into: std.bytes.Bytes, most: u64, end: i64) -> u64 needs { std.sys.Net, std.sys.Clock, std.sys.Poll } fails { std.sys.IoError, std.tasks.Timeout } {
+    ready(fd, std.sys.Interest.of(.Readable), end)?
+    std.sys.Net.recv_upto(fd, mut into, most)?
+}
+
+pub fn send(fd: std.os.Fd, bytes: [u8]) needs { std.sys.Net, std.sys.Clock, std.sys.Poll } fails { std.sys.IoError, std.tasks.Timeout } {
+    std.sys.Net.set_nonblocking(fd, true)?
+    let done: u64 = 0
+    while done < bytes.len {
+        ready(fd, std.sys.Interest.of(.Writable), within(STALL))?
+        done += std.sys.Net.send_vectored2(fd, bytes[done..bytes.len], [])?
+    }
+}
+
+test "a peer that says nothing is given up on" {
+    provide { std.sys.Host } {
+        let door = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move door)
+        let quiet = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, std.sys.Net.local_port(door)?), .None)?
+        defer std.sys.Net.close_quiet(move quiet)
+        let fd = std.sys.Net.accept(door)?
+        defer std.sys.Net.close_quiet(move fd)
+        let b = std.bytes.Bytes.new()
+        let got: Option<u64> = try more(fd, mut b, 1, within(1))
+        assert got is .None && !gone(fd) && !waiting(fd)
+        std.sys.Net.send(quiet, "x")?
+        std.sys.Clock.sleep(std.time.millis(50))
+        assert !gone(fd) && waiting(fd)
+        std.sys.Net.shutdown_write(quiet)?
+        std.sys.Clock.sleep(std.time.millis(50))
+        assert gone(fd)
+    }
+}

@@ -86,11 +86,15 @@ pub fn decide(local: Entry, remote: Entry) -> Step {
 
 priv const INVISIBLE: str = "\u{200c}\u{200d}\u{200e}\u{200f}\u{206a}\u{206b}\u{206c}\u{206d}\u{206e}\u{206f}\u{feff}"
 
-priv fn plain(part: str) -> str {
+fn plain(part: str) -> str {
     let out = part.replace("\u{17f}", "s")
     for i in 0..INVISIBLE.len() / 3 { out = out.replace(INVISIBLE[i * 3..i * 3 + 3], "") }
     std.text.ascii_lower_str(out)
 }
+
+fn reserved(name: str) -> bool { plain(name).starts_with(META) }
+
+fn left_out(name: str) -> bool { let n = plain(name); n == META || n == ".ds_store" || (n.starts_with("$META-") && n.ends_with(".partial")) }
 
 pub fn trick_at(text: str, at: u64) -> u64 {
     let b = text.byte(at)

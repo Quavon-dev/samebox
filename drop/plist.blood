@@ -1,0 +1,151 @@
+namespace samedrop.plist
+
+priv const BUDGET: u64 = 8_388_608
+priv const DEEP: u64 = 4
+
+pub struct Bad {}
+
+priv fn number(b: [u8], at: u64, size: u64) -> u64 fails { Bad } {
+    if size > 8 || at > b.len || size > b.len - at { fail Bad {} }
+    let n: u64 = 0
+    for i in 0..size { n = (n << 8) | b[at + i].to_u64() }
+    n
+}
+
+priv struct Table { slot: u64, offsets: u64, count: u64, start: u64 }
+
+priv fn walk(b: [u8], t: Table, index: u64, path: str, want: Vec<str>, depth: u64, mut left: u64, mut out: Map<str, str>) fails { Bad } {
+    let cost = 64 + path.len()
+    if depth > DEEP || index >= t.count || cost > left { fail Bad {} }
+    left -= cost
+    let at = number(b, t.start + index * t.offsets, t.offsets)?
+    let mark = number(b, at, 1)?
+    let (kind, low) = (mark >> 4, mark & 15)
+    let (size, from) = (low, at + 1)
+    if kind >= 4 && low == 15 {
+        let wide = 1u64 << (number(b, at + 1, 1)? & 15).to_u32()
+        size = number(b, at + 2, wide)?
+        from = at + 2 + wide
+    }
+    if size > b.len || from > b.len { fail Bad {} }
+    if kind == 5 || kind == 6 { if size > left { fail Bad {} }; left -= size }
+    match kind {
+        0 => out.insert(path.clone(), if low == 9 { "true" } else { "false" }),
+        1 => out.insert(path.clone(), "${if low == 4 { number(b, from + 8, 8)? } else { number(b, from, 1u64 << std.num.min(low, 4).to_u32())? }}"),
+        2 | 3 => out.insert(path.clone(), "?"),
+        4 => { if size > b.len - from { fail Bad {} }; out.insert(path.clone(), "<$size bytes>") }
+        5 => { if size > b.len - from { fail Bad {} }; out.insert(path.clone(), std.text.from_utf8_lossy(b[from..from + size])) }
+        6 => {
+            let words = ""
+            let high: u32 = 0
+            for i in 0..size {
+                let unit = number(b, from + 2 * i, 2)?.to_u32()
+                if unit >> 10 == 0x36 { high = unit; continue }
+                let whole = if unit >> 10 == 0x37 { if high == 0 { 0xFFFD } else { 0x10000 + ((high & 1023) << 10) + (unit & 1023) } } else { unit }
+                std.text.push_scalar(mut words, whole)
+                high = 0
+            }
+            out.insert(path.clone(), words)
+        }
+        10 => for i in 0..size { walk(b, t, number(b, from + i * t.slot, t.slot)?, "$path.$i", want, depth + 1, mut left, mut out)? },
+        13 => for i in 0..size {
+            let names: Map<str, str> = Map.new()
+            walk(b, t, number(b, from + i * t.slot, t.slot)?, "", want, depth + 1, mut left, mut names)?
+            let name = names.lookup("") ?? { fail Bad {} }
+            if want.contains(name) { walk(b, t, number(b, from + (size + i) * t.slot, t.slot)?, "$path.$name", want, depth + 1, mut left, mut out)? }
+        },
+        _ => fail Bad {},
+    }
+}
+
+pub fn read(b: [u8], want: Vec<str>) -> Map<str, str> fails { Bad } {
+    if b.len < 40 || std.text.from_utf8_lossy(b[0..6]) != "bplist" { fail Bad {} }
+    let end = b.len - 32
+    let t = Table { offsets: number(b, end + 6, 1)?, slot: number(b, end + 7, 1)?, count: number(b, end + 8, 8)?, start: number(b, end + 24, 8)? }
+    if t.count > b.len || t.start > b.len || t.offsets == 0 || t.slot == 0 { fail Bad {} }
+    let out: Map<str, str> = Map.new()
+    let left = BUDGET
+    walk(b, t, number(b, end + 16, 8)?, "", want, 0, mut left, mut out)?
+    out
+}
+
+priv fn put(mut out: std.bytes.Bytes, n: u64, size: u64) { for i in 0..size { out.push_byte(((n >> (8 * (size - 1 - i)).to_u32()) & 255).to_u8()) } }
+
+pub enum Value { Text { it: str }, Data { it: str }, Whole { it: u64 }, Flag { it: bool }, List { them: Vec<Value> }, Table { keys: Vec<str>, them: Vec<Value> } }
+
+priv fn head(mut out: std.bytes.Bytes, kind: u64, size: u64) { if size < 15 { put(mut out, kind << 4 | size, 1) } else { put(mut out, kind << 4 | 15, 1); put(mut out, 0x11, 1); put(mut out, size, 2) } }
+
+priv fn text(mut out: std.bytes.Bytes, s: str) {
+    let units: Vec<u32> = []
+    for c in s.chars() { let u: u32 = c; if u < 0x10000 { units.push(u) } else { units.push(0xD800 + ((u - 0x10000) >> 10)); units.push(0xDC00 + ((u - 0x10000) & 1023)) } }
+    if units.len() == s.len() { head(mut out, 5, s.len()); out.push_str(s) } else { head(mut out, 6, units.len()); for u in units { put(mut out, u.to_u64(), 2) } }
+}
+
+priv fn add(mut out: std.bytes.Bytes, mut places: Vec<u64>, v: Value) -> u64 {
+    let refs: Vec<u64> = []
+    match v {
+        .Table { keys, them } => { for k in keys { places.push(out.len()); text(mut out, k); refs.push(places.len() - 1) }; for one in them { refs.push(add(mut out, mut places, one)) } }
+        .List { them } => for one in them { refs.push(add(mut out, mut places, one)) },
+        _ => {}
+    }
+    places.push(out.len())
+    match v {
+        .Text { it } => text(mut out, it),
+        .Data { it } => { head(mut out, 4, it.len()); out.push_str(it) }
+        .Whole { it } => { put(mut out, 0x13, 1); put(mut out, it, 8) }
+        .Flag { it } => put(mut out, if it { 9 } else { 8 }, 1),
+        .List { them } => head(mut out, 10, them.len()),
+        .Table { keys, .. } => head(mut out, 13, keys.len()),
+    }
+    for r in refs { put(mut out, r, 2) }
+    places.len() - 1
+}
+
+pub fn table(fields: Vec<(str, Value)>) -> Value { .Table { keys: [f.0.clone() for f in fields], them: [f.1.clone() for f in fields] } }
+
+pub fn write(v: Value) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("bplist00")
+    let places: Vec<u64> = []
+    let top = add(mut out, mut places, v)
+    let start = out.len()
+    for p in places { put(mut out, p, 4) }
+    put(mut out, 0, 6)
+    put(mut out, 4, 1)
+    put(mut out, 2, 1)
+    put(mut out, places.len(), 8)
+    put(mut out, top, 8)
+    put(mut out, start, 8)
+    out
+}
+
+test "what is written can be read" {
+    let files: Value = .List { them: [table([("FileName", .Text { it: "a.png" }), ("FileIsDirectory", .Flag { it: false })])] }
+    let back = read(write(table([("ReceiverComputerName", .Text { it: "Büro 😀" }), ("Media", .Data { it: "{\"Version\":1}" }), ("n", .Whole { it: 70_000 }), ("Files", files)])).view_of(), ["ReceiverComputerName", "Media", "Files", "FileName", "FileIsDirectory"])?
+    assert back.lookup(".ReceiverComputerName") == .Some("Büro 😀") && back.lookup(".Media") == .Some("<13 bytes>") && back.lookup(".n") is .None
+    assert back.lookup(".Files.0.FileName") == .Some("a.png") && back.lookup(".Files.0.FileIsDirectory") == .Some("false")
+    assert (try read("bplist00 and nothing that makes sense after it at all", [])).is_err()
+}
+
+test "a small list that points at itself again and again costs neither time nor memory" {
+    for text in [false, true] {
+        let b = std.bytes.Bytes.new()
+        b.push_str("bplist00")
+        let places: Vec<u64> = []
+        for level in 0..4u64 {
+            places.push(b.len())
+            if level == 3 { if text { head(mut b, 5, 60_000); for _ in 0..60_000 { b.push_byte(97) } } else { head(mut b, 10, 0) } } else { head(mut b, 10, 1000); for _ in 0..1000 { put(mut b, level + 1, 2) } }
+        }
+        let start = b.len()
+        for p in places { put(mut b, p, 4) }
+        for (n, size) in [(0u64, 6u64), (4, 1), (2, 1), (4, 8), (0, 8), (start, 8)] { put(mut b, n, size) }
+        assert (try read(b.view_of(), [])).is_err()
+    }
+}
+
+
+test "a request with as many files as allowed can be read" {
+    let file = table([("FileName", .Text { it: "IMG_10000 with quite a long name.JPG" }), ("FileType", .Text { it: "public.jpeg" }), ("FileBomPath", .Text { it: "./IMG_10000 with quite a long name.JPG" }), ("FileSize", .Whole { it: 5_000_000 }), ("FileIsDirectory", .Flag { it: false }), ("ConvertMediaFormats", .Flag { it: false })])
+    let back = read(write(table([("Files", .List { them: Vec.filled(4000, file) })])).view_of(), ["Files", "FileName", "FileSize", "FileIsDirectory"])?
+    assert back.contains(".Files.3999.FileName")
+}

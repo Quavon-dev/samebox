@@ -9,7 +9,7 @@ priv const GREED: u64 = 1024
 priv const DOORSTEP: i64 = 4
 
 @derive(std.Json)
-priv struct Hello { instance: str, device: str, name: str, port: u64, addresses: Vec<str>, version: str }
+pub struct Hello { instance: str, device: str, name: str, port: u64, addresses: Vec<str>, version: str }
 
 @derive(std.Json)
 priv struct Gift { key: str, name: str }
@@ -61,7 +61,7 @@ pub fn locate(address: str) -> Vec<std.sys.SocketAddr> needs { std.sys.Dns } {
     out ?? []
 }
 
-priv fn introduce(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std.os.Fd, mut k: samebox.session.Keys) -> Hello
+pub fn introduce(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std.os.Fd, mut k: samebox.session.Keys) -> Hello
     needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout, samebox.session.Refused } {
     let addresses = locals()
     let mine = w.with_mutex { mut x =>
@@ -278,11 +278,13 @@ pub fn receive_guest(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd
         let out: Vec<(str, [u8; 32])> = []
         for b in x.config.boxes { if samebox.world.alive(x, b.id) { out.push((b.id.clone(), samebox.config.key_of(b))) } }
         for p in x.pairings { if p.until > now { out.push(("+${p.box}", p.key)) } }
+        for id in x.parcels.keys() { if x.parcels.get_view(id) is .Some(p) { if p.until > now { out.push((">$id", p.key)) } } }
         out
     }
     if keys.is_empty() { return }
     let _: Option<str> = try {
         let (name, k) = with_timeout(std.time.seconds(DOORSTEP)) { samebox.session.answer(fd, keys)? }
+        if name.starts_with(">") { samebox.parcel.serve(w, fd, move k, std.num.parse_u64(name[1..name.len()]) ?? 0); return }
         if name.starts_with("+") { give(w, fd, mut k, name[1..name.len()].clone())?; "" } else { linked(w, fd, mut k, name, "")? }
     }
 }

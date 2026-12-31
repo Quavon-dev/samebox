@@ -1,0 +1,488 @@
+namespace samebox.phone
+
+pub const DESKS: u64 = 8
+pub const FILES: u64 = 500
+pub const MOST: u64 = 2_000_000_000
+priv const PORT: u16 = 47322
+priv const PIECE: u64 = 4_194_304
+priv const HEAD: u64 = 8192
+priv const SALT: u64 = 32
+priv const DOORSTEP: i64 = 5
+priv const PATIENCE: i64 = 60
+priv const VISITS: u64 = 8
+priv const NAME: u64 = 16
+priv const TAB: u64 = 8
+
+pub struct No { pub why: str }
+
+struct Ended { why: str }
+
+struct Wait {}
+
+@derive(std.Json)
+struct Hello { name: str }
+
+@derive(std.Json)
+struct Thing { path: str, size: u64 }
+
+@derive(std.Json)
+struct Welcome { name: str, sending: bool, items: Vec<Thing> }
+
+@derive(std.Json)
+struct Given { name: str, size: u64, modified: i64 }
+
+@derive(std.Json)
+struct Position { at: u64 }
+
+priv const LOST: str = "The computer did not understand this phone."
+priv const TAKEN: str = "Another phone is already using this code."
+priv const OVER: str = "This is over. Show a new code on the computer."
+
+priv fn alter(mut x: samebox.world.World, id: u64, f: |mut samebox.world.Visit| -> ()) {
+    let .Some(at) = x.visits.index_of_opt(id) else { return }
+    x.visits.with_value_mut(at, f)
+}
+
+pub fn key(secret: str) -> [u8; 32] { std.crypto.hmac_sha256(std.enc.hex_decode_vec(secret) ?? [], "samebox phone v1") }
+
+pub fn part(key: [u8; 32], word: str, salt: [u8]) -> [u8; 32] {
+    let text = std.bytes.Bytes.new()
+    text.push_str(word)
+    text.push_bytes(salt)
+    std.crypto.hmac_sha256(key, text.view_of())
+}
+
+priv fn rank(address: str) -> u64 {
+    if address.starts_with("192.168.") { 0 } else if address.starts_with("10.") { 1 } else if address.starts_with("172.") { 2 } else { 3 }
+}
+
+fn links(addresses: Vec<str>, port: u16, secret: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for turn in 0..4u64 { for a in addresses { if rank(a) == turn { out.push("http://$a:$port/#$secret") } } }
+    out
+}
+
+pub fn invite(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64, into: str) -> Vec<str>
+    needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { No, std.os.Errno } {
+    let secret = std.enc.hex_str(std.sys.Random.bytes(16)?)
+    let until = samebox.parcel.wall() + samebox.parcel.CODE_TIME
+    let why = w.with_mutex { mut x =>
+        if (x.visits.keys().filter { v => if x.transfers.get_view(v) is .Some(t) { !t.over() } else { false } }).len() >= VISITS { return "too many codes for phones are open; cancel one first" }
+        if into.is_empty() {
+            let .Some(p) = x.parcels.lookup(id) else { return "that is already over or on its way" }
+            if !p.device.is_empty() { return "that is already on its way" }
+            let (files, bytes) = samebox.parcel.weigh(p.load.items)
+            if files == 0 || files > FILES { return "a phone can take 1 to $FILES files at once; put them in an archive first" }
+            for i in p.load.items { if i.size > MOST { return "${i.path} is too big for a phone, which can take 2 GB" } }
+            p.until = std.num.max(p.until, until)
+            x.parcels.insert(id, p)
+        }
+        x.visits.insert(id, samebox.world.Visit { key: key(secret), until, sending: into.is_empty(), into: into.clone(), place: "" })
+        ""
+    }
+    if !why.is_empty() { fail No { why } }
+    for _ in 0..200 {
+        let port = w.with_mutex { mut x => x.phone_port }
+        let out = links(samebox.node.locals(), port, secret)
+        if port > 0 && !out.is_empty() {
+            w.with_mutex { mut x => if x.transfers.lookup(id) is .Some(t) { t.phone = true; x.transfers.insert(id, t) } }
+            return out
+        }
+        if (try std.tasks.sleep(std.time.millis(10))).is_err() { break }
+    }
+    w.with_mutex { mut x => let _ = x.visits.remove(id) }
+    fail No { why: "this computer is not on a network that a phone could use" }
+}
+
+priv fn dismiss(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>) needs { std.sys.Fs, std.sys.Clock } {
+    let now = samebox.parcel.wall()
+    let gone = w.with_mutex { mut x =>
+        let out: Vec<samebox.world.Visit> = []
+        for id in x.visits.keys() {
+            let .Some(v) = x.visits.get_view(id) else { continue }
+            let state = if x.transfers.get_view(id) is .Some(t) { if t.over() { "over" } else { t.state.clone() } } else { "over" }
+            if state == "placing" { continue }
+            if v.until > now {
+                if state == "over" && !v.place.is_empty() { out.push(v.to_owned()); alter(mut x, id) { mut v => v.place = "" } }
+                continue
+            }
+            let .Some(old) = x.visits.remove(id) else { continue }
+            if !old.sending { samebox.parcel.give_up(mut x, id, 0, if old.phone.is_empty() { "no phone scanned the code in time" } else { "the phone stopped answering" }) }
+            out.push(old)
+        }
+        out
+    }
+    for v in gone { if !v.place.is_empty() { clear(w, v) } }
+}
+
+priv fn clear(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, v: samebox.world.Visit) needs { std.sys.Fs } {
+    let name = samebox.parcel.note_name(v.key, v.into)
+    samebox.parcel.drop_note("${w.with_mutex { mut x => x.facts.home.clone() }}/parcels/$name")
+    w.with_mutex { mut x => let _ = x.receiving.remove(name) }
+}
+
+priv fn open_door() -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let any = std.sys.Ipv4Addr.UNSPECIFIED
+    try { std.sys.Net.listen(std.sys.SocketAddr.v4(any, PORT), std.sys.ListenOptions {})? } catch {
+        std.sys.IoError { .. } => std.sys.Net.listen(std.sys.SocketAddr.v4(any, 0), std.sys.ListenOptions {})?,
+    }
+}
+
+priv fn let_in(door: std.os.Fd, guests: std.sync.Channel<std.os.Fd>) needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.accept(door)?
+    match guests.try_send(move fd) {
+        .Ok(_) => {}
+        .Err(.Full { item }) => std.sys.Net.close_quiet(move item),
+        .Err(.Closed { item }) => std.sys.Net.close_quiet(move item),
+    }
+}
+
+pub fn host(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, guests: std.sync.Channel<std.os.Fd>)
+    needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    loop {
+        if (w.with_mutex { mut x => !x.visits.is_empty() }) {
+            let _: Option<()> = try {
+                let door = open_door()?
+                defer std.sys.Net.close_quiet(move door)
+                let port = std.sys.Net.local_port(door)?
+                w.with_mutex { mut x => x.phone_port = port }
+                while (w.with_mutex { mut x => !x.visits.is_empty() && !x.closing }) {
+                    dismiss(w)
+                    let _: Option<()> = try { with_timeout(std.time.seconds(1)) { let_in(door, guests)? } }
+                    std.tasks.sleep(std.time.millis(5))?
+                }
+            }
+            w.with_mutex { mut x => x.phone_port = 0 }
+        }
+        if (try std.tasks.sleep(std.time.millis(50))).is_err() { return }
+    }
+}
+
+priv fn read_head(fd: std.os.Fd) -> (str, Vec<u8>) needs { std.sys.Net } fails { std.sys.IoError, Ended } {
+    let got = std.bytes.Bytes.new()
+    loop {
+        if std.sys.Net.recv_upto(fd, mut got, HEAD)? == 0 || got.len() > 2 * HEAD { fail Ended { why: "" } }
+        let all = got.view_of()
+        for i in 3..all.len {
+            if all[i] == '\n' && all[i - 1] == '\r' && all[i - 2] == '\n' && all[i - 3] == '\r' {
+                let head = std.text.from_utf8_slice(all[0..i]) ?? { fail Ended { why: "" } }
+                return (head.clone(), all[i + 1..all.len].to_vec())
+            }
+        }
+        if all.len > HEAD { fail Ended { why: "" } }
+    }
+}
+
+fn length(head: str) -> Option<u64> {
+    let found: Option<u64> = .None
+    for line in head.split("\r\n") {
+        let low = std.text.ascii_lower_str(line)
+        if low.starts_with("transfer-encoding:") { return .None }
+        if low.starts_with("content-length:") {
+            if found is .Some(_) { return .None }
+            found = .Some(std.num.parse_u64(low[15..low.len()].trim()) ?? { return .None })
+        }
+    }
+    found
+}
+
+priv fn reply(fd: std.os.Fd, status: str, kind: str, more: str, body: [u8]) needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout } {
+    with_timeout(std.time.seconds(PATIENCE)) {
+        std.sys.Net.send(fd, "HTTP/1.1 $status\r\nContent-Type: $kind\r\nContent-Length: ${body.len}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n${more}Connection: close\r\n\r\n")?
+        std.sys.Net.send(fd, body)?
+        std.sys.Net.shutdown_write(fd)?
+    }
+    let _: Option<()> = try {
+        with_timeout(std.time.seconds(DOORSTEP)) {
+            loop { let rest = std.bytes.Bytes.new(); if std.sys.Net.recv_upto(fd, mut rest, 65536)? == 0 { break } }
+        }
+    }
+}
+
+priv const RULES: str = "Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n"
+
+priv fn recognise(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, path: str) -> (u64, [u8; 32]) needs { std.sys.Clock } fails { Ended } {
+    if path.len() != 2 * SALT + 1 || path.byte(0) != '/' || !std.enc.is_lower_hex(path[1..path.len()]) { fail Ended { why: "" } }
+    let (word, mark) = (path[1..SALT + 1].clone(), path[SALT + 1..path.len()].clone())
+    let salt = std.enc.hex_decode_vec(word) ?? { fail Ended { why: "" } }
+    let now = samebox.parcel.wall()
+    let found = w.with_mutex { mut x =>
+        for id in x.visits.keys() {
+            let .Some(v) = x.visits.get_view(id) else { continue }
+            if v.until <= now || !std.crypto.ct_eq(std.enc.hex_str(part(v.key, "door", salt))[0..SALT], mark) { continue }
+            let found = (id, v.key)
+            let fresh = false
+            alter(mut x, id) { mut v => fresh = v.seen.insert(word.clone()) }
+            return if fresh { Option.Some(found) } else { Option<(u64, [u8; 32])>.None }
+        }
+        .None
+    }
+    found ?? { fail Ended { why: "" } }
+}
+
+pub fn attend(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std.os.Fd)
+    needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.tasks.Tasks } {
+    let _: Option<()> = try {
+        let (head, rest) = with_timeout(std.time.seconds(DOORSTEP)) { read_head(fd)? }
+        let line = head[0..std.text.find(head, "\r\n") ?? 0].clone()
+        let first = [word.clone() for word in line.split(" ")]
+        if first.len() != 3 { return }
+        let (method, path) = (first[0].clone(), first[1].clone())
+        if method == "GET" {
+            if path == "/" { reply(fd, "200 OK", "text/html; charset=utf-8", RULES, PAGE)? } else { reply(fd, "404 Not Found", "text/plain", "", "")? }
+            return
+        }
+        if method != "POST" { return }
+        let (id, key) = recognise(w, path) catch { Ended { .. } => { reply(fd, "410 Gone", "text/plain", "", "")?; return } }
+        let salt = std.enc.hex_decode_vec(path[1..SALT + 1]) ?? return
+        let size = length(head) ?? return
+        if size < 17 || size > PIECE + 64 || rest.len() > size { return }
+        let sealed = with_timeout(std.time.seconds(PATIENCE)) {
+            let all = std.bytes.Bytes.with_capacity(size)
+            all.push_bytes(rest)
+            while all.len() < size { if std.sys.Net.recv_upto(fd, mut all, size - all.len())? == 0 { fail std.sys.io(.UnexpectedEof, "phone") } }
+            all
+        }
+        let nonce: [u8; 12] = [0u8; 12]
+        let plain = std.bytes.Bytes.new()
+        std.crypto.chacha20_poly1305_open(part(key, "ask", salt), nonce, "", sealed.view_of(), mut plain)?
+        let answer = std.bytes.Bytes.new()
+        try {
+            let body = respond(w, id, plain.view_of())?
+            answer.push_byte('K')
+            answer.push_bytes(body)
+        } catch {
+            samebox.parcel.Stop { why, disk, .. } => { w.with_mutex { mut x => samebox.parcel.give_up(mut x, id, if x.parcels.get_view(id) is .Some(p) { p.turn } else { 0 }, why) }; answer.push_str(if disk { "XThe computer could not read or save one of the files." } else { "X${samebox.config.sentence(why)}." }) }
+            std.sys.IoError { kind, .. } => {
+                w.with_mutex { mut x => samebox.parcel.give_up(mut x, id, 0, "the files could not be saved: ${kind.message()}") }
+                answer.push_str("XThe computer could not save this.")
+            }
+            Ended { why } => answer.push_str("X$why"),
+            std.os.Errno { .. } | Wait { .. } => answer.push_str("W"),
+        }
+        let out = std.bytes.Bytes.new()
+        std.crypto.chacha20_poly1305_seal(part(key, "answer", salt), nonce, "", answer.view_of(), mut out)?
+        reply(fd, "200 OK", "application/octet-stream", "", out.view_of())?
+    }
+}
+
+priv fn read<T: std.Json>(body: [u8]) -> T fails { Ended } {
+    let got: Option<T> = try { std.json.decode<T>(std.text.from_utf8_slice(body)?)? }
+    got ?? { fail Ended { why: LOST } }
+}
+
+priv fn renew(mut x: samebox.world.World, id: u64, phone: str) needs { std.sys.Clock } {
+    let until = samebox.parcel.wall() + samebox.parcel.CODE_TIME
+    alter(mut x, id) { mut v => v.until = until }
+    if x.parcels.lookup(id) is .Some(p) { if p.device == "+$phone" { p.until = until; x.parcels.insert(id, p) } }
+}
+
+fn respond(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64, message: [u8]) -> Vec<u8>
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { samebox.parcel.Stop, std.sys.IoError, std.os.Errno, Ended, Wait } {
+    if message.len <= NAME + TAB { fail Ended { why: LOST } }
+    let (kind, phone, tab, body) = (message[0], std.enc.hex_str(message[1..NAME + 1]), std.enc.hex_str(message[NAME + 1..NAME + TAB + 1]), message[NAME + TAB + 1..message.len])
+    let changes = kind == 'L' || kind == 'C' || kind == 'E'
+    let done = w.with_mutex { mut x =>
+        let .Some(t) = x.transfers.get_view(id) else { fail Ended { why: OVER } }
+        let .Some(v) = x.visits.get_view(id) else { fail Ended { why: OVER } }
+        if v.phone.is_empty() && kind != 'H' { fail Ended { why: LOST } }
+        if !v.phone.is_empty() && v.phone != phone { fail Ended { why: TAKEN } }
+        match t.state {
+            "done" => if kind == 'E' || kind == 'D' { return true } else { fail Ended { why: OVER } },
+            "cancelled" => fail Ended { why: "This was cancelled on the computer." },
+            "failed" => fail Ended { why: "This stopped. The computer shows why." },
+            "placing" => fail Wait {},
+            _ => {}
+        }
+        if kind == 'H' { return false }
+        if v.tab != tab { fail Ended { why: "This goes on in a newer tab." } }
+        if changes && v.busy { fail Wait {} }
+        if changes { alter(mut x, id) { mut v => v.busy = true } }
+        renew(mut x, id, phone)
+        false
+    }
+    if done { return [] }
+    defer if changes { w.with_mutex { mut x => alter(mut x, id) { mut v => v.busy = false } } }
+    match kind {
+        'H' => greet(w, id, phone, tab, read<Hello>(body)?)?,
+        'L' => { expect(w, id, read<Vec<Given>>(body)?)?; std.bytes.of_str("{}") }
+        'C' => keep(w, id, body)?,
+        'E' => { finish(w, id)?; [] }
+        'G' => hand_out(w, id, body)?,
+        'D' => { saved(w, id, body)?; [] }
+        'Q' => fail samebox.parcel.Stop { why: "the phone could not read ${samebox.config.plain(std.text.from_utf8_slice(body) ?? "")}" },
+        _ => fail Ended { why: LOST },
+    }
+}
+
+fn greet(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64, phone: str, tab: str, h: Hello) -> Vec<u8> needs { std.sys.Clock } fails { Ended } {
+    let name = samebox.config.plain(h.name)
+    let (why, hello) = w.with_mutex { mut x =>
+        let mine = x.config.name.clone()
+        let .Some(v) = x.visits.get_view(id) else { return (OVER, "") }
+        if !v.phone.is_empty() && v.phone != phone { return (TAKEN, "") }
+        let sending = v.sending
+        let things: Vec<Thing> = []
+        if sending {
+            let .Some(p) = x.parcels.lookup(id) else { return (OVER, "") }
+            let me = "+$phone"
+            if !p.device.is_empty() && p.device != me { return ("Another computer is already fetching this.", "") }
+            for i in p.load.items { if !i.folder { things.push(Thing { path: i.path.clone(), size: i.size }) } }
+            if p.device.is_empty() { p.device = me; p.turn = samebox.world.next_id(mut x); x.parcels.insert(id, p) }
+        }
+        let count = things.len()
+        alter(mut x, id) { mut v => v.phone = phone.clone(); v.tab = tab.clone(); if v.got.len() < count { v.got = Vec.filled<u64>(count, 0u64) } }
+        renew(mut x, id, phone)
+        if x.transfers.lookup(id) is .Some(t) { t.with = name.clone(); if sending { t.state = "moving" }; x.transfers.insert(id, t) }
+        ("", std.json.encode(Welcome { name: mine, sending, items: things }))
+    }
+    if !why.is_empty() { fail Ended { why } }
+    std.bytes.of_str(hello)
+}
+
+fn clean(given: str) -> str {
+    let out = samebox.config.short(samebox.state.leaf(given.replace("\\", "/")), 1000)
+    for c in [":", "*", "?", "\"", "<", ">", "|"] { out = out.replace(c, "_") }
+    if out.len() > 200 {
+        let dot = std.text.rfind(out, ".") ?? 0
+        let ending = if dot > 0 && out.len() - dot <= 16 { out[dot..out.len()].clone() } else { "" }
+        out = "${out[0..out.floor_char_boundary(200 - ending.len())]}$ending"
+    }
+    while out.ends_with(".") || out.ends_with(" ") { out = out[0..out.len() - 1].clone() }
+    if out.is_empty() { return "File" }
+    if samebox.state.safe_path(out) && samebox.state.windows_name(out) { out } else { "_$out" }
+}
+
+fn named(given: Vec<Given>) -> Vec<samebox.parcel.Item> {
+    let out: Vec<samebox.parcel.Item> = []
+    let names: Set<str> = Set.new()
+    for g in given {
+        let name = clean(g.name)
+        for turn in 1..=FILES + 1 {
+            let path = samebox.parcel.numbered(name, turn)
+            if !names.insert(std.text.lower(path)) { continue }
+            let modified = std.num.max<i64>(0, std.num.min<i64>(g.modified, samebox.state.MAX_DATE / 1_000_000)) * 1_000_000
+            out.push(samebox.parcel.Item { path, size: g.size, modified, exec: false, private: false, folder: false })
+            break
+        }
+    }
+    out
+}
+
+priv fn seen(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64) -> samebox.world.Visit fails { Ended } {
+    let found = w.with_mutex { mut x => if x.visits.get_view(id) is .Some(v) { Option.Some(samebox.world.Visit { key: v.key, until: v.until, sending: v.sending, into: v.into.clone(), place: v.place.clone(), items: v.items.clone(), got: v.got.clone() }) } else { Option<samebox.world.Visit>.None } }
+    found ?? { fail Ended { why: OVER } }
+}
+
+priv fn moved(mut x: samebox.world.World, id: u64) {
+    let sum: u64 = 0
+    if x.visits.get_view(id) is .Some(v) { for g in v.got { sum += g } }
+    if x.transfers.lookup(id) is .Some(t) { t.moved = std.num.min(sum, t.bytes); x.transfers.insert(id, t) }
+}
+
+priv fn expect(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64, given: Vec<Given>)
+    needs { std.sys.Fs, std.sys.Random } fails { samebox.parcel.Stop, std.sys.IoError, std.os.Errno, Ended } {
+    let v = seen(w, id)?
+    if v.sending { fail Ended { why: LOST } }
+    if given.len() > FILES { fail Ended { why: "That is more than $FILES files. Reload this page and choose fewer." } }
+    let items = named(given)
+    if !samebox.parcel.acceptable(items) { fail Ended { why: LOST } }
+    if !v.items.is_empty() && std.json.encode(v.items) == std.json.encode(items) { return }
+    let (home, name) = (w.with_mutex { mut x => x.facts.home.clone() }, samebox.parcel.note_name(v.key, v.into))
+    w.with_mutex { mut x => let _ = x.receiving.insert(name.clone()) }
+    let place = samebox.parcel.staging("$home/parcels", samebox.parcel.Errand { id, key: v.key, address: "", into: v.into.clone() }) catch { err => { clear(w, v); fail err } }
+    let (files, bytes) = samebox.parcel.weigh(items)
+    w.with_mutex { mut x =>
+        alter(mut x, id) { mut v => v.place = place.clone(); v.items = items.clone(); v.got = Vec.filled<u64>(items.len(), 0u64) }
+        if x.transfers.lookup(id) is .Some(t) { if !t.over() { t.state = "moving"; t.name = samebox.parcel.title(items); t.files = files; t.bytes = bytes; t.moved = 0; x.transfers.insert(id, t) } }
+    }
+    for n in 0..v.items.len() { if std.sys.Fs.exists("$place/$n")? { std.sys.Fs.remove("$place/$n")? } }
+}
+
+priv fn spot(body: [u8], sizes: u64) -> (u64, u64) fails { Ended } {
+    if body.len < 16 { fail Ended { why: LOST } }
+    let (index, at) = (samebox.session.length(body[0..8].to_vec()), samebox.session.length(body[8..16].to_vec()))
+    if index >= sizes { fail Ended { why: LOST } }
+    (index, at)
+}
+
+priv fn keep(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64, body: [u8]) -> Vec<u8> needs { std.sys.Fs } fails { samebox.parcel.Stop, Ended } {
+    let v = seen(w, id)?
+    let (index, at) = spot(body, v.items.len())?
+    let piece = body[16..body.len]
+    if v.sending || v.place.is_empty() || at > v.got[index] || piece.len > v.items[index].size - at { fail Ended { why: LOST } }
+    let end = v.got[index]
+    if at == end {
+        let fd = samebox.parcel.open_part("${v.place}/$index")?
+        defer std.sys.Fs.close_quiet(move fd)
+        let done: u64 = 0
+        while done < piece.len { done += std.sys.Fs.write_at(fd, at + done, piece[done..piece.len]) catch { std.sys.IoError { kind, .. } => fail samebox.parcel.disk(v.items[index].path, kind) } }
+        end = at + piece.len
+        w.with_mutex { mut x => alter(mut x, id) { mut v => v.got[index] = std.num.max(v.got[index], end) }; moved(mut x, id) }
+    }
+    std.bytes.of_str(std.json.encode(Position { at: end }))
+}
+
+priv fn finish(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { samebox.parcel.Stop, std.sys.IoError, Ended, Wait } {
+    let v = seen(w, id)?
+    if v.sending || v.items.is_empty() { fail Ended { why: LOST } }
+    for n in 0..v.items.len() { if v.got[n] != v.items[n].size { fail Ended { why: LOST } } }
+    w.with_mutex { mut x =>
+        let .Some(t) = x.transfers.lookup(id) else { fail Ended { why: OVER } }
+        if t.over() || t.state == "placing" { fail Wait {} }
+        t.state = "placing"
+        x.transfers.insert(id, t)
+    }
+    for n in 0..v.items.len() {
+        let fd = samebox.parcel.open_part("${v.place}/$n")?
+        defer std.sys.Fs.close_quiet(move fd)
+        let _ = try std.sys.set_file_mode(fd, 0o644)
+        let _ = try std.sys.Fs.set_times_fd(fd, .Omit, .At(std.time.Timestamp { ns: v.items[n].modified }))
+        std.sys.Fs.sync(fd, .Ordered) catch { std.sys.IoError { kind, .. } => fail samebox.parcel.disk(v.items[n].path, kind) }
+    }
+    samebox.parcel.build(v.place, v.items)?
+    let to = samebox.parcel.put(v.place, v.into, v.items)?
+    let _ = samebox.parcel.update(w, id) { mut t => t.state = "done"; t.moved = t.bytes; t.path = to.clone() }
+    clear(w, v)
+}
+
+priv fn wanted(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64, body: [u8]) -> (u64, u64, str, samebox.parcel.Item) fails { Ended } {
+    let found = w.with_mutex { mut x =>
+        let .Some(p) = x.parcels.get_view(id) else { return Option<(str, samebox.parcel.Item)>.None }
+        let left = samebox.session.length(body[0..std.num.min(8, body.len)].to_vec())
+        for n in 0..p.load.items.len() {
+            if p.load.items[n].folder { continue }
+            if left == 0 { return Option.Some((p.load.sources[n].clone(), p.load.items[n].clone())) }
+            left -= 1
+        }
+        .None
+    }
+    let (source, item) = found ?? { fail Ended { why: LOST } }
+    let (index, at) = spot(body, FILES)?
+    if at > item.size { fail Ended { why: LOST } }
+    (index, at, source, item)
+}
+
+priv fn hand_out(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64, body: [u8]) -> Vec<u8> needs { std.sys.Fs } fails { samebox.parcel.Stop, Ended } {
+    let (index, at, source, item) = wanted(w, id, body)?
+    let fd = std.sys.Fs.open(source, .ReadNonBlockNoFollow) catch { std.sys.IoError { kind, .. } => fail samebox.parcel.disk(item.path, kind) }
+    defer std.sys.Fs.close_quiet(move fd)
+    if !samebox.parcel.unchanged(fd, item) { fail samebox.parcel.Stop { why: "${item.path} changed after it was chosen; send it again" } }
+    let out = samebox.parcel.piece(fd, at, std.num.min(PIECE, item.size - at))?
+    if !samebox.parcel.unchanged(fd, item) { fail samebox.parcel.Stop { why: "${item.path} changed while it was being sent; send it again" } }
+    let end = at + out.len()
+    w.with_mutex { mut x => alter(mut x, id) { mut v => if index < v.got.len() { v.got[index] = std.num.max(v.got[index], end) } }; moved(mut x, id) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn saved(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64, body: [u8]) fails { Ended } {
+    let (index, _, _, _) = wanted(w, id, body)?
+    w.with_mutex { mut x =>
+        let left: u64 = 1
+        alter(mut x, id) { mut v => let _ = v.seen.insert("$index"); left = 0; for n in 0..v.got.len() { if !v.seen.contains("$n") { left += 1 } } }
+        if left > 0 { return }
+        let _ = x.parcels.remove(id)
+        if x.transfers.lookup(id) is .Some(t) { if !t.over() { t.state = "done"; t.moved = t.bytes; x.transfers.insert(id, t) } }
+    }
+}

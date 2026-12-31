@@ -41,6 +41,29 @@ pub struct Event { pub id: u64, pub at: i64, pub box: str, pub kind: str, pub pa
 pub struct Version { pub path: str, pub id: str, pub at: i64, pub size: u64, pub live: bool }
 
 @derive(std.Json)
+pub struct Transfer {
+    pub id: u64,
+    pub sending: bool,
+    pub state: str,
+    pub name: str,
+    pub with: str = "",
+    pub files: u64 = 0,
+    pub bytes: u64 = 0,
+    pub moved: u64 = 0,
+    pub links: u64 = 0,
+    pub path: str = "",
+    pub why: str = "",
+    pub phone: bool = false,
+    pub near: bool = false,
+    pub code: str = "",
+}
+
+@derive(std.Json)
+pub struct Near { pub id: str, pub name: str, pub kind: u8 }
+
+pub fn Transfer.over(t: Transfer) -> bool { t.state == "done" || t.state == "failed" || t.state == "cancelled" }
+
+@derive(std.Json)
 pub struct Ask { pub verb: str, pub box: str, pub path: str, pub value: str, pub pass: str = "" }
 
 @derive(std.Json)
@@ -57,6 +80,11 @@ pub struct Reply {
     pub versions: Vec<Version>,
     pub updates: bool = false,
     pub update: str = "",
+    pub transfers: Vec<Transfer> = [],
+    pub links: Vec<str> = [],
+    pub near: str = "",
+    pub nearby: Vec<Near> = [],
+    pub notes: Map<str, str> = Map.new(),
 }
 
 pub fn Reply.new() -> Reply {

@@ -1,0 +1,7 @@
+Package {
+    name: "samedrop"
+    version: "0.1.0"
+    caps: [.Fs, .Net, .Stdio, .Env, .Clock, .Random, .Scheduler, .Process]
+    ffi: Ffi { symbols: ["dispatch_*", "nw_*", "sec_*", "Sec*", "CF*", "socket", "connect", "read", "write", "shutdown", "close", "setsockopt", "bind", "setxattr", "_Block_copy"], macos: Link { frameworks: ["Network", "Security", "CoreFoundation"] }, windows: Link { libs: ["ws2_32"] } }
+    deps: [Dep { name: "objc", source: .Blood, allow_ffi: true }, Dep { name: "proto", source: .Blood }, Dep { name: "tls", source: .Blood, caps: [.Fs] }]
+}

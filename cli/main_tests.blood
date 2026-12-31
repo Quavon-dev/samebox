@@ -16,6 +16,6 @@ test "counts, sizes and rates read naturally" {
 test "the code is read from the keyboard, not from the command" {
     provide { std.sys.Stdio.Capture } {
         std.sys.Stdio.Capture.feed_text(" k7qp-3m9x-tw4c \nmore")
-        assert typed_code()? == "k7qp-3m9x-tw4c"
+        assert typed("")? == "k7qp-3m9x-tw4c"
     }
 }

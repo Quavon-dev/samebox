@@ -4,5 +4,5 @@ Package {
     entry: "samebox.cli.main"
     caps: [.Fs, .Net, .Stdio, .Env, .Clock, .Random, .Scheduler, .Process]
     ffi: Ffi { symbols: ["setsid"] }
-    deps: [Dep { name: "samebox", caps: [.Fs, .Net, .Stdio, .Env, .Clock, .Random, .Scheduler, .Process], allow_ffi: true }]
+    deps: [Dep { name: "samedrop", caps: [.Fs, .Net, .Stdio, .Env, .Clock, .Random, .Scheduler, .Process], allow_ffi: true }, Dep { name: "objc", source: .Blood, allow_ffi: true }, Dep { name: "samebox", caps: [.Fs, .Net, .Stdio, .Env, .Clock, .Random, .Scheduler, .Process], allow_ffi: true }]
 }

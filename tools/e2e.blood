@@ -245,6 +245,284 @@ priv fn announce(a: samebox.tools.rig.Computer) needs { std.sys.Process, std.sys
     std.sys.Clock.sleep(std.time.millis(700))
 }
 
+priv fn offer(c: samebox.tools.rig.Computer, paths: Vec<str>) -> samebox.control.Reply needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError, samebox.tools.rig.Broken } { c.ask("send", "", "", std.json.encode(paths))? }
+
+priv fn transfer(c: samebox.tools.rig.Computer, id: u64) -> samebox.control.Transfer needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError, samebox.tools.rig.Broken } {
+    for t in c.ask("transfers", "", "", "")?.transfers { if t.id == id { return t.clone() } }
+    fail samebox.tools.rig.Broken { why: "${c.name} forgot transfer $id" }
+}
+
+priv fn fetched(c: samebox.tools.rig.Computer, code: str, into: str, host: str) needs { std.sys.Process } fails { std.sys.IoError, samebox.tools.rig.Broken } {
+    let out = c.get(code, into, host)?
+    check(out.status is .Code { code: 0 }, "get on ${c.name}: ${out.stderr}${out.stdout}")?
+}
+
+priv fn not_fetched(c: samebox.tools.rig.Computer, code: str, into: str, host: str, with: str) needs { std.sys.Process } fails { std.sys.IoError, samebox.tools.rig.Broken } {
+    let out = c.get(code, into, host)?
+    check(!(out.status is .Code { code: 0 }) && out.stderr.contains(with), "get on ${c.name} should say \"$with\" but said: ${out.stderr}${out.stdout}")?
+}
+
+priv fn hand_over(d: samebox.tools.rig.Computer, e: samebox.tools.rig.Computer, other: samebox.tools.rig.Computer)
+    needs { std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.os.Errno, samebox.tools.rig.Broken } {
+    say("sending a folder and a file with only a code")
+    let (out, into) = ("${d.root}/out", "${e.root}/in")
+    fill("$out/Trip")?
+    write("$out/note.txt", "read me")?
+    {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$out/Trip/diary.txt"), .CreateNew, 0o600)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, "dear diary")?
+    }
+    let links = !samebox.config.windows()
+    if links { std.sys.Fs.symlink("/etc/hosts", "$out/Trip/link")? }
+    std.sys.Fs.make_dir_all(into)?
+    write("$into/note.txt", "mine")?
+    let one = offer(d, ["$out/Trip", "$out/note.txt"])?
+    check(one.transfers[0].links == (if links { 1 } else { 0 }), "the link was not counted")?
+    fetched(e, one.value, into, "")?
+    if links { std.sys.Fs.remove("$out/Trip/link")? }
+    check(samebox.tools.rig.tree("$out/Trip")? == samebox.tools.rig.tree("$into/Trip")?, "the folder arrived different")?
+    check(!links || std.sys.Fs.stat("$into/Trip/diary.txt")?.mode & 0o777 == 0o600, "a private file can be read by others")?
+    check(text("$into/note.txt") == "mine" && text("$into/note 2.txt") == "read me", "a file was overwritten")?
+    check(std.sys.Fs.list(into)?.len() == 3, "something was left behind")?
+    if std.os.target() is .MacOs {
+        let look = std.sys.command("/usr/bin/xattr")
+        look.args = ["-p", "com.apple.quarantine", "$into/Trip/run.sh"]
+        check(std.sys.Process.run_status(look)?.stdout.contains("Samebox"), "a program from elsewhere is not marked")?
+    }
+    for _ in 0..100 { if transfer(d, one.transfers[0].id)?.state == "done" { break }; std.sys.Clock.sleep(std.time.millis(20)) }
+    check(transfer(d, one.transfers[0].id)?.state == "done", "the sender does not know that it arrived")?
+
+    say("a code for sending works once and never opens a box")
+    not_fetched(e, one.value, into, d.address(), "did not accept that code")?
+    let two = offer(d, ["$out/note.txt"])?
+    let tricked = try { let _ = e.ask("join", "", "${e.root}/elsewhere", "${two.value} ${d.address()}")?; "it joined" } catch { samebox.tools.rig.Broken { why } => why, _ => ? }
+    check(tricked.contains("did not accept that code"), "a code for sending was used to join a box: $tricked")?
+    let box = samebox.tools.rig.code_in(e.say(["share", e.folder()])?)?
+    not_fetched(d, box, "$out/self", e.address(), "did not accept that code")?
+    not_fetched(e, two.value, e.root, d.address(), "not your whole home folder")?
+    not_fetched(d, two.value, "$out/self", d.address(), "made on this computer")?
+    check(transfer(d, two.transfers[0].id)?.state == "waiting", "trying the code on its own computer used it up")?
+    let _ = d.ask("cancel", "", "", "${two.transfers[0].id}")?
+    not_fetched(e, two.value, into, d.address(), "did not accept that code")?
+
+    say("a crash in the middle of sending carries on")
+    let big = noise(1 << 20)?
+    {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$out/film.mov"), .CreateNew, 0o644)?
+        defer std.sys.Fs.close_quiet(move fd)
+        for i in 0..1500 { big[i] = big[i] ^ 255; std.sys.Fs.write_all(fd, big)? }
+    }
+    for turn in 0..4 {
+        let gone = offer(d, ["$out/film.mov", "$out/Trip"])?
+        let stopped = e.ask("get", "", into, "${gone.value} ${d.address()}")?.transfers[0].id
+        for _ in 0..2000 { if transfer(e, stopped)?.moved > 50_000_000 { break }; std.sys.Clock.sleep(std.time.millis(2)) }
+        if turn == 0 { not_fetched(other, gone.value, "${other.root}/in", d.address(), "already fetching this")? }
+        let _ = d.ask("cancel", "", "", "${gone.transfers[0].id}")?
+        for _ in 0..200 { if transfer(e, stopped)?.over() { break }; std.sys.Clock.sleep(std.time.millis(20)) }
+        check(transfer(e, stopped)?.state == "failed" && transfer(e, stopped)?.why.contains("cancelled"), "taking it back did not reach the other computer")?
+        for _ in 0..100 { if std.sys.Fs.list(into)?.len() == 3 { break }; std.sys.Clock.sleep(std.time.millis(20)) }
+        check(std.sys.Fs.list(into)?.len() == 3, "a cancelled film left something behind")?
+    }
+    let unwanted = offer(d, ["$out/film.mov", "$out/Trip"])?
+    let refused = e.ask("get", "", into, "${unwanted.value} ${d.address()}")?.transfers[0].id
+    for _ in 0..2000 { if transfer(e, refused)?.moved > 50_000_000 { break }; std.sys.Clock.sleep(std.time.millis(2)) }
+    let _ = e.ask("cancel", "", "", "$refused")?
+    for _ in 0..200 { if transfer(d, unwanted.transfers[0].id)?.over() { break }; std.sys.Clock.sleep(std.time.millis(20)) }
+    check(transfer(d, unwanted.transfers[0].id)?.why.contains("cancelled"), "the sender was not told that the other computer cancelled")?
+    for _ in 0..100 { if std.sys.Fs.list(into)?.len() == 3 { break }; std.sys.Clock.sleep(std.time.millis(20)) }
+    check(std.sys.Fs.list(into)?.len() == 3, "a refused film left something behind")?
+    let three = offer(d, ["$out/film.mov"])?
+    let started = e.ask("get", "", into, "${three.value} ${d.address()}")?.transfers[0].id
+    for _ in 0..2000 { if transfer(e, started)?.moved > 50_000_000 { break }; std.sys.Clock.sleep(std.time.millis(2)) }
+    check(transfer(e, started)?.state == "moving", "the film was too quick to interrupt")?
+    kill(e)?
+    check(!std.sys.Fs.exists("$into/film.mov")?, "half a film was put in place")?
+    let half: u64 = 0
+    for x in std.sys.Fs.list(into)? { if x.name.ends_with(".partial") { half = std.sys.Fs.stat("$into/${x.name}/0")?.len } }
+    check(half > 0, "nothing was kept to carry on from")?
+    fetched(e, three.value, into, d.address())?
+    check(samebox.store.hash(std.sys.Fs.read("$out/film.mov")?) == samebox.store.hash(std.sys.Fs.read("$into/film.mov")?), "the film arrived different")?
+    check(std.sys.Fs.list(into)?.len() == 4, "something was left behind after the crash")?
+
+    say("a file that changes after it was chosen is not sent")
+    let four = offer(d, ["$out/note.txt"])?
+    write("$out/note.txt", "something else entirely")?
+    not_fetched(e, four.value, into, d.address(), "changed after it was chosen")?
+    check(std.sys.Fs.list(into)?.len() == 4, "a refused file left something behind")?
+    if std.os.target() is .MacOs {
+        say("files that cannot be put in place are not reported as arrived")
+        for (dir, name) in [("one", "Ü.txt"), ("two", "ü.txt")] {
+            std.sys.Fs.make_dir_all("$out/$dir")?
+            write("$out/$dir/$name", dir)?
+        }
+        let five = offer(d, ["$out/one/Ü.txt", "$out/two/ü.txt"])?
+        not_fetched(e, five.value, into, d.address(), "two files are both called")?
+        for _ in 0..100 { if transfer(d, five.transfers[0].id)?.over() { break }; std.sys.Clock.sleep(std.time.millis(20)) }
+        check(transfer(d, five.transfers[0].id)?.state == "failed", "the sender believes that it arrived")?
+        check(std.sys.Fs.list(into)?.len() == 4, "files that clash left something behind")?
+
+        say("Macs find each other through Apple's service when the network search does not")
+        let far = "${other.root}/direct"
+        let stranger = offer(e, ["$into/note.txt"])?
+        let six = offer(d, ["$out/film.mov", "$out/Trip"])?
+        fetched(other, six.value, far, "")?
+        check(transfer(e, stranger.transfers[0].id)?.state == "waiting", "someone else's offer was disturbed")?
+        check(samebox.store.hash(std.sys.Fs.read("$out/film.mov")?) == samebox.store.hash(std.sys.Fs.read("$far/film.mov")?) && samebox.tools.rig.tree("$out/Trip")? == samebox.tools.rig.tree("$far/Trip")?, "files sent directly arrived different")?
+        for _ in 0..100 { if transfer(d, six.transfers[0].id)?.over() { break }; std.sys.Clock.sleep(std.time.millis(20)) }
+        check(transfer(d, six.transfers[0].id)?.state == "done", "the sender does not know that the files arrived directly")?
+    }
+}
+
+priv fn place(index: u64, at: u64, piece: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u64_le(index)
+    out.push_u64_le(at)
+    out.push_bytes(piece)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn told(link: str, who: u8, kind: u8, body: [u8], sign: u8, with: str) needs { std.sys.Net, std.sys.Random } fails { std.sys.IoError, std.os.Errno, samebox.tools.rig.Broken } {
+    let (got, answer) = samebox.tools.rig.scan(link, who, kind, body)?
+    let words = std.text.from_utf8_lossy(answer)
+    check(got == sign && words.contains(with), "a phone should hear \"$with\" but heard: $got $words")?
+}
+
+priv fn by_phone(d: samebox.tools.rig.Computer)
+    needs { std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.os.Errno, samebox.tools.rig.Broken } {
+    say("a phone sends photos after scanning a code")
+    let into = "${d.root}/photos"
+    std.sys.Fs.make_dir_all(into)?
+    write("$into/image.jpg", "mine")?
+    let asked = d.ask("phone", "", into, "")?
+    let (link, id) = (asked.links[0].clone(), asked.transfers[0].id)
+    let photo = noise(3 << 20)?
+    for path in ["é${std.text.repeat("a", 63)}", "/é${std.text.repeat("a", 62)}", "/${std.text.repeat("0", 64)}", "", "é"] {
+        for more in ["", "Content-Length: 99999999999999999999\r\n", "Content-Length: 18446744073709551615\r\n", "é: é\r\n"] { let _ = samebox.tools.rig.stranger(link, "POST $path HTTP/1.1\r\n$more\r\n")? }
+        let _ = samebox.tools.rig.stranger(link, "$path\r\n\r\n")?
+    }
+    check(samebox.tools.rig.stranger(link, "GET / HTTP/1.1\r\n\r\n")?.contains("<title>Samebox</title>"), "a stranger's request stopped the page")?
+    told(link, 1, 'C', place(0, 0, "x"), 'X', "did not understand")?
+    told(link, 1, 'H', "{\"name\":\"iPhone\"}", 'K', "\"sending\":false")?
+    told(link, 2, 'H', "{\"name\":\"iPhone\"}", 'X', "Another phone")?
+    told(link, 2, 'L', "[]", 'X', "Another phone")?
+    told(link, 1, 'L', "[{\"name\":\"image.jpg\",\"size\":${photo.len()},\"modified\":1700000000000},{\"name\":\"../image.jpg\",\"size\":0,\"modified\":0}]", 'K', "")?
+    told(link, 1, 'E', "", 'X', "did not understand")?
+    told(link, 1, 'C', place(0, 5, "x"), 'X', "did not understand")?
+    told(link, 1, 'C', place(2, 0, "x"), 'X', "did not understand")?
+    let half = photo.len() / 2
+    told(link, 1, 'C', place(0, 0, photo.view_of()[0..half]), 'K', "$half")?
+    told(link, 1, 'C', place(0, 0, photo.view_of()[0..half]), 'K', "$half")?
+    check(transfer(d, id)?.moved == half, "a repeated piece was counted twice")?
+    told(link, 1, 'C', place(0, half, photo), 'X', "did not understand")?
+    told(link, 1, 'C', place(0, half, photo.view_of()[half..photo.len()]), 'K', "${photo.len()}")?
+    told(link, 17, 'H', "{\"name\":\"iPhone\"}", 'K', "\"sending\":false")?
+    told(link, 1, 'C', place(1, 0, ""), 'X', "newer tab")?
+    told(link, 17, 'E', "", 'K', "")?
+    told(link, 17, 'E', "", 'K', "")?
+    check(transfer(d, id)?.state == "done" && transfer(d, id)?.with == "iPhone", "the photos did not arrive")?
+    check(text("$into/image.jpg") == "mine" && samebox.store.hash(std.sys.Fs.read("$into/image 2.jpg")?) == samebox.store.hash(photo), "a photo was overwritten or arrived different")?
+    check(std.sys.Fs.list(into)?.len() == 3, "a phone left something behind")?
+    told("${link[0..link.len() - 1]}${if link.ends_with("0") { "1" } else { "0" }}", 1, 'H', "{}", 0, "")?
+
+    say("a phone fetches files, and only one can")
+    std.sys.Fs.make_dir_all("${d.root}/shots/Trip/empty")?
+    std.sys.Fs.write_atomic("${d.root}/shots/Trip/photo.jpg", photo)?
+    write("${d.root}/shots/note.txt", "read me")?
+    let gone = offer(d, ["${d.root}/shots/Trip", "${d.root}/shots/note.txt"])?.transfers[0].id
+    let out = d.ask("phone", "", "", "$gone")?.links[0].clone()
+    told(out, 1, 'H', "{\"name\":\"Android phone\"}", 'K', "\"Trip/photo.jpg\"")?
+    told(out, 2, 'H', "{\"name\":\"iPhone\"}", 'X', "Another phone")?
+    let (sign, first) = samebox.tools.rig.scan(out, 1, 'G', place(0, 0, ""))?
+    check(sign == 'K' && samebox.store.hash(first) == samebox.store.hash(photo), "a phone got a different photo")?
+    told(out, 2, 'G', place(0, 0, ""), 'X', "Another phone")?
+    told(out, 2, 'D', place(0, 0, ""), 'X', "Another phone")?
+    told(out, 1, 'G', place(1, 0, ""), 'K', "read me")?
+    told(out, 1, 'G', place(2, 0, ""), 'X', "did not understand")?
+    told(out, 1, 'D', place(0, 0, ""), 'K', "")?
+    check(transfer(d, gone)?.state == "moving", "a phone was done too early")?
+    told(out, 1, 'D', place(1, 0, ""), 'K', "")?
+    check(transfer(d, gone)?.state == "done", "the computer does not know that the phone has everything")?
+    told(out, 1, 'G', place(1, 0, ""), 'X', "This is over")?
+
+    say("taking a code for a phone back leaves nothing behind")
+    let back = d.ask("phone", "", into, "")?
+    let (again, stopped) = (back.links[0].clone(), back.transfers[0].id)
+    told(again, 1, 'H', "{\"name\":\"iPhone\"}", 'K', "")?
+    told(again, 1, 'L', "[{\"name\":\"film.mov\",\"size\":100,\"modified\":0}]", 'K', "")?
+    told(again, 1, 'C', place(0, 0, "half"), 'K', "4")?
+    check(std.sys.Fs.list(into)?.len() == 4, "the film is not kept aside")?
+    let _ = d.ask("cancel", "", "", "$stopped")?
+    told(again, 1, 'C', place(0, 4, "more"), 'X', "cancelled")?
+    for _ in 0..150 { if std.sys.Fs.list(into)?.len() == 3 { break }; std.sys.Clock.sleep(std.time.millis(20)) }
+    check(std.sys.Fs.list(into)?.len() == 3, "a cancelled phone left something behind")?
+}
+
+priv fn asked(c: samebox.tools.rig.Computer) -> samebox.control.Transfer needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError, samebox.tools.rig.Broken } {
+    for _ in 0..200 {
+        let all = c.ask("status", "", "", "window")?.transfers
+        if !all.is_empty() { return all[0].clone() }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    fail samebox.tools.rig.Broken { why: "${c.name} was not asked" }
+}
+
+priv fn ended(c: samebox.tools.rig.Computer, id: u64, state: str) needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError, samebox.tools.rig.Broken } {
+    let t = transfer(c, id)?
+    for _ in 0..300 { if t.over() { break }; std.sys.Clock.sleep(std.time.millis(50)); t = transfer(c, id)? }
+    check(t.state == state, "on ${c.name} this should be $state: ${std.json.encode(t)}")?
+}
+
+priv fn nearby(d: samebox.tools.rig.Computer, e: samebox.tools.rig.Computer)
+    needs { std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.os.Errno, samebox.tools.rig.Broken } {
+    say("a computer nearby is found by its name and asked before anything arrives")
+    let (out, into, name) = ("${d.root}/gift", "${e.root}/nearby", "e2e ${std.enc.hex_str(std.sys.Random.bytes(4)?)}")
+    fill("$out/Trip")?
+    std.sys.Fs.remove("$out/Trip/run.sh")?
+    write("$out/note.txt", "read me")?
+    std.sys.Fs.make_dir_all(into)?
+    write("$into/note.txt", "mine")?
+    let _ = e.ask("computer", "", "", name)?
+    let _ = e.ask("nearby", "", into, "on")?
+    let to = ""
+    for _ in 0..300 {
+        for o in d.ask("nearby", "", "", "")?.nearby { if o.name == name { to = o.id.clone() } }
+        if !to.is_empty() { break }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    check(!to.is_empty(), "$name was not found nearby")?
+    let one = d.ask("give", "", to, std.json.encode<Vec<str>>(["$out/Trip", "$out/note.txt"]))?.transfers[0].id
+    let question = asked(e)?
+    check(std.sys.Fs.list(into)?.len() == 1 && question.code == transfer(d, one)?.code, "something arrived before the answer, or the codes differ")?
+    let _ = e.ask("accept", "", "", "${question.id}")?
+    for _ in 0..100 { if transfer(d, one)?.state == "comparing" { break }; std.sys.Clock.sleep(std.time.millis(50)) }
+    check(transfer(d, one)?.state == "comparing" && transfer(d, one)?.moved == 0, "something was sent before the codes were compared")?
+    let _ = d.ask("accept", "", "", "$one")?
+    ended(e, question.id, "done")?
+    ended(d, one, "done")?
+    check(samebox.tools.rig.tree("$out/Trip")? == samebox.tools.rig.tree("$into/Trip")?, "the folder arrived different")?
+    check(text("$into/note.txt") == "mine" && text("$into/note 2.txt") == "read me" && std.sys.Fs.list(into)?.len() == 3, "a file was overwritten or something was left behind")?
+
+    say("a declined offer leaves nothing, and the next one has to wait")
+    let two = d.ask("give", "", to, std.json.encode<Vec<str>>(["$out/note.txt"]))?.transfers[0].id
+    let _ = e.ask("cancel", "", "", "${asked(e)?.id}")?
+    ended(d, two, "failed")?
+    let three = d.ask("give", "", to, std.json.encode<Vec<str>>(["$out/note.txt"]))?.transfers[0].id
+    ended(d, three, "failed")?
+    check(e.ask("status", "", "", "window")?.transfers.is_empty() && std.sys.Fs.list(into)?.len() == 3, "a declined offer came through")?
+
+    say("an offer that is taken back takes the question with it")
+    let _ = e.ask("nearby", "", into, "on")?
+    let four = d.ask("give", "", to, std.json.encode<Vec<str>>(["$out/note.txt"]))?.transfers[0].id
+    let last = asked(e)?.id
+    let _ = d.ask("cancel", "", "", "$four")?
+    ended(e, last, "cancelled")?
+    check(std.sys.Fs.list(into)?.len() == 3, "an offer that was taken back left something behind")?
+    check(e.say(["nearby", "on", e.folder()])?.contains("This folder is synced."), "nobody was told that the folder is synced")?
+    check(!e.say(["nearby", "on", into])?.contains("synced"), "a folder outside was called synced")?
+    let _ = e.ask("nearby", "", "", "off")?
+}
+
 priv fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("- $line\n") }
 
 priv fn kill(c: samebox.tools.rig.Computer) needs { std.sys.Process } fails { std.sys.IoError, samebox.tools.rig.Broken } {
@@ -258,7 +536,7 @@ priv fn kill(c: samebox.tools.rig.Computer) needs { std.sys.Process } fails { st
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let args = std.os.args()
-        if args.len() != 2 { std.sys.Stdio.eprintln("usage: e2e PROGRAM EMPTY-FOLDER"); return 2 }
+        if args.len() < 2 { std.sys.Stdio.eprintln("usage: e2e PROGRAM EMPTY-FOLDER [quick]"); return 2 }
         let all = [
             samebox.tools.rig.Computer.new(args[0], args[1], "a", 47520), samebox.tools.rig.Computer.new(args[0], args[1], "b", 47620),
             samebox.tools.rig.Computer.new(args[0], args[1], "c", 47720), samebox.tools.rig.Computer.new(args[0], args[1], "d", 47820),
@@ -266,7 +544,7 @@ pub fn main() -> u8 {
         ]
         let why = ""
         for part in 0..2u64 {
-            let wrong = try { for c in all { std.sys.Fs.make_dir_all(c.root)? }; if part == 0 { meet(all[3], all[4])? } else { play(all[0], all[1], all[2])? }; "" } catch {
+            let wrong = try { for c in all { std.sys.Fs.make_dir_all(c.root)? }; if part == 0 { meet(all[3], all[4])?; hand_over(all[4], all[3], all[0])?; by_phone(all[3])?; nearby(all[3], all[4])? } else if args.len() == 2 { play(all[0], all[1], all[2])? }; "" } catch {
                 samebox.tools.rig.Broken { why } => why,
                 std.sys.IoError { path, kind } => "$path: ${kind.message()}",
                 std.os.Errno { .. } => "no random numbers",

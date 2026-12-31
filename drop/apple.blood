@@ -1,0 +1,433 @@
+namespace samedrop.apple
+
+pub const KIND: str = "_airdrop._tcp"
+priv const HEAD: u64 = 65536
+priv const SMALL: u64 = 16_777_216
+priv const START: i64 = 10
+priv const PATIENCE: i64 = 30
+priv const DECISION: i64 = 180
+priv const MANY: u64 = 4000
+priv const LONG: u64 = 1024
+priv const DEEP: u64 = 700_000
+priv const STEP: u64 = 65536
+priv const PIECE: u64 = 131_072
+priv const LARGEST: u64 = 8_589_934_591
+
+pub struct Broken { pub why: str }
+
+priv fn find(b: [u8], what: str) -> Option<u64> {
+    let w = std.bytes.of_str(what)
+    if b.len < w.len() { return .None }
+    for i in 0..=b.len - w.len() { let same = true; for n in 0..w.len() { if b[i + n] != w[n] { same = false; break } }; if same { return Option.Some(i) } }
+    .None
+}
+
+priv fn until(fd: std.os.Fd, mut rest: std.bytes.Bytes, what: str, end: i64) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.tasks.Timeout, Broken } {
+    loop {
+        if find(rest.view_of(), what) is .Some(at) {
+            let head = std.text.from_utf8_lossy(rest.view_of()[0..at])
+            let left = std.bytes.Bytes.new()
+            left.push_bytes(rest.view_of()[at + what.len()..rest.len()])
+            rest = left
+            return head
+        }
+        if rest.len() > HEAD { fail Broken { why: "a line without an end" } }
+        if samedrop.wire.more(fd, mut rest, HEAD, end)? == 0 { fail Broken { why: "closed" } }
+    }
+}
+
+priv fn header(head: str, name: str) -> str {
+    for line in head.split("\r\n") { if std.text.ascii_lower_str(line).starts_with("$name:") { return line[name.len() + 1..line.len()].trim().clone() } }
+    ""
+}
+
+priv fn reply(fd: std.os.Fd, status: str, body: [u8]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.tasks.Timeout } {
+    samedrop.wire.send(fd, "HTTP/1.1 $status\r\nContent-Type: application/octet-stream\r\nContent-Length: ${body.len}\r\nConnection: keep-alive\r\n\r\n")?
+    samedrop.wire.send(fd, body)?
+}
+
+struct Body { rest: std.bytes.Bytes, chunked: bool, left: u64, over: bool }
+
+priv fn open(fd: std.os.Fd, move rest: std.bytes.Bytes, end: i64) -> (str, Body) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.tasks.Timeout, Broken } {
+    let head = until(fd, mut rest, "\r\n\r\n", end)?
+    if std.text.ascii_lower_str(header(head, "expect")) == "100-continue" { samedrop.wire.send(fd, "HTTP/1.1 100 Continue\r\n\r\n")? }
+    let b = Body { rest, chunked: std.text.ascii_lower_str(header(head, "transfer-encoding")) == "chunked", left: std.num.parse_u64(header(head, "content-length")) ?? 0, over: false }
+    (head, b)
+}
+
+priv fn more(fd: std.os.Fd, mut b: Body, end: i64) -> std.bytes.Bytes needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.tasks.Timeout, Broken } {
+    let out = std.bytes.Bytes.new()
+    if b.chunked && b.left == 0 && !b.over {
+        let line = until(fd, mut b.rest, "\r\n", end)?
+        if line.is_empty() { line = until(fd, mut b.rest, "\r\n", end)? }
+        b.left = std.num.parse_u64_radix(line.trim(), 16) ?? { fail Broken { why: "a chunk without a size" } }
+        if b.left == 0 { let _ = until(fd, mut b.rest, "\r\n", end)? }
+    }
+    if b.left == 0 { b.over = true; return out }
+    let size = std.num.min(b.left, 1 << 20)
+    if b.rest.len() > 0 {
+        size = std.num.min(size, b.rest.len())
+        out.push_bytes(b.rest.view_of()[0..size])
+        let left = std.bytes.Bytes.new()
+        left.push_bytes(b.rest.view_of()[size..b.rest.len()])
+        b.rest = left
+    } else if samedrop.wire.more(fd, mut out, size, end)? == 0 { fail Broken { why: "closed in the middle" } }
+    b.left -= out.len()
+    out
+}
+
+priv fn whole(fd: std.os.Fd, mut b: Body, end: i64) -> std.bytes.Bytes needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.tasks.Timeout, Broken } {
+    let all = std.bytes.Bytes.new()
+    loop {
+        let next = more(fd, mut b, end)?
+        if next.is_empty() { return all }
+        all.push_bytes(next.view_of())
+        if all.len() > SMALL { fail Broken { why: "a message is too big" } }
+    }
+}
+
+struct Wish { names: Vec<str>, ends: Vec<str>, folders: Vec<bool>, most: u64 }
+
+priv fn wished(asked: Map<str, str>) -> Wish {
+    let w = Wish { names: [], ends: [], folders: [], most: SMALL }
+    let n: u64 = 0
+    while n <= MANY {
+        let name = asked.lookup(".Files.$n.FileName") ?? { break }
+        w.ends.push(ending(name))
+        w.names.push(name)
+        w.folders.push(asked.lookup(".Files.$n.FileIsDirectory") == .Some("true"))
+        w.most += 2 * std.num.min(std.num.parse_u64(asked.lookup(".Files.$n.FileSize") ?? "") ?? 0, 1 << 50)
+        n += 1
+    }
+    w
+}
+
+priv fn plain(s: str) -> bool { for b in std.bytes.of_str(s) { if b >= 128 { return false } }; true }
+
+priv fn ending(s: str) -> str { if plain(s) { "" } else { "?${std.text.ascii_lower_str(s[(std.text.rfind(s, ".") ?? s.len())..s.len()].clone())}" } }
+
+struct Shelf { to: str, now: str, at: u64, time: i64, files: Vec<str>, tops: Map<str, str>, names: Map<str, u64>, taken: Vec<bool>, count: u64 }
+
+priv fn take(w: Wish, mut s: Shelf, name: str, folder: bool) -> bool {
+    let end = ending(name)
+    for same in [true, false] {
+        if !same && end.is_empty() { break }
+        for i in 0..w.names.len() {
+            if !s.taken[i] && w.folders[i] == folder && (if same { w.names[i] == name } else { w.ends[i] == end }) { s.taken[i] = true; return true }
+        }
+    }
+    false
+}
+
+priv fn claim(w: Wish, mut s: Shelf, path: str, folder: bool) -> str fails { Broken } {
+    let parts = path.split("/")
+    let top = parts[0]
+    s.count += parts.len()
+    if s.count > DEEP { fail Broken { why: "too many files" } }
+    if folder || parts.len() > 1 {
+        if !s.tops.contains(top) && take(w, mut s, top, true) { s.tops.insert(top.clone(), samedrop.quick.free(mut s.names, top)) }
+        if s.tops.lookup(top) is .Some(place) { return "$place${path[top.len()..path.len()]}" }
+        if folder { return "" }
+    }
+    let name = parts[parts.len() - 1]
+    if !take(w, mut s, name, false) { fail Broken { why: "a file that was not announced" } }
+    samedrop.quick.free(mut s.names, name)
+}
+
+priv fn keep(w: Wish, mut s: Shelf, mut f: samedrop.archive.Flow, b: [u8], mark: str -> ()) needs { std.sys.Fs } fails { std.sys.IoError, Broken, samedrop.archive.Broken } {
+    for step in samedrop.archive.read(mut f, b)? {
+        match step {
+            .Folder { path } => {
+                let place = claim(w, mut s, path, true)?
+                if !place.is_empty() { samedrop.quick.folder(s.to, place, mark)? }
+            }
+            .File { path, modified } => {
+                let place = claim(w, mut s, path, false)?
+                let cut = std.text.rfind(place, "/") ?? 0
+                if cut > 0 { samedrop.quick.folder(s.to, place[0..cut], mark)? }
+                std.sys.Fs.close_quiet(std.sys.Fs.open_mode_os(std.path.OsPath.from_str("${s.to}/$place"), .CreateNew, 0o600)?)
+                mark("${s.to}/$place")
+                s.now = place
+                s.at = 0
+                s.time = modified
+            }
+            .Data { from, to } => {
+                let fd = std.sys.Fs.open("${s.to}/${s.now}", .ReadWrite)?
+                defer std.sys.Fs.close_quiet(move fd)
+                let done = from
+                while done < to { let wrote = std.sys.Fs.write_at(fd, s.at, b[done..to])?; done += wrote; s.at += wrote }
+            }
+            .Close => {
+                let fd = std.sys.Fs.open("${s.to}/${s.now}", .ReadWrite)?
+                defer std.sys.Fs.close_quiet(move fd)
+                let _ = try std.sys.Fs.set_times_fd(fd, .Omit, .At(std.time.Timestamp { ns: s.time * 1_000_000_000 }))
+                s.files.push(s.now.clone())
+            }
+        }
+    }
+}
+
+priv fn store(fd: std.os.Fd, move b: Body, w: Wish, to: str, mark: str -> ()) -> Vec<str> needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.tasks.Timeout, Broken, samedrop.archive.Broken } {
+    let part = "$to.part"
+    std.sys.Fs.create_dir(part)?
+    errdefer { let _: Option<()> = try std.sys.Fs.remove_tree(part) }
+    let (shelf, flow, blocks) = (Shelf { to: part.clone(), now: "", at: 0, time: 0, files: [], tops: Map.new(), names: Map.new(), taken: Vec.filled(w.names.len(), false), count: 0 }, samedrop.archive.flow(), samedrop.archive.blocks())
+    let (end, got, goal, left) = (samedrop.wire.within(PATIENCE), 0u64, 0u64, w.most)
+    loop {
+        let next = more(fd, mut b, end)?
+        if next.is_empty() { break }
+        got += next.len()
+        if got >= goal { end = samedrop.wire.within(PATIENCE); goal = got + STEP }
+        samedrop.archive.feed(mut blocks, next.view_of())
+        loop {
+            let plain = samedrop.archive.next(mut blocks)? ?? { break }
+            if plain.len() + 16 > left { fail Broken { why: "more than was announced" } }
+            left -= plain.len() + 16
+            keep(w, mut shelf, mut flow, plain, mark)?
+        }
+    }
+    if !flow.over { fail Broken { why: "an archive without an end" } }
+    if shelf.taken.contains(false) { fail Broken { why: "less than was announced" } }
+    std.sys.Fs.rename(part, to)?
+    ["$to/$f" for f in shelf.files]
+}
+
+priv fn words(w: Wish) -> str {
+    let folder = w.folders.contains(true)
+    if w.names.len() == 1 { return if folder { "the folder ${w.names[0]}" } else { w.names[0].clone() } }
+    "${w.names.len()} files${if folder { " and folders" } else { "" }}"
+}
+
+pub fn receive(fd: std.os.Fd, me: str, to: str, ask: (str, str, str) -> bool, mark: str -> ()) -> Vec<str> needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.tasks.Timeout, Broken, samedrop.archive.Broken } {
+    if (try std.sys.Fs.stat(to)).is_ok() { fail Broken { why: "$to is already there" } }
+    let rest = std.bytes.Bytes.new()
+    let wish = Wish { names: [], ends: [], folders: [], most: 0 }
+    for _ in 0..4 {
+        let end = samedrop.wire.within(if wish.names.is_empty() { START } else { PATIENCE })
+        let (head, b) = open(fd, move rest, end)?
+        let me: Vec<(str, samedrop.plist.Value)> = [("ReceiverComputerName", .Text { it: me.clone() }), ("ReceiverModelName", .Text { it: "MacBookPro18,3" })]
+        if head.starts_with("POST /Upload ") && !wish.names.is_empty() {
+            errdefer { let _: Option<()> = try reply(fd, "500 Internal Server Error", "") }
+            let files = store(fd, move b, wish, to, mark)?
+            let _: Option<()> = try { reply(fd, "200 OK", "")?; let last = std.bytes.Bytes.new(); let _ = samedrop.wire.more(fd, mut last, 1, samedrop.wire.within(5))? }
+            return files
+        }
+        let all = whole(fd, mut b, end)?
+        rest = b.rest
+        if head.starts_with("POST /Discover ") {
+            me.push(("ReceiverMediaCapabilities", .Data { it: "{\"Version\":1}" }))
+            reply(fd, "200 OK", samedrop.plist.write(samedrop.plist.table(me)).view_of())?
+        } else if head.starts_with("POST /Ask ") && wish.names.is_empty() {
+            let asked = samedrop.plist.read(all.view_of(), ["SenderComputerName", "Files", "FileName", "FileSize", "FileIsDirectory"]) catch { _ => fail Broken { why: "a request that cannot be read" } }
+            let wanted = wished(asked)
+            if wanted.names.is_empty() || wanted.names.len() > MANY || (wanted.names.any { n => n.len() > LONG }) || !ask(asked.lookup(".SenderComputerName") ?? "a device without a name", words(wanted), "") { reply(fd, "406 Not Acceptable", "")?; fail Broken { why: "refused" } }
+            wish = wanted
+            reply(fd, "200 OK", samedrop.plist.write(samedrop.plist.table(me)).view_of())?
+        } else { reply(fd, "404 Not Found", "")?; fail Broken { why: "an unexpected request" } }
+    }
+    fail Broken { why: "too many requests" }
+}
+
+priv fn start(fd: std.os.Fd, path: str, kind: str, more: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.tasks.Timeout } {
+    samedrop.wire.send(fd, "POST $path HTTP/1.1\r\nHost: airdrop\r\nContent-Type: $kind\r\nUser-Agent: AirDrop/1.0\r\n${more}Connection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n")?
+}
+
+priv fn chunk(fd: std.os.Fd, b: [u8]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.tasks.Timeout } {
+    samedrop.wire.send(fd, "${std.enc.hex_str([(b.len >> 16).to_u8(), ((b.len >> 8) & 255).to_u8(), (b.len & 255).to_u8()])}\r\n")?
+    samedrop.wire.send(fd, b)?
+    samedrop.wire.send(fd, "\r\n")?
+}
+
+priv fn finish(fd: std.os.Fd, seconds: i64) -> std.bytes.Bytes needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.tasks.Timeout, Broken } {
+    samedrop.wire.send(fd, "0\r\n\r\n")?
+    let end = samedrop.wire.within(seconds)
+    let (head, b) = open(fd, std.bytes.Bytes.new(), end)?
+    let all = whole(fd, mut b, end)?
+    if !head.starts_with("HTTP/1.1 200") { fail Broken { why: if head.contains(" 406") { "refused" } else { "the other side says ${head.split("\r\n")[0]}" } } }
+    all
+}
+
+pub fn name(fd: std.os.Fd, me: str) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.tasks.Timeout, Broken } {
+    start(fd, "/Discover", "application/octet-stream", "")?
+    chunk(fd, samedrop.plist.write(samedrop.plist.table([("SenderComputerName", .Text { it: me.clone() })])).view_of())?
+    let all = samedrop.plist.read(finish(fd, START)?.view_of(), ["ReceiverComputerName"]) ?? Map.new()
+    all.lookup(".ReceiverComputerName") ?? "hides its name"
+}
+
+priv fn kind(name: str) -> str {
+    let n = std.text.ascii_lower_str(name)
+    for (end, kind) in [(".png", "public.png"), (".jpg", "public.jpeg"), (".jpeg", "public.jpeg"), (".heic", "public.heic"), (".gif", "com.compuserve.gif"), (".mp4", "public.mpeg-4"), (".mov", "com.apple.quicktime-movie"), (".mp3", "public.mp3"), (".pdf", "com.adobe.pdf")] { if n.ends_with(end) { return kind.clone() } }
+    "public.data"
+}
+
+priv fn entry(name: str, kind: str, size: u64, folder: bool) -> samedrop.plist.Value {
+    samedrop.plist.table([("FileName", .Text { it: name.clone() }), ("FileType", .Text { it: kind.clone() }), ("FileBomPath", .Text { it: "./$name" }), ("FileSize", .Whole { it: size }), ("FileIsDirectory", .Flag { it: folder }), ("ConvertMediaFormats", .Flag { it: false })])
+}
+
+pub fn send(fd: std.os.Fd, me: str, items: Vec<samedrop.quick.Item>) needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError, std.tasks.Timeout, std.os.Errno, Broken } {
+    let r = std.enc.hex_str(std.sys.Random.bytes(22)?)
+    let transfer = std.text.ascii_upper_str("${r[0..8]}-${r[8..12]}-4${r[13..16]}-a${r[17..20]}-${r[20..32]}")
+    let (files, total): (Vec<samedrop.plist.Value>, u64) = ([], 0)
+    let folders: Map<str, u64> = Map.new()
+    for i in items {
+        if i.size > LARGEST { fail Broken { why: "${i.name} is too big for AirDrop" } }
+        total += i.size
+        let top = i.name.split("/")[0]
+        if top == i.name { files.push(entry(i.name, kind(i.name), i.size, false)) } else { folders.insert(top.clone(), (folders.lookup(top) ?? 0) + i.size) }
+    }
+    for (name, size) in folders.entries() { files.push(entry(name, "public.folder", size, true)) }
+    if files.len() > MANY { fail Broken { why: "too many files at once" } }
+    start(fd, "/Ask", "application/octet-stream", "")?
+    chunk(fd, samedrop.plist.write(samedrop.plist.table([("TransferID", samedrop.plist.table([("id", .Text { it: transfer.clone() })])), ("SenderComputerName", .Text { it: me.clone() }), ("SenderModelName", .Text { it: "MacBookPro18,3" }), ("SenderID", .Text { it: r[32..44].clone() }), ("BundleID", .Text { it: "com.apple.finder" }), ("ConvertMediaFormats", .Flag { it: false }), ("Files", .List { them: files })])).view_of())?
+    let _ = finish(fd, DECISION)?
+    start(fd, "/Upload", "application/x-dvzip", "TotalBytes: $total\r\nTransferID: $transfer\r\n")?
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    let top = samedrop.archive.header(".", "040700", 1, 0, now)
+    let sent = top.len()
+    chunk(fd, samedrop.archive.pack(std.bytes.of_str(top)).view_of())?
+    let (count, made): (u64, Map<str, bool>) = (1, Map.new())
+    for i in items {
+        for path in samedrop.quick.above(i.name) {
+            if made.contains(path) { continue }
+            count += 1
+            let head = samedrop.archive.header("./$path", "040700", count, 0, now)
+            chunk(fd, samedrop.archive.pack(std.bytes.of_str(head)).view_of())?
+            sent += head.len()
+            made.insert(path.clone(), true)
+        }
+        count += 1
+        let file = std.sys.Fs.open(i.path, .Read)?
+        defer std.sys.Fs.close_quiet(move file)
+        let head = samedrop.archive.header("./${i.name}", "100600", count, i.size, now)
+        chunk(fd, samedrop.archive.pack(std.bytes.of_str(head)).view_of())?
+        sent += head.len() + i.size
+        let at: u64 = 0
+        while at < i.size {
+            let b = std.bytes.Bytes.new()
+            let got = std.sys.Fs.read_at(file, at, std.num.min(PIECE, i.size - at), mut b)?
+            if got == 0 { fail Broken { why: "${i.name} became shorter while sending" } }
+            chunk(fd, samedrop.archive.pack(b.view_of()).view_of())?
+            at += got
+        }
+    }
+    let last = std.bytes.Bytes.new()
+    last.push_str(samedrop.archive.header("TRAILER!!!", "000000", count + 1, 0, 0))
+    for _ in 0..(512 - (sent + last.len()) % 512) % 512 { last.push_byte(0) }
+    chunk(fd, samedrop.archive.pack(last.view_of()).view_of())?
+    let _ = finish(fd, DECISION)?
+}
+
+test "files go from one side to the other, and nothing stays when the person says no" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let base = "${std.sys.temp_dir()}/apple-${std.enc.hex_str(std.sys.Random.bytes(6)?)}"
+        std.sys.Fs.create_dir(base)?
+        defer { let _: Option<()> = try std.sys.Fs.remove_tree(base) }
+        let big = Vec.filled(1_300_000, 7u8)
+        std.sys.Fs.write_atomic("$base/a", big)?
+        std.sys.Fs.write_atomic("$base/b", [])?
+        let items: Vec<samedrop.quick.Item> = [samedrop.quick.Item { path: "$base/a", name: "ü.png", size: big.len() }, samedrop.quick.Item { path: "$base/b", name: "b", size: 0 }, samedrop.quick.Item { path: "$base/b", name: "trip/day 1/b", size: 0 }, samedrop.quick.Item { path: "$base/a", name: "trip/a", size: big.len() }]
+        for yes in [true, false] {
+            let to = "$base/$yes"
+            let door = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+            defer std.sys.Net.close_quiet(move door)
+            let port = std.sys.Net.local_port(door)?
+            scope {
+                let guest = fork {
+                    let done: Option<()> = try {
+                        let fd = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, port), .None)?
+                        defer std.sys.Net.close_quiet(move fd)
+                        send(fd, "Me", items)?
+                    }
+                    done is .Some(_)
+                }
+                let got: Option<Vec<str>> = try {
+                    let fd = std.sys.Net.accept(door)?
+                    defer std.sys.Net.close_quiet(move fd)
+                    receive(fd, "You", to, { who, what, _ => yes && who == "Me" && what == "3 files and folders" }) { _ => }?
+                }
+                let sent = guest.join_ok()
+                assert sent == yes && got is .Some(_) == yes
+            }
+            if yes { assert std.sys.Fs.read("$to/ü.png")? == big && std.sys.Fs.read("$to/b")?.is_empty() && std.sys.Fs.read("$to/trip/day 1/b")?.is_empty() && std.sys.Fs.read("$to/trip/a")? == big } else { assert (try std.sys.Fs.stat(to)).is_err() }
+        }
+    }
+}
+
+
+priv fn guest(port: u16, files: Vec<(str, bool)>, parts: Vec<(str, str, str)>, waits: bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.tasks.Timeout, Broken } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, port), .None)?
+    defer std.sys.Net.close_quiet(move fd)
+    let list: Vec<samedrop.plist.Value> = [samedrop.plist.table([("FileName", .Text { it: f.0.clone() }), ("FileIsDirectory", .Flag { it: f.1 }), ("FileSize", .Whole { it: 1 })]) for f in files]
+    start(fd, "/Ask", "", "")?
+    chunk(fd, samedrop.plist.write(samedrop.plist.table([("Files", .List { them: list })])).view_of())?
+    let _ = finish(fd, 5)?
+    let all = ""
+    for (path, mode, content) in parts { all = "$all${samedrop.archive.header(path, mode, 1, content.len(), 1)}$content" }
+    start(fd, "/Upload", "", "")?
+    chunk(fd, samedrop.archive.pack(std.bytes.of_str("$all${samedrop.archive.header("TRAILER!!!", "000000", 1, 0, 0)}")).view_of())?
+    if waits { let _ = finish(fd, 5)? } else { samedrop.wire.send(fd, "0\r\n\r\n")? }
+}
+
+test "only what the person accepted is stored, whole and marked, and nothing that was there is touched" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let base = "${std.sys.temp_dir()}/apple-${std.enc.hex_str(std.sys.Random.bytes(6)?)}"
+        std.sys.Fs.create_dir(base)?
+        defer { let _: Option<()> = try std.sys.Fs.remove_tree(base) }
+        let many: Vec<(str, bool)> = [("$n.jpg", false) for n in 0..4001u64]
+        let cases: Vec<(Vec<(str, bool)>, Vec<(str, str, str)>, bool, u64)> = [
+            ([("a.jpg", false)], [("./a.jpg", "100600", "x")], true, 1),
+            ([("a.jpg", false)], [("./a.jpg", "100600", "x")], false, 1),
+            ([("d", true)], [("./d", "040700", ""), ("./d/e/x", "100600", "x"), ("./d/y", "100600", "y")], true, 4),
+            ([("ü.jpg", false), ("ö.jpg", false)], [("./u\u{308}.jpg", "100600", "x"), ("./ö.jpg", "100600", "y")], true, 2),
+            ([("a.jpg", false), ("a.jpg", false)], [("./T", "040700", ""), ("./T/a.jpg", "100600", "x"), ("./a.jpg", "100600", "y")], true, 2),
+            ([("a.jpg", false), ("a.jpg", false)], [("./T", "040700", ""), ("./T/b.jpg", "100600", "x"), ("./a.jpg", "100600", "y")], true, 0),
+            ([("d", true), ("d", false)], [("./d", "100600", "x")], true, 0),
+            ([("d", true), ("d", false)], [("./T/d", "100600", "x"), ("./d", "040700", ""), ("./d/y", "100600", "y")], true, 3),
+            ([("A", false), ("x", false)], [("./A", "100600", "x"), ("./a/x", "100600", "y")], true, 2),
+            ([("n".repeat(2000), false)], [], true, 0),
+            ([("a", false), ("b", false)], [("./A", "100600", "x"), ("./a/x", "100600", "y")], true, 0),
+            ([("A", false), ("x", false)], [("./A", "100600", "x"), ("./a/y", "100600", "y")], true, 0),
+            ([("a.jpg", false)], [("./a.jpg/1.command", "100600", "x")], true, 0),
+            ([("a.jpg", false)], [("./a.jpg", "040700", "")], true, 0),
+            ([("d", true)], [("./d", "100600", "x")], true, 0),
+            ([("a.jpg", false)], [("./b.jpg", "100600", "x")], true, 0),
+            ([("a.jpg", false)], [("./a.jpg", "100600", "x"), ("./b.jpg", "100600", "x")], true, 0),
+            ([("a.jpg", false), ("b.jpg", false)], [("./a.jpg", "100600", "x")], true, 0),
+            (many, [], true, 0),
+        ]
+        for n in 0..cases.len() {
+            let (files, parts, waits, count) = cases[n]
+            let to = "$base/$n"
+            let marks = std.sync.Mutex.new(0u64)
+            defer { let _ = std.sync.Mutex.into_inner(move marks) }
+            let door = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+            defer std.sys.Net.close_quiet(move door)
+            let port = std.sys.Net.local_port(door)?
+            let got: Option<Vec<str>> = .None
+            scope {
+                let other = fork { let _: Option<()> = try guest(port, files, parts, waits) }
+                got = try {
+                    let fd = std.sys.Net.accept(door)?
+                    defer std.sys.Net.close_quiet(move fd)
+                    receive(fd, "You", to, { _, _, _ => true }) { _ => std.sync.Mutex.with(marks) { mut m => m += 1 } }?
+                }
+                other.join_ok()
+            }
+            let marked = std.sync.Mutex.with(marks) { mut m => m }
+            assert got is .Some(_) == (count > 0)
+            assert (try std.sys.Fs.stat(to)).is_ok() == (count > 0) && (try std.sys.Fs.stat("$to.part")).is_err()
+            if count > 0 { assert marked == count }
+        }
+        assert std.sys.Fs.read("$base/4/a.jpg")? == std.bytes.of_str("x") && std.sys.Fs.read("$base/4/2 a.jpg")? == std.bytes.of_str("y")
+        let door = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move door)
+        let again: Option<Vec<str>> = try receive(door, "You", "$base/0", { _, _, _ => true }) { _ => }
+        assert again is .None && std.sys.Fs.read("$base/0/a.jpg")? == std.bytes.of_str("x")
+    }
+}
+
+test "more and bigger files than anyone could send do not end the program" {
+    let asked: Map<str, str> = Map.new()
+    for n in 0..9000u64 { asked.insert(".Files.$n.FileName", "a"); asked.insert(".Files.$n.FileSize", "${std.u64.MAX}") }
+    assert wished(asked).names.len() == MANY + 1
+}

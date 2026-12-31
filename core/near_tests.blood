@@ -1,0 +1,76 @@
+namespace samebox.near
+
+priv fn at(host: u8, port: u16) -> std.sys.SocketAddr { std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([10, 0, 0, host]), port) }
+
+priv fn found(name: str, called: str, host: u8, port: u16) -> samedrop.mdns.Found needs { std.sys.Random } fails { std.os.Errno } {
+    samedrop.mdns.Found { name: name.clone(), at: at(host, port), notes: samedrop.quick.sign(called, 1)?.1 }
+}
+
+test "devices are listed once, keep their name, and leave when they go quiet" {
+    provide { std.sys.Host } {
+        let s = State { own: "me" }
+        note(mut s, [found("a", "Phone", 2, 1)?, found("a", "Phone", 3, 1)?, found("me", "This computer", 4, 1)?], 100)
+        assert s.spots.len() == 1 && s.spots[0].at.len() == 2 && s.spots[0].name == "Phone" && s.spots[0].kind == 1
+        note(mut s, [samedrop.mdns.Found { name: "a", at: at(2, 9), notes: [] }], 105)
+        assert s.spots.len() == 1 && s.spots[0].name == "Phone" && s.spots[0].at == [at(2, 9)]
+        note(mut s, [], 116)
+        assert shown(s, 105).len() == 1 && shown(s, 116).is_empty() && s.spots.len() == 1
+        for n in 0..200 { note(mut s, [found("d$n", "x\u{202e}y", 2, 1)?], 200) }
+        assert s.spots.len() == FOUND && s.spots[0].name == "x?y"
+        note(mut s, [], 900)
+        assert s.spots.is_empty()
+        for bad in ["", "a\u{1b}[2J", "a b", "ü", "a\n"] { note(mut s, [found(bad, "x", 2, 1)?], 900) }
+        assert s.spots.is_empty()
+    }
+}
+
+priv fn world() -> samebox.world.World {
+    let facts = samebox.world.Facts { home: "/h", user: "/u", search: 1, unit: "" }
+    samebox.world.World.new(facts, samebox.config.Config { device: "d", name: "n", boxes: [] }, "i")
+}
+
+test "a question ends once, by an answer, by time or when it is taken back" {
+    provide { std.sys.Host } {
+        let x = world()
+        for (id, state, yes, over, ends, pause) in [(1u64, "asking", false, false, "asking", false), (2, "asking", true, false, "moving", false), (3, "asking", true, true, "moving", false), (4, "cancelled", true, false, "cancelled", true), (5, "asking", false, true, "cancelled", true)] {
+            x.near = State { asking: id }
+            x.transfers.insert(id, samebox.control.Transfer { id, sending: false, state: state.clone(), name: "" })
+            if yes { let _ = x.near.accepted.insert(id) }
+            let said = settle(mut x, id, over)
+            assert x.transfers.get_view(id) is .Some(t) && t.state == ends
+            assert (said is .None) == (ends == "asking") && (said ?? false) == (ends == "moving")
+            assert (x.near.asking == 0) == (ends != "asking") && (x.near.quiet > 0) == pause && x.near.quiet <= ticks() + SHY
+        }
+    }
+}
+
+test "what arrives never replaces a file and cannot pose as Samebox's own folder" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let (staging, into) = ("${t.path()}/staging", "${t.path()}/into")
+        for d in ["$staging/in/Trip/.samebox", "$staging/in/.Samebox", "$staging/in/Trip/src", into.clone()] { std.sys.Fs.make_dir_all(d)? }
+        std.sys.Fs.write("$staging/in/Trip/.samebox/index", std.bytes.of_str("trap"))?
+        std.sys.Fs.write("$staging/in/note", std.bytes.of_str("new"))?
+        std.sys.Fs.write("$into/note", std.bytes.of_str("old"))?
+        std.sys.Fs.write("$staging/in/.SameboxIgnore", std.bytes.of_str("*"))?
+        std.sys.Fs.write("$staging/in/Trip/src/.sameboxignore", std.bytes.of_str("*.o"))?
+        assert place(staging, into)? == into
+        assert std.sys.Fs.read_text("$into/note")? == "old" && std.sys.Fs.read_text("$into/note 2")? == "new"
+        assert !std.sys.Fs.exists("$into/.Samebox")? && !std.sys.Fs.exists("$into/Trip/.samebox")?
+        assert !std.sys.Fs.exists("$into/.sameboxignore")? && std.sys.Fs.read_text("$into/_.SameboxIgnore")? == "*" && std.sys.Fs.exists("$into/Trip/src/.sameboxignore")?
+        assert std.sys.Fs.read_text("$into/Trip/_.samebox/index")? == "trap"
+    }
+}
+
+test "a clock that is set back does not keep the question from the screen" {
+    provide { std.sys.Host } {
+        let x = world()
+        x.near = State { asking: 1, window: ticks() - WINDOW - 1 }
+        let w = std.sync.Shared.new_mutex<samebox.world.World>(move x)
+        defer std.sync.Shared.release_mutex(move w)
+        assert open(w, 1) && !open(w, 2)
+        w.with_mutex { mut y => y.near.window = ticks() }
+        assert !open(w, 1)
+    }
+}

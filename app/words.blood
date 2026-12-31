@@ -106,6 +106,20 @@ fn seen(c: samebox.control.Computer, now: i64, same: bool) -> str {
     if c.seen == 0 { "not seen yet" } else { "last seen ${ago(now, c.seen)}" }
 }
 
+fn transfer_text(t: samebox.control.Transfer) -> str {
+    let who = if t.with.is_empty() { "the other computer" } else { t.with.clone() }
+    match t.state {
+        "asking" => "Waiting for your answer."
+        "comparing" => "$who accepted. Does it show the code ${t.code} too?"
+        "waiting" => if t.near { "Waiting for $who to accept.${if t.code.is_empty() { "" } else { " Code: ${t.code}." }}" } else if t.phone && t.with.is_empty() { "Waiting for a phone to scan the code." } else if t.phone && !t.sending { "Waiting for a choice on the ${t.with}." } else if t.sending { "Waiting for the other computer.${if t.links == 0 { "" } else if t.links == 1 { " One link is left out." } else { " ${grouped(t.links)} links are left out." }}" } else { "Looking for the other computer." }
+        "moving" => "${size(t.moved)} of ${size(t.bytes)} ${if t.sending { "to" } else { "from" }} $who"
+        "placing" => "Putting everything in place."
+        "done" => if t.near && !t.sending { "Arrived from $who" } else { "${files(t.files)}, ${size(t.bytes)}, ${if t.sending { "went to" } else { "arrived from" }} $who" }
+        "cancelled" => "Cancelled."
+        _ => "Stopped: ${t.why}."
+    }
+}
+
 struct Line { kind: str, text: str, detail: str, at: i64 }
 
 fn event_text(e: samebox.control.Event, count: u64) -> str {

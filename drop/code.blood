@@ -1,0 +1,146 @@
+namespace samedrop.code
+
+pub struct Met { pub name: str, pub kind: u8, pub scanned: bool }
+
+priv fn part(key: [u8], what: str) -> Vec<u8> { std.crypto.hkdf_sha256_expand(std.crypto.hkdf_sha256_extract([], key), what, 16) ?? { [] } }
+
+pub fn fresh() -> Vec<u8> needs { std.sys.Random } fails { std.os.Errno } {
+    let point = std.bytes.Bytes.new()
+    tls.p256_public(samedrop.cert.secret()?, mut point)
+    let out: Vec<u8> = [0, 0, 2 + point.view_of()[64] % 2]
+    out.push_bytes(point.view_of()[1..33])
+    out
+}
+
+pub fn link(key: [u8]) -> str { "https://quickshare.google/qrcode#key=${std.enc.base64_str(key, .UrlNoPad)}" }
+
+priv fn info(txt: [u8]) -> Option<Vec<u8>> {
+    let at: u64 = 0
+    while at < txt.len {
+        let end = at + 1 + txt[at].to_u64()
+        if end > txt.len { return .None }
+        if end - at > 3 && txt[at + 1] == 'n' && txt[at + 2] == '=' { return try std.enc.base64_decode_vec_with(txt[at + 3..end], .UrlNoPad, .Lenient) }
+        at = end
+    }
+    .None
+}
+
+pub fn who(txt: [u8]) -> (str, u8) { let b = info(txt) ?? []; (samedrop.quick.named(b), if b.is_empty() { 0 } else { (b[0] >> 1) & 7 }) }
+
+pub fn met(key: [u8], txt: [u8]) -> Option<Met> {
+    let b = info(txt)?
+    let hidden = b.len() > 0 && b[0] & 16 != 0
+    let at = if hidden || b.len() < 18 { 17u64 } else { 18 + b[17].to_u64() }
+    if at > b.len() { return .None }
+    let ((name, kind), token) = (who(txt), part(key, "advertisingContext"))
+    while at + 2 <= b.len() {
+        let end = at + 2 + b[at + 1].to_u64()
+        if end > b.len() { break }
+        let it = b.view_of()[at + 2..end]
+        if b[at] == 1 && it == token { return .Some(Met { name, kind, scanned: true }) }
+        if b[at] == 1 && it.len > 28 {
+            let plain = std.bytes.Bytes.new()
+            let opened: Option<()> = try std.crypto.aes_gcm_open(part(key, "encryptionKey"), it[0..12], token, it[12..it.len], mut plain)
+            if opened is .Some(_) { return .Some(Met { name: std.text.from_utf8_lossy(plain.view_of()), kind, scanned: true }) }
+        }
+        at = end
+    }
+    .Some(Met { name, kind, scanned: false })
+}
+
+pub const SIDE: u64 = 37
+
+priv fn times(a: u8, b: u8) -> u8 {
+    let (out, x): (u32, u32) = (0, a.to_u32())
+    for i in 0..8u32 { if (b.to_u32() >> i) & 1 != 0 { out = out ^ x }; x = (x << 1) ^ (if x >= 128 { 0x11D } else { 0 }) }
+    out.to_u8()
+}
+
+priv fn checks(data: Vec<u8>) -> Vec<u8> {
+    let base = Vec.filled(26, 0u8)
+    base[25] = 1
+    let root: u8 = 1
+    for _ in 0..26 {
+        for i in 0..26u64 { base[i] = times(base[i], root) ^ (if i < 25 { base[i + 1] } else { 0 }) }
+        root = times(root, 2)
+    }
+    let out = Vec.filled(26, 0u8)
+    for b in data {
+        let lead = b ^ out[0]
+        for i in 0..26u64 { out[i] = (if i < 25 { out[i + 1] } else { 0 }) ^ times(base[i], lead) }
+    }
+    out
+}
+
+priv fn fixed(x: u64, y: u64) -> bool { (x < 9 && y < 9) || (x >= SIDE - 8 && y < 9) || (x < 9 && y >= SIDE - 8) || x == 6 || y == 6 || (x >= 28 && x <= 32 && y >= 28 && y <= 32) }
+
+priv fn ring(x: u64, y: u64, cx: u64, cy: u64) -> u64 { std.num.max(if x > cx { x - cx } else { cx - x }, if y > cy { y - cy } else { cy - y }) }
+
+pub fn drawn(key: [u8]) -> Vec<bool> {
+    let text = link(key)
+    let bytes: Vec<u8> = [0x40 | (text.len() >> 4).to_u8(), ((text.len() & 15) << 4).to_u8()]
+    for b in std.bytes.of_str(text) { let last = bytes.len() - 1; bytes[last] = bytes[last] | (b >> 4); bytes.push((b & 15) << 4) }
+    let pad: u8 = 0xEC
+    while bytes.len() < 108 { bytes.push(pad); pad = pad ^ 0xFD }
+    let extra = checks(bytes)
+    bytes.push_bytes(extra)
+    let out = Vec.filled(SIDE * SIDE, false)
+    for y in 0..SIDE { for x in 0..SIDE {
+        let near = std.num.min(ring(x, y, 3, 3), std.num.min(ring(x, y, SIDE - 4, 3), ring(x, y, 3, SIDE - 4)))
+        out[y * SIDE + x] = if near <= 4 { near != 2 && near != 4 } else if ring(x, y, 30, 30) <= 2 { ring(x, y, 30, 30) != 1 } else { fixed(x, y) && (x == 6 || y == 6) && (x + y) % 2 == 0 }
+    } }
+    let format: u64 = 0x77C4
+    for i in 0..15u64 {
+        let on = (format >> i) & 1 != 0
+        let (x, y) = if i < 6 { (8u64, i) } else if i < 8 { (8u64, i + 1) } else if i == 8 { (7u64, 8u64) } else { (14 - i, 8u64) }
+        out[y * SIDE + x] = on
+        let (p, q) = if i < 8 { (SIDE - 1 - i, 8u64) } else { (8u64, SIDE - 15 + i) }
+        out[q * SIDE + p] = on
+    }
+    out[(SIDE - 8) * SIDE + 8] = true
+    let bit: u64 = 0
+    for pair in 0..18u64 {
+        let right = if pair < 15 { SIDE - 1 - pair * 2 } else { 5 - (pair - 15) * 2 }
+        for step in 0..SIDE { for side in 0..2u64 {
+            let (x, y) = (right - side, if pair % 2 == 0 { SIDE - 1 - step } else { step })
+            if fixed(x, y) { continue }
+            let on = bit < bytes.len() * 8 && (bytes[bit / 8] >> (7 - bit % 8).to_u8()) & 1 != 0
+            out[y * SIDE + x] = on != ((x + y) % 2 == 0)
+            bit += 1
+        } }
+    }
+    out
+}
+
+test "a phone that scanned the code is recognised, with its name open or hidden" {
+    provide { std.sys.Host } {
+        let (key, other) = (fresh()?, fresh()?)
+        assert key.len() == 35 && link(key).len() == 37 + 47
+        let token = part(key, "advertisingContext")
+        let sealed = std.bytes.Bytes.new()
+        std.crypto.aes_gcm_seal(part(key, "encryptionKey"), Vec.filled(12, 9u8), token, "S20+", mut sealed)?
+        let open = samedrop.quick.about("S20+", 3, Vec.filled(16, 1u8))
+        let shut: Vec<u8> = [18]
+        shut.push_bytes(Vec.filled(16, 1u8))
+        let secret = Vec.filled(12, 9u8)
+        secret.push_bytes(sealed.view_of())
+        for (start, value) in [(open.clone(), token), (shut, secret)] {
+            let b = start.clone()
+            b.push_bytes([2, 1, 1, 1, value.len().to_u8()])
+            b.push_bytes(value)
+            let note = "n=${std.enc.base64_str(b, .UrlNoPad)}"
+            let txt: Vec<u8> = [3, 'a', '=', 'b', note.len().to_u8()]
+            txt.push_str(note)
+            let (yes, no) = (met(key, txt) ?? { fail std.os.Errno { code: 1 } }, met(other, txt) ?? { fail std.os.Errno { code: 1 } })
+            assert yes.scanned && yes.kind == (if start[0] == 18 { 1 } else { 3 }) && yes.name == "S20+" && !no.scanned
+            for cut in 0..txt.len() { let m = met(key, txt.view_of()[0..cut]); assert m is .None || cut == 4 }
+        }
+    }
+}
+
+test "a drawn code stays the one Apple's reader could read" {
+    let key: Vec<u8> = [0, 0, 2]
+    key.push_bytes(Vec.filled(32, 7u8))
+    let bits: Vec<u8> = [if on { 1u8 } else { 0u8 } for on in drawn(key)]
+    assert std.enc.hex_str(std.crypto.sha256(bits)) == "ee662ca050638883b1c46a2be1019d44411d5ad54fddd36533f908ebd5741ccb"
+}

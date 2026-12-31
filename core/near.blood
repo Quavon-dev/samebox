@@ -1,0 +1,271 @@
+namespace samebox.near
+
+priv const HELPERS: u64 = 4
+priv const LAPTOP: u8 = 3
+priv const PATIENCE: i64 = 50
+priv const FRESH: i64 = 10
+priv const KEEP: i64 = 600
+priv const EACH: u64 = 2
+priv const FOUND: u64 = 64
+priv const SHY: i64 = 300
+priv const WINDOW: i64 = 4
+
+pub struct Gift { pub id: u64, pub to: str, pub items: Vec<samedrop.quick.Item> }
+
+pub struct Spot { pub id: str, pub name: str, pub kind: u8, pub at: Vec<std.sys.SocketAddr>, pub seen: i64 }
+
+pub struct State { pub until: i64 = 0, pub own: str = "", pub spots: Vec<Spot> = [], pub asking: u64 = 0, pub accepted: Set<u64> = Set.new(), pub refused: i64 = 0, pub quiet: i64 = 0, pub window: i64 = 0, pub guests: Vec<u32> = [], pub guard: samedrop.guard.Guard = samedrop.guard.Guard {} }
+
+fn ticks() -> i64 needs { std.sys.Clock } { std.sys.Clock.now().to_i64() / 1_000_000_000 }
+
+fn note(mut s: State, found: Vec<samedrop.mdns.Found>, now: i64) {
+    for f in found {
+        if f.name == s.own || !proper(f.name) { continue }
+        let (given, kind) = samedrop.code.who(f.notes)
+        let name = if given.trim().is_empty() { "" } else { samedrop.words.short(given) }
+        let known = false
+        for i in 0..s.spots.len() {
+            if s.spots[i].id != f.name { continue }
+            known = true
+            if s.spots[i].seen != now { s.spots[i].at = []; s.spots[i].seen = now }
+            if !s.spots[i].at.contains(f.at) { s.spots[i].at.push(f.at) }
+            if !name.is_empty() { s.spots[i].name = name.clone(); s.spots[i].kind = kind }
+        }
+        if known { continue }
+        if s.spots.len() >= FOUND { s.spots.retain { o => now - o.seen <= FRESH } }
+        if s.spots.len() < FOUND { s.spots.push(Spot { id: f.name.clone(), name, kind, at: [f.at], seen: now }) }
+    }
+    s.spots.retain { o => now - o.seen <= KEEP }
+}
+
+priv fn proper(id: str) -> bool {
+    for i in 0..id.len() { let b = id.byte(i); if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_') { return false } }
+    !id.is_empty()
+}
+
+pub fn shown(s: State, now: i64) -> Vec<samebox.control.Near> { [samebox.control.Near { id: o.id.clone(), name: o.name.clone(), kind: o.kind } for o in s.spots if now - o.seen <= FRESH] }
+
+pub fn called(name: str, kind: u8) -> str { if !name.is_empty() { name.clone() } else { match kind { 1 => "Android phone", 2 => "Android tablet", _ => "Hidden device" } } }
+
+pub fn search(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks, samedrop.mdns.Ether } {
+    loop {
+        if (w.with_mutex { mut x => !x.closing && x.near.until > ticks() }) {
+            let found = samedrop.mdns.look(samedrop.quick.KIND, 2)
+            let now = ticks()
+            w.with_mutex { mut x => note(mut x.near, found, now) }
+        }
+        if (try std.tasks.sleep(std.time.millis(200))).is_err() { return }
+    }
+}
+
+pub fn signal(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>) needs { std.sys.Process, std.sys.Random, std.sys.Clock, std.tasks.Tasks } {
+    if !samebox.config.windows() { return }
+    loop {
+        if (w.with_mutex { mut x => !x.closing && x.near.until > ticks() }) {
+            if !samedrop.wake.phones(20, { => w.with_mutex { mut x => !x.closing && x.near.until > ticks() } }) && (try std.tasks.sleep(std.time.seconds(60))).is_err() { return }
+        }
+        if (try std.tasks.sleep(std.time.seconds(1))).is_err() { return }
+    }
+}
+
+priv fn stopped(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64) -> bool { w.with_mutex { mut x => x.closing || (if x.transfers.get_view(id) is .Some(t) { t.state == "cancelled" } else { false }) } }
+
+priv fn hang_up(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std.os.Fd, id: u64) needs { std.tasks.Tasks, samedrop.mdns.Ether } {
+    while !stopped(w, id) { if (try std.tasks.sleep(std.time.millis(100))).is_err() { return } }
+    if (try std.tasks.sleep(std.time.millis(if (w.with_mutex { mut x => x.closing }) { 0 } else { 2000 }))).is_ok() { samedrop.mdns.cut(fd) }
+}
+
+priv fn same(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std.os.Fd, id: u64) -> bool needs { std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    let until = ticks() + PATIENCE
+    let _ = samebox.parcel.update(w, id) { mut t => t.state = "comparing" }
+    while ticks() < until {
+        if samedrop.wire.gone(fd) { let _ = samebox.parcel.update(w, id) { mut t => t.state = "failed"; t.why = samebox.config.sentence("the other side cancelled") }; break }
+        let state = w.with_mutex { mut x => if x.transfers.get_view(id) is .Some(t) { t.state.clone() } else { "" } }
+        if state != "comparing" { return state == "moving" && !stopped(w, id) }
+        if (try std.tasks.sleep(std.time.millis(100))).is_err() { break }
+    }
+    false
+}
+
+priv fn hand(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std.os.Fd, g: Gift, name: str) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    try {
+        samedrop.quick.send(fd, name, LAPTOP, g.items, { => same(w, fd, g.id) }, { part => let _ = samebox.parcel.update(w, g.id) { mut t => t.state = "moving"; t.moved = t.bytes / 100 * part }; !stopped(w, g.id) }) { pin => let _ = samebox.parcel.update(w, g.id) { mut t => t.code = pin.clone() } }?
+        ""
+    } catch {
+        samedrop.quick.Broken { why } => if why == "refused" { "the other side declined" } else { why }
+        std.sys.IoError { path, kind } => if (g.items.any { i => i.path == path }) { "$path: ${kind.message()}" } else { "the connection was lost" }
+        _ => "the connection was lost"
+    }
+}
+
+priv fn send(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, g: Gift, name: str) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, samedrop.mdns.Ether } {
+    let at = w.with_mutex { mut x => let out: Vec<std.sys.SocketAddr> = []; for o in x.near.spots { if o.id == g.to { out = o.at.clone() } }; out }
+    let why = "it is no longer nearby"
+    for one in at {
+        if stopped(w, g.id) { return why }
+        let fd: std.os.Fd = std.sys.Net.connect(one, .Some(std.os.Timespec { sec: 4, nsec: 0 })) catch { _ => { why = "it could not be reached"; continue } }
+        defer std.sys.Net.close_quiet(move fd)
+        scope {
+            let watch = fork { hang_up(w, fd, g.id) }
+            defer watch.cancel()
+            why = hand(w, fd, g, name)
+        }
+        if why.is_empty() || stopped(w, g.id) || (w.with_mutex { mut x => if x.transfers.get_view(g.id) is .Some(t) { !t.code.is_empty() } else { true } }) { return why }
+    }
+    why
+}
+
+pub fn give(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, gifts: std.sync.Channel<Gift>) needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, samedrop.mdns.Ether } {
+    loop {
+        let next: Option<Gift> = try gifts.recv()
+        let .Some(g) = next else { return }
+        let why = send(w, g, w.with_mutex { mut x => x.config.name.clone() })
+        let _ = samebox.parcel.update(w, g.id) { mut t => t.state = if why.is_empty() { "done" } else { "failed" }; if why.is_empty() { t.moved = t.bytes } else { t.why = samebox.config.sentence(why) } }
+    }
+}
+
+priv fn open(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64) -> bool needs { std.sys.Clock } { w.with_mutex { mut x => x.near.asking == id && ticks() - x.near.window > WINDOW } }
+
+priv fn dialog(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64, text: str, until: i64) needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let said = false
+    loop {
+        if (try std.tasks.sleep(std.time.seconds(WINDOW))).is_err() || ticks() >= until { return }
+        if !open(w, id) { continue }
+        if samedrop.ask.window("Samebox", text, std.num.max(until - ticks(), 1).to_u64(), { => open(w, id) }) is .Some(it) { said = it; break }
+    }
+    if said { w.with_mutex { mut x => if x.near.asking == id { let _ = x.near.accepted.insert(id) } } } else { let _ = samebox.parcel.update(w, id) { mut t => if t.state == "asking" { t.state = "cancelled" } } }
+}
+
+priv fn settle(mut x: samebox.world.World, id: u64, over: bool) -> Option<bool> needs { std.sys.Clock } {
+    let .Some(t) = x.transfers.lookup(id) else { x.near.asking = 0; return .Some(false) }
+    let yes = x.near.accepted.remove(id) && !t.over() && !x.closing
+    if !yes && !over && !t.over() && !x.closing { return .None }
+    x.near.asking = 0
+    x.near.refused = if yes { 0 } else { std.num.min(x.near.refused + 1, 10) }
+    x.near.quiet = if yes { 0 } else { ticks() + std.num.min(SHY, 5 * x.near.refused * x.near.refused) }
+    t.state = if yes { "moving" } else { "cancelled" }
+    x.transfers.insert(id, t)
+    .Some(yes)
+}
+
+priv fn ask(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std.os.Fd, into: str, id: u64, sender: str, what: str, code: str, bytes: u64) -> bool needs { std.sys.Poll, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let (now, asked) = (ticks(), Option.Some(false))
+    let (from, things) = (if sender == samedrop.quick.HIDDEN { "A hidden device" } else { samedrop.words.short(sender) }, samedrop.words.short(what))
+    let free = w.with_mutex { mut x =>
+        if x.closing || x.config.near != into || x.near.asking != 0 || x.near.quiet > now { return false }
+        x.near.asking = id
+        samedrop.guard.asked(mut x.near.guard)
+        samebox.parcel.list(mut x, samebox.control.Transfer { id, sending: false, state: "asking", name: things.clone(), with: from.clone(), bytes, near: true, code: code.clone() })
+        true
+    }
+    if !free { return false }
+    scope {
+        let window = fork { dialog(w, id, "Accept “$things” (${samedrop.words.size(bytes)}) from “$from”?\n\nCode: $code", now + PATIENCE) }
+        defer window.cancel()
+        loop {
+            let over = ticks() - now >= PATIENCE || samedrop.wire.gone(fd) || (try std.tasks.sleep(std.time.millis(100))).is_err()
+            asked = w.with_mutex { mut x => settle(mut x, id, over) }
+            if asked is .Some(_) { break }
+        }
+    }
+    asked ?? false
+}
+
+fn tame(folder: str) needs { std.sys.Fs } fails { std.sys.IoError, samebox.parcel.Stop } {
+    for e in std.sys.Fs.list(folder)? {
+        let path = "$folder/${e.name}"
+        if !samebox.state.safe_path(e.name) { path = samebox.parcel.settle(path, folder, samebox.phone.clean(e.name), e.kind is .Dir)? }
+        if e.kind is .Dir { tame(path)?; continue }
+        let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let _ = try std.sys.set_file_mode(fd, 0o644)
+    }
+}
+
+fn place(staging: str, into: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, samebox.parcel.Stop } {
+    tame("$staging/in")?
+    let all = std.sys.Fs.list("$staging/in")?
+    let first = ""
+    for e in all { let to = samebox.parcel.settle("$staging/in/${e.name}", into, e.name, e.kind is .Dir)?; if first.is_empty() { first = to } }
+    if all.len() == 1 { first } else { into.clone() }
+}
+
+priv fn ready(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64, into: str, notes: str, note: str, staging: str) -> bool needs { std.sys.Fs } {
+    samebox.parcel.open_staging(notes, note, staging) catch { std.sys.IoError { kind, .. } => {
+        let _ = samebox.parcel.update(w, id) { mut t => t.state = "failed"; t.why = samebox.config.sentence(samebox.parcel.disk(into, kind).why) }
+        return false
+    } }
+    true
+}
+
+priv fn take(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std.os.Fd, into: str, id: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.Random, std.sys.Clock, std.tasks.Tasks, samedrop.radio.Radio } {
+    let why = ""
+    try {
+        let key = samebox.session.array32(std.sys.Random.bytes(32)?)
+        let (notes, name, staging) = (w.with_mutex { mut x => "${x.facts.home}/parcels" }, samebox.parcel.note_name(key, into), samebox.parcel.hidden(into)?)
+        w.with_mutex { mut x => let _ = x.receiving.insert(name.clone()) }
+        defer { samebox.parcel.drop_note("$notes/$name"); w.with_mutex { mut x => let _ = x.receiving.remove(name) } }
+        let _ = samedrop.quick.receive(fd, "$staging/in", { sender, what, code, bytes => ask(w, fd, into, id, sender, what, code, bytes) && ready(w, id, into, notes, "$notes/$name", staging) }, { part => let _ = samebox.parcel.update(w, id) { mut t => t.moved = t.bytes / 100 * part }; !stopped(w, id) }) { f => let _ = samedrop.radio.from_outside(f) }?
+        if !samebox.parcel.update(w, id, { mut t => t.state = "placing" }) { return }
+        samebox.parcel.mark("$staging/in")?
+        let to = place(staging, into)?
+        let _ = samebox.parcel.update(w, id) { mut t => t.state = "done"; t.moved = t.bytes; t.path = to.clone() }
+    } catch {
+        samedrop.quick.Broken { why: said } => why = said
+        samebox.parcel.Stop { why: said, .. } => why = said
+        std.sys.IoError { path, kind } => why = if path.is_empty() { "the connection was lost" } else { samebox.parcel.disk(into, kind).why }
+        std.os.Errno { .. } => why = "no secure random numbers available"
+        std.tasks.Timeout { .. } => why = "the other device went silent"
+    }
+    let _ = samebox.parcel.update(w, id) { mut t => t.state = "failed"; t.why = samebox.config.sentence(why) }
+}
+
+priv fn welcome(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, door: std.os.Fd, into: str, own: str) needs { std.os.Libc, samedrop.mdns.Ether, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.Random, std.sys.Clock, std.tasks.Tasks, samedrop.radio.Radio } {
+    while (w.with_mutex { mut x => x.config.near == into && x.near.own == own }) {
+        let fd: std.os.Fd = try {
+            samedrop.wire.ready(door, std.sys.Interest.of(.Readable), samedrop.wire.within(1))?
+            std.sys.Net.accept_nonblocking(door)?
+        } catch { _ => { if (try std.tasks.sleep(std.time.millis(20))).is_err() { return }; continue } }
+        let from: u32 = (try std.os.peer_addr(fd)).ok() ?? 0
+        let id = w.with_mutex { mut x =>
+            if x.near.guests.count({ g => g == from }) >= EACH || !samedrop.guard.enter(mut x.near.guard, ticks()) { return 0u64 }
+            x.near.guests.push(from)
+            samebox.world.next_id(mut x)
+        }
+        if id == 0 { std.sys.Net.close_quiet(move fd); continue }
+        defer { w.with_mutex { mut x => for i in 0..x.near.guests.len() { if x.near.guests[i] == from { let _ = try x.near.guests.remove(i); break } } } }
+        scope {
+            let watch = fork { hang_up(w, fd, id) }
+            defer watch.cancel()
+            take(w, fd, into, id)
+        }
+        std.sys.Net.close_quiet(move fd)
+    }
+}
+
+pub fn host(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>) needs { std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.Random, std.sys.Clock, std.tasks.Tasks, samedrop.mdns.Ether, samedrop.radio.Radio } {
+    loop {
+        let (into, name) = w.with_mutex { mut x => (x.config.near.clone(), x.config.name.clone()) }
+        if !into.is_empty() {
+            let _: Option<()> = try {
+                let door = std.sys.Net.listen(std.sys.SocketAddr.unspecified(0), std.sys.ListenOptions {})?
+                defer std.sys.Net.close_quiet(move door)
+                std.sys.Net.set_nonblocking(door, true)?
+                let (id, notes) = samedrop.quick.sign(name, LAPTOP)?
+                let s = samedrop.mdns.Sign { kind: samedrop.quick.KIND, name: id.clone(), notes, port: std.sys.Net.local_port(door)? }
+                w.with_mutex { mut x => x.near.own = id.clone() }
+                scope {
+                    let helpers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+                    let offer = fork { samedrop.mdns.offer(s, samedrop.wire.within(31_536_000)) }
+                    for _ in 0..HELPERS { helpers.push_linear(fork { welcome(w, door, into, id) }) }
+                    while (w.with_mutex { mut x => !x.closing && x.config.near == into && x.config.name == name }) { if (try std.tasks.sleep(std.time.millis(300))).is_err() { break } }
+                    offer.cancel()
+                    w.with_mutex { mut x => x.near.own = "" }
+                    while (w.with_mutex { mut x => !x.closing && x.transfers.values().any { t => t.near && !t.sending && !t.over() } }) { if (try std.tasks.sleep(std.time.millis(300))).is_err() { break } }
+                    Vec.drain_with<std.tasks.Task<(), std.tasks.NoError>>(move helpers) { move t => t.cancel() }
+                }
+            }
+        }
+        if (try std.tasks.sleep(std.time.millis(500))).is_err() { return }
+    }
+}

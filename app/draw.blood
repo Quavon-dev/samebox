@@ -15,10 +15,11 @@ fn draw(m: Model, mut v: ui.View<Msg>) {
                     sidebar(m, l, mut v)
                     let bar = v.style(ui.Style { bg: .Some(l.line), corners: .Sharp })
                     v.rect("edge", ui.Box { w: .Fixed(1.0), h: .Fill, style: bar })
-                    v.scroll("${m.box}${if m.page == .Box { "" } else { "computer" }}", ui.Box { h: .Fill }) { mut v =>
+                    v.scroll("${m.box}${match m.page { .Box => "", .Send => "send", .Computer => "computer" }}", ui.Box { h: .Fill }) { mut v =>
                         let room = v.vp().w - SIDE_W - 1.0 - EDGE * 2.0
                         v.col("page", ui.Box { pad: ui.Insets { left: EDGE, top: 34.0, right: EDGE, bottom: 32.0 } }) { mut v =>
                             if m.page == .Computer { computer_page(m, l, mut v) }
+                            else if m.page == .Send { send_page(m, l, room, mut v) }
                             else if m.index() is .Some(i) { box_page(m, m.status.boxes[i], l, room, mut v) }
                         }
                     }
@@ -91,6 +92,7 @@ priv fn first_run(l: Look, mut v: ui.View<Msg>) {
             choice(mut v, l, "create", "Create a box", "Start with a folder on this computer.", .Create) { mut v => carton(mut v, l, "art", 1.0) }
             choice(mut v, l, "join", "Join a box", "Use a code from your other computer.", .Join) { mut v => label_art(mut v, l) }
         }
+        v.row("once", ui.Box { justify: .Center, pad: ui.Insets { top: 12.0 } }) { mut v => button(mut v, l, "send", "Send or receive something once, without a box", .Quiet, .Hug, .ShowSend) }
     }
 }
 
@@ -140,7 +142,7 @@ priv fn sidebar(m: Model, l: Look, mut v: ui.View<Msg>) {
             mark(mut v, l, "mark", 20.0)
             text(mut v, "name", "Samebox", font(18.0, DISPLAY), l.ink)
         }
-        let tall = std.num.min<f32>(m.status.boxes.len().to_f32() * 36.0, v.vp().h - 224.0)
+        let tall = std.num.min<f32>(m.status.boxes.len().to_f32() * 36.0, v.vp().h - 260.0)
         v.scroll("boxes", ui.Box { h: .Fixed(tall) }) { mut v =>
             v.col("list", ui.Box { gap: 2.0 }) { mut v =>
                 for b in m.status.boxes {
@@ -155,6 +157,8 @@ priv fn sidebar(m: Model, l: Look, mut v: ui.View<Msg>) {
         v.spacer("gap2", .Fill, .Fixed(2.0))
         side_row(mut v, l, "join", "join", l.soft, "Join a box", false, .Open { sheet: .Join })
         v.spacer("rest", .Fill, .Fill)
+        side_row(mut v, l, "send", "sent", l.soft, "Send or receive", m.page == .Send, .ShowSend)
+        v.spacer("gap3", .Fill, .Fixed(2.0))
         side_row(mut v, l, "computer", "computer", l.soft, m.status.name, m.page == .Computer, .ShowComputer)
     }
 }
@@ -294,15 +298,16 @@ priv fn between(mut v: ui.View<Msg>, l: Look, key: str, big: bool, slash: f32, i
 }
 
 priv fn progress(mut v: ui.View<Msg>, l: Look, done: f32) {
-    let w: f32 = 300.0
-    let part = v.spring("progress", ui.clamp01(done), motion.REFLOW)
-    v.row("bar", ui.Box { justify: .Center, pad: ui.Insets { top: 14.0 } }) { mut v =>
-        let track = v.style(ui.Style { bg: .Some(l.line), corners: .Capsule, clip_children: true })
-        v.row("track", ui.Box { w: .Fixed(w), h: .Fixed(6.0), style: track }) { mut v =>
-            v.describe_range(done, 0.0, 1.0)
-            let fill = v.style(ui.Style { bg: .Some(l.brand), corners: .Capsule })
-            v.rect("done", ui.Box { w: .Fixed(std.num.max<f32>(6.0, w * part)), h: .Fill, style: fill })
-        }
+    v.row("bar", ui.Box { justify: .Center, pad: ui.Insets { top: 14.0 } }) { mut v => bar(mut v, l, "track", done, 300.0) }
+}
+
+priv fn bar(mut v: ui.View<Msg>, l: Look, key: str, done: f32, w: f32) {
+    let part = v.spring(key, ui.clamp01(done), motion.REFLOW)
+    let track = v.style(ui.Style { bg: .Some(l.line), corners: .Capsule, clip_children: true })
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(6.0), style: track }) { mut v =>
+        v.describe_range(done, 0.0, 1.0)
+        let fill = v.style(ui.Style { bg: .Some(l.brand), corners: .Capsule })
+        v.rect("done", ui.Box { w: .Fixed(std.num.max<f32>(6.0, w * part)), h: .Fill, style: fill })
     }
 }
 
@@ -526,6 +531,116 @@ priv fn switch(mut v: ui.View<Msg>, l: Look, key: str, label: str, on: bool, mov
     }
 }
 
+priv fn send_card(mut v: ui.View<Msg>, l: Look, key: str, title: str, words: str, body: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style { bg: .Some(l.card), border_w: 1.0, border: .Some(l.line), radius: 14.0, pad: ui.Insets.all(20.0) })
+    v.col(key, ui.Box { style: st, gap: 6.0 }) { mut v =>
+        text(mut v, "title", title, font(15.0, ui.FACE_SEMIBOLD), l.ink)
+        wide_text(mut v, "words", words, font(12.5, ui.FACE_REGULAR), l.soft)
+        v.spacer("gap", .Fill, .Fixed(8.0))
+        body(mut v)
+    }
+}
+
+priv fn around(m: Model, l: Look, room: f32, mut v: ui.View<Msg>) {
+    let mac = std.os.target() is .MacOs
+    send_card(mut v, l, "nearby", "Nearby", if m.nearby.is_empty() { "Looking for phones with Quick Share and other computers. Is an Android phone missing? Open Quick Share on it." } else { "Choose a device to send to. It asks before anything arrives." }) { mut v =>
+        for o in m.nearby {
+            v.row("device${o.id}", ui.Box { gap: 12.0, align: .Center, h: .Fixed(38.0) }) { mut v =>
+                glyph(mut v, "icon", if o.kind == 1 || o.kind == 2 { "phone" } else { "computer" }, 18.0, l.ink)
+                let f = font(13.5, ui.FACE_MEDIUM)
+                text(mut v, "name", fit(mut v, samebox.near.called(o.name, o.kind), f, room - if mac { 170.0 } else { 260.0 }), f, l.ink)
+                v.space()
+                button(mut v, l, "send", if mac { "Send…" } else { "Files…" }, .Plain, .Hug, .PickFor { id: o.id.clone(), folder: false })
+                if !mac { button(mut v, l, "folder", "Folder…", .Plain, .Hug, .PickFor { id: o.id.clone(), folder: true }) }
+            }
+        }
+        v.row("visible", ui.Box { gap: 12.0, align: .Center, pad: ui.Insets { top: 6.0 } }) { mut v =>
+            switch(mut v, l, "switch", "Let devices nearby send to this computer", !m.status.near.is_empty(), .Visible)
+            v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+                wide_text(mut v, "title", "Let devices nearby send to this computer", font(13.0, ui.FACE_MEDIUM), l.ink)
+                wide_text(mut v, "detail", if m.status.near.is_empty() { "They see its name. You are asked each time." } else { "They see it as ${m.status.name}. You are asked each time. Saved in ${short_path(m.status.near, m.home)}." }, font(12.0, ui.FACE_REGULAR), l.soft)
+                let note = m.note(if m.status.near.is_empty() { full_path(m.form.into, m.home) } else { m.status.near })
+                if !note.is_empty() { wide_text(mut v, "note", note, font(12.0, ui.FACE_REGULAR), l.ink) }
+            }
+        }
+    }
+}
+
+priv fn send_page(m: Model, l: Look, room: f32, mut v: ui.View<Msg>) {
+    let mac = std.os.target() is .MacOs
+    text(mut v, "title", "Send or receive", font(25.0, DISPLAY), l.ink)
+    v.describe_heading()
+    wide_text(mut v, "words", "Straight to another computer or phone nearby. No box, no cloud.", font(13.5, ui.FACE_REGULAR), l.soft)
+    if !m.problem.is_empty() && m.sheet == .None {
+        v.spacer("gap2", .Fill, .Fixed(10.0))
+        wide_text(mut v, "problem", m.problem, font(13.0, ui.FACE_REGULAR), l.warn)
+        v.describe_live_polite()
+    }
+    v.spacer("gap", .Fill, .Fixed(18.0))
+    around(m, l, room, mut v)
+    transfers(m, l, room, false, mut v)
+    v.spacer("gap4", .Fill, .Fixed(16.0))
+    let tracks: Vec<ui.GridTrack> = if room < 560.0 { [.Fr(1.0)] } else { [.Fr(1.0), .Fr(1.0)] }
+    v.grid("cards", ui.Box { gap: 16.0 }, tracks) { mut v =>
+        send_card(mut v, l, "send", "Send with a code", "You get a code for the other device.") { mut v =>
+            v.row("choose", ui.Box { gap: 8.0 }) { mut v =>
+                button(mut v, l, "files", if m.busy { "One moment…" } else if mac { "Choose files or folders…" } else { "Choose files…" }, .Main, .Fill, .Pick { want: .Files })
+                if !mac { button(mut v, l, "folder", "Folder…", .Plain, .Hug, .Pick { want: .Folder }) }
+            }
+            if mac { button(mut v, l, "airdrop", "AirDrop to iPhone, iPad or Mac…", .Plain, .Fill, .Pick { want: .AirDrop }) }
+        }
+        send_card(mut v, l, "get", "Receive with a code", "Type the code from the other computer.") { mut v =>
+            v.row("line", ui.Box { gap: 8.0 }) { mut v =>
+                field(mut v, l, "field", "k7qp-3m9x-tw4c", m.form.ticket, .Fill, .Ticket, .Some(.Get))
+                v.describe_label("Code from the other computer")
+                button(mut v, l, "go", "Receive", .Main, .Hug, .Get)
+            }
+            if !m.form.host.is_empty() || (m.transfers.any { t => !t.sending && t.state == "failed" }) {
+                field(mut v, l, "address", "Its address, if it is not found", m.form.host, .Fill, .Host, .Some(.Get))
+            }
+            v.row("into", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                let f = font(12.5, ui.FACE_REGULAR)
+                let left = (if tracks.len() == 1 { room } else { (room - 16.0) / 2.0 }) - 130.0
+                let whole = "Saved in ${m.form.into}"
+                text(mut v, "place", if v.measure_text(whole, f) <= left { whole } else { fit(mut v, "Saved in ${leaf(m.form.into)}", f, left) }, f, l.soft)
+                v.space()
+                button(mut v, l, "change", "Change…", .Quiet, .Hug, .Pick { want: .Into })
+            }
+            let note = m.note(full_path(m.form.into, m.home))
+            if !note.is_empty() { wide_text(mut v, "note", note, font(12.0, ui.FACE_REGULAR), l.ink) }
+            button(mut v, l, "phone", "From a phone…", .Plain, .Fill, .Phone { id: 0 })
+        }
+    }
+    v.spacer("gap3", .Fill, .Fixed(20.0))
+    transfers(m, l, room, true, mut v)
+}
+
+priv fn transfers(m: Model, l: Look, room: f32, over: bool, mut v: ui.View<Msg>) {
+    let first = true
+    for t in m.transfers {
+        if t.over() != over { continue }
+        if !first { rule(mut v, l, "rule${t.id}") }
+        first = false
+        transfer_row(m, t, l, room, mut v)
+    }
+}
+
+priv fn transfer_row(m: Model, t: samebox.control.Transfer, l: Look, room: f32, mut v: ui.View<Msg>) {
+    v.row("transfer${t.id}", ui.Box { gap: 14.0, align: .Center, pad: ui.Insets.xy(2.0, 11.0) }) { mut v =>
+        glyph(mut v, "icon", if t.sending { "sent" } else { "received" }, 16.0, match t.state { "done" => l.same, "failed" => l.warn, _ => l.soft })
+        v.col("words", ui.Box { gap: 3.0 }) { mut v =>
+            let f = font(13.5, ui.FACE_MEDIUM)
+            text(mut v, "name", fit(mut v, if t.name.is_empty() { if t.phone { "From a phone" } else { "From another computer" } } else { t.name }, f, room - 240.0), f, l.ink)
+            wide_text(mut v, "state", transfer_text(t), font(12.0, ui.FACE_REGULAR), if t.state == "failed" { l.warn } else { l.soft })
+            if t.state == "moving" { bar(mut v, l, "progress", if t.bytes == 0 { 0.0 } else { t.moved.to_f32() / t.bytes.to_f32() }, room - 240.0) }
+        }
+        if t.state == "waiting" && t.with.is_empty() && m.offers.contains(t.id) { button(mut v, l, "code", "Show code", .Plain, .Hug, .ShowCode { id: t.id }) }
+        if t.state == "done" && !t.sending { button(mut v, l, "show", "Show", .Plain, .Hug, .Reveal { path: t.path.clone() }) }
+        if t.state == "comparing" { button(mut v, l, "same", "Yes, send", .Main, .Hug, .Same { id: t.id }) }
+        if !t.over() && t.state != "placing" { button(mut v, l, "cancel", "Cancel", .Quiet, .Hug, .Cancel { id: t.id }) }
+    }
+}
+
 priv fn computer_page(m: Model, l: Look, mut v: ui.View<Msg>) {
     text(mut v, "title", "This computer", font(25.0, DISPLAY), l.ink)
     v.describe_heading()
@@ -539,7 +654,7 @@ priv fn computer_page(m: Model, l: Look, mut v: ui.View<Msg>) {
     }
     setting(mut v, l, "login", "Start at login", "Keeps your boxes the same without opening this window.") { mut v => switch(mut v, l, "switch", "Start at login", m.status.autostart, .Autostart) }
     setting(mut v, l, "pause", "Pause everything", "Nothing is sent or received until you turn this off.") { mut v => switch(mut v, l, "switch", "Pause everything", m.status.paused, .PauseAll) }
-    setting(mut v, l, "updates", "Tell me about new versions", "Asks GitHub once a day. Otherwise Samebox only talks to your own computers.") { mut v => switch(mut v, l, "switch", "Tell me about new versions", m.status.updates, .Updates) }
+    setting(mut v, l, "updates", "Tell me about new versions", "Asks GitHub once a day. Otherwise Samebox only talks to devices you choose.") { mut v => switch(mut v, l, "switch", "Tell me about new versions", m.status.updates, .Updates) }
     v.spacer("gap2", .Fill, .Fixed(18.0))
     v.row("version", ui.Box { gap: 12.0, align: .Center }) { mut v =>
         text(mut v, "now", "Samebox ${samebox.control.VERSION}", font(12.0, ui.FACE_REGULAR), l.soft)

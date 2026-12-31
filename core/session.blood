@@ -3,8 +3,9 @@ namespace samebox.session
 priv const MAX_FRAME: u64 = 67108864
 priv const PIECE: u64 = 131072
 priv const HELLO: u64 = 64
-priv const PATIENCE: i64 = 20
 priv const SEND_BUFFER: i32 = 1_048_576
+pub const PATIENCE: i64 = 20
+pub const LONG_PATIENCE: i64 = 160
 priv const ALPHABET: str = "0123456789abcdefghjkmnpqrstvwxyz"
 priv const CODE: u64 = 12
 priv const STRETCH: u32 = 200_000
@@ -73,12 +74,16 @@ pub fn Beacon.knows(b: Beacon, key: [u8; 32]) -> bool {
     b.tags.any { t => std.crypto.ct_eq(t, mine) }
 }
 
-priv fn receive(fd: std.os.Fd, count: u64) -> Vec<u8>
+pub fn sign(key: [u8; 32], random: [u8]) -> str requires random.len == 8 { let word = std.enc.hex_str(random); "$word${tag(key, word)}" }
+
+pub fn signed(key: [u8; 32], name: str) -> bool { std.enc.is_lower_hex(name) && name.len() == 36 && std.crypto.ct_eq(tag(key, name[0..16]), name[16..36]) }
+
+priv fn receive(fd: std.os.Fd, count: u64, patience: i64 = PATIENCE) -> Vec<u8>
     needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout } {
     let out = std.bytes.Bytes.new()
     while out.len() < count {
         let piece = std.num.min(PIECE, count - out.len())
-        let part = with_timeout(std.time.seconds(PATIENCE)) {
+        let part = with_timeout(std.time.seconds(patience)) {
             let got = std.bytes.Bytes.with_capacity(piece)
             while got.len() < piece {
                 if std.sys.Net.recv_upto(fd, mut got, piece - got.len())? == 0 { fail std.sys.io(.UnexpectedEof, "connection") }
@@ -92,7 +97,7 @@ priv fn receive(fd: std.os.Fd, count: u64) -> Vec<u8>
 
 priv fn transmit(fd: std.os.Fd, bytes: [u8], limit: u64)
     needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout } {
-    let (step, patience) = if limit == 0 { (PIECE * 8, PATIENCE * 8) } else { (PIECE / 4, PATIENCE) }
+    let (step, patience) = if limit == 0 { (PIECE * 8, LONG_PATIENCE) } else { (PIECE / 4, PATIENCE) }
     let at: u64 = 0
     while at < bytes.len {
         let end = std.num.min(bytes.len, at + step)
@@ -215,7 +220,16 @@ pub fn send(fd: std.os.Fd, mut lane: Lane, kind: u8, body: [u8], limit: u64)
     transmit(fd, frame.view_of(), limit)?
 }
 
-pub fn await_message(fd: std.os.Fd) -> Vec<u8> needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout } { receive(fd, 4)? }
+pub fn await_message(fd: std.os.Fd, patience: i64 = PATIENCE) -> Vec<u8> needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout } { receive(fd, 4, patience)? }
+
+pub fn hang_up(fd: std.os.Fd) needs { std.sys.Net, std.tasks.Tasks } {
+    let _: Option<()> = try {
+        std.sys.Net.shutdown_write(fd)?
+        with_timeout(std.time.seconds(LONG_PATIENCE)) {
+            loop { let rest = std.bytes.Bytes.new(); if std.sys.Net.recv_upto(fd, mut rest, PIECE)? == 0 { break } }
+        }
+    }
+}
 
 pub fn length(header: Vec<u8>) -> u64 {
     let size: u64 = 0

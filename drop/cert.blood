@@ -1,0 +1,30 @@
+namespace samedrop.cert
+
+priv const DAY: i64 = 86_400_000_000_000
+
+pub fn secret() -> [u8; 32] needs { std.sys.Random } fails { std.os.Errno } {
+    loop {
+        let b = std.sys.Random.bytes(32)?
+        let out: [u8; 32] = [0; 32]
+        for i in 0..32u64 { out[i] = b[i] }
+        if tls.p256_scalar_valid(out) { return out }
+    }
+}
+
+pub fn fresh() -> (Vec<u8>, Vec<u8>) needs { std.sys.Random, std.sys.Clock } fails { std.os.Errno, tls.CertWriteError } {
+    let (root, mine) = (secret()?, secret()?)
+    let serial: [u8; 16] = [1; 16]
+    let noise = std.sys.Random.bytes(15)?
+    for i in 0..15u64 { serial[i + 1] = noise[i] }
+    let now = std.sys.Clock.wall().ns
+    let validity = tls.CertValidity { not_before: std.time.Timestamp { ns: now - DAY }, not_after: std.time.Timestamp { ns: now + 365 * DAY } }
+    let above = tls.cert_ca_p256(tls.CertAuthority { common_name: "airdrop", key: root, serial, validity })?
+    serial[0] = 2
+    let cert = tls.cert_leaf_p256("airdrop.local", validity, above, root, mine, serial)?
+    let point = std.bytes.Bytes.new()
+    tls.p256_public(mine, mut point)
+    let key: Vec<u8> = []
+    key.push_bytes(point.view_of())
+    key.push_bytes(mine)
+    (cert, key)
+}

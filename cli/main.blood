@@ -6,6 +6,16 @@ priv const USAGE: str = "samebox keeps your folders the same on all your compute
 
   samebox share FOLDER              make FOLDER a box and show a pairing code
   samebox join FOLDER [HOST]        fill FOLDER from another computer; asks for the code
+  samebox send FILE...              send files or folders once; shows a code
+  samebox get [FOLDER [HOST]]       fetch them on the other computer, into Downloads
+  samebox phone FILE...             send files to a phone that scans the QR code
+  samebox phone                     fetch files from a phone, into Downloads
+
+  samebox nearby                    phones and computers with Quick Share around you
+  samebox nearby on|off [FOLDER]    let them see this computer and send to it, into Downloads
+  samebox give NAME FILE...         send files or folders to one of them
+  samebox accept [CODE]             take what is being offered (or: samebox decline)
+
   samebox status                    what is the same and what is on its way
   samebox watch                     live activity
 
@@ -73,6 +83,11 @@ priv fn boxes(home: str) -> Vec<samebox.control.Box> needs { std.sys.Unix, std.s
 priv fn full(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let given = samebox.config.slashes(path)
     if samebox.config.is_full(given) { given } else { "${samebox.config.slashes(std.sys.Fs.resolve(".")?)}/$given" }
+}
+
+priv fn warn(home: str, folder: str) needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, Wrong } {
+    let note = ask(home, "status", "", folder, "")?.notes.lookup(folder) ?? ""
+    if !note.is_empty() { say(note) }
 }
 
 priv fn pick(home: str, name: str) -> samebox.control.Box needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError, Wrong } {
@@ -178,12 +193,80 @@ priv fn share(home: str, folder: str) needs { std.sys.Unix, std.sys.Net, std.sys
     say("On the other computer, install samebox and run: samebox join FOLDER\nor open the Samebox app and choose \"Join a box\". Then type this code:\n\n  ${r.value}\n\nIt works once, for 10 minutes.")
 }
 
-priv fn typed_code() -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
-    if std.sys.Stdio.is_tty(0) { std.sys.Stdio.write_out("Pairing code from the other computer: ")? }
+priv fn typed(question: str) -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if std.sys.Stdio.is_tty(0) { std.sys.Stdio.write_out(question)? }
     let got = std.bytes.Bytes.new()
     while got.len() < 256 && !(got.len() > 0 && got.view_of()[got.len() - 1] == '\n') { if std.sys.Stdio.read_in(mut got)? == 0 { break } }
     let text = got.to_str() ?? ""
     text[0..std.text.find(text, "\n") ?? text.len()].trim().clone()
+}
+
+priv fn progress(t: samebox.control.Transfer) -> str {
+    match t.state {
+        "waiting" => if t.near { "… waiting for ${t.with} to accept${if t.code.is_empty() { "" } else { ", code ${t.code}" }}" } else if t.phone && t.with.is_empty() { "… waiting for a phone" } else if t.phone && !t.sending { "… waiting for a choice on the ${t.with}" } else if t.sending { "… waiting for the other computer" } else { "… looking for the other computer" },
+        "asking" => "… ${t.with} offers ${t.name} (${size(t.bytes)}), code ${t.code}",
+        "comparing" => "… ${t.with} accepted, code ${t.code}",
+        "moving" => "${if t.sending { "↑" } else { "↓" }} ${t.name}, ${size(t.moved)} of ${size(t.bytes)}",
+        "placing" => "… putting everything in place",
+        "done" => if t.sending { "= ${t.with} has it" } else { "= ${t.name} from ${t.with} is in ${t.path}" },
+        "cancelled" => "× cancelled",
+        _ => "! ${t.why}",
+    }
+}
+
+priv fn inked(dark: Vec<bool>, x: u64, y: u64) -> bool { x >= 4 && y >= 4 && x < samebox.qr.SIDE + 4 && y < samebox.qr.SIDE + 4 && dark[(y - 4) * samebox.qr.SIDE + x - 4] }
+
+fn squares(link: str) -> str {
+    let (dark, side) = (samebox.qr.draw(link), samebox.qr.SIDE + 8)
+    let lines: Vec<str> = []
+    for half in 0..(side + 1) / 2 {
+        let line = "\u{1b}[38;5;16;48;5;231m"
+        for x in 0..side {
+            let (above, below) = (inked(dark, x, half * 2), inked(dark, x, half * 2 + 1))
+            line.push(if above && below { "█" } else if above { "▀" } else if below { "▄" } else { " " })
+        }
+        lines.push("$line\u{1b}[0m")
+    }
+    std.text.join(lines, "\n")
+}
+
+priv fn agreed(code: str) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let said = std.text.ascii_lower_str(typed("Does the other device show $code too? [y/N] ")?)
+    said == "y" || said == "yes"
+}
+
+priv fn accompany(home: str, id: u64) needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, Wrong } {
+    let bell = std.sys.Signals.open([.Int, .Term, .Hup])?
+    defer { let _ = try std.sys.Signals.close(move bell) }
+    let (last, spoken) = ("", 0u64)
+    loop {
+        let mine = ask(home, "transfers", "", "", "")?.transfers.filter { t => t.id == id }
+        if mine.is_empty() { fail Wrong { why: "the background service was restarted; start again. samebox get carries on with the same code" } }
+        if std.sys.Signals.try_recv(bell)? is .Some(_) { let _: Option<samebox.control.Reply> = try ask(home, "cancel", "", "", "$id") }
+        let t = mine[0].clone()
+        if t.state == "failed" { fail Wrong { why: t.why } }
+        let now = std.sys.Clock.now()
+        if progress(t) != last && (t.state != "moving" || now - spoken > 1_000_000_000) { last = progress(t); spoken = now; say(last) }
+        if t.over() || t.state == "comparing" { return }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+}
+
+priv fn around(home: str, seconds: u64, name: str) -> Vec<samebox.control.Near> needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError, Wrong } {
+    let end = std.sys.Clock.now() + seconds * 1_000_000_000
+    loop {
+        let all = ask(home, "nearby", "", "", "")?.nearby.filter { o => name.is_empty() || o.id == name || samebox.near.called(o.name, o.kind) == name }
+        if std.sys.Clock.now() > end { return all }
+        if !name.is_empty() && !all.is_empty() { end = std.num.min(end, std.sys.Clock.now() + 2_000_000_000) }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+}
+
+priv fn secret_code(args: Vec<str>) -> str needs { std.sys.Stdio } fails { std.sys.IoError, Wrong } {
+    for a in args { if a.len() == 14 && a.byte(4) == '-' && a.byte(9) == '-' && (try samebox.session.code_key(a)).is_ok() { fail Wrong { why: "leave the code out, samebox asks for it; other users of this computer can read commands" } } }
+    let code = typed("Pairing code from the other computer: ")?
+    let _ = samebox.session.code_key(code) catch { samebox.session.Refused { why } => fail Wrong { why } }
+    code
 }
 
 priv fn need(args: Vec<str>, least: u64, most: u64) fails { Wrong } { if args.len() < least + 1 || args.len() > most + 1 { fail Wrong { why: USAGE } } }
@@ -191,7 +274,7 @@ priv fn need(args: Vec<str>, least: u64, most: u64) fails { Wrong } { if args.le
 priv fn rest(args: Vec<str>, from: u64) -> str { std.text.join(args.view_of()[from..args.len()].to_vec(), " ") }
 
 priv fn obey(home: str, args: Vec<str>)
-    needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Process }
+    needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Signals }
     fails { std.sys.IoError, Wrong, samebox.config.Bad } {
     if args[0] == "stop" {
         let _ = ask(home, "quit", "", "", "") catch { std.sys.IoError { .. } => { say("samebox was not running"); return }, _ => ? }
@@ -218,19 +301,96 @@ priv fn obey(home: str, args: Vec<str>)
             let r = ask(home, "status", "", "", "")?
             if r.boxes.is_empty() { say("No box yet. Make one with: samebox share FOLDER") }
             for b in r.boxes { show(b, now) }
+            if !r.near.is_empty() { say("devices nearby can send to this computer, into ${r.near}") }
+            let note = r.notes.lookup(r.near) ?? ""
+            if !note.is_empty() { say(note) }
+            for t in r.transfers { say("${progress(t)}; answer with: samebox accept, or samebox decline") }
             if !r.update.is_empty() { say("samebox ${r.update} is out: https://github.com/Quavon-dev/samebox/releases") }
         }
         "share" | "code" => { need(args, 1, 1)?; share(home, args[1])? }
         "join" => {
             need(args, 1, 2)?
             let host = if args.len() == 3 { args[2].clone() } else { "" }
-            if host.len() == 14 && host.byte(4) == '-' && host.byte(9) == '-' && (try samebox.session.code_key(host)).is_ok() { fail Wrong { why: "leave the code out, samebox asks for it; other users of this computer can read commands" } }
-            let code = typed_code()?
-            let _ = samebox.session.code_key(code) catch { samebox.session.Refused { why } => fail Wrong { why } }
+            let code = secret_code(args)?
             say("looking for the other computer...")
             let r = ask(home, "join", "", full(args[1])?, "$code $host".trim())?
             let b = pick(home, r.value)?
             say("joined ${b.name}; its files are on their way to ${b.path}\nfollow along with: samebox watch")
+        }
+        "send" => {
+            need(args, 1, 1000)?
+            let paths: Vec<str> = []
+            for a in args.view_of()[1..args.len()] { paths.push(full(a)?) }
+            let r = ask(home, "send", "", "", std.json.encode(paths))?
+            let t = r.transfers[0].clone()
+            say("${t.name}: ${files(t.files)}, ${size(t.bytes)}")
+            if t.links > 0 { say("! ${if t.links == 1 { "1 link is" } else { "${t.links} links are" }} left out") }
+            say("On the other computer run: samebox get\nor open the Samebox app and choose \"Send or receive\". Then type this code:\n\n  ${r.value}\n\nIt works once, for 10 minutes. Ctrl-C takes it back.")
+            accompany(home, t.id)?
+        }
+        "phone" => {
+            need(args, 0, 1000)?
+            let given = ""
+            if args.len() > 1 {
+                let paths: Vec<str> = []
+                for a in args.view_of()[1..args.len()] { paths.push(full(a)?) }
+                given = "${ask(home, "send", "", "", std.json.encode(paths))?.transfers[0].id}"
+            }
+            let into = "${samebox.config.user_home()}/Downloads"
+            if given.is_empty() { warn(home, into)? }
+            let r = ask(home, "phone", "", into, given) catch {
+                err => { if !given.is_empty() { let _: Option<samebox.control.Reply> = try ask(home, "cancel", "", "", given) }; fail err }
+            }
+            let id = r.transfers[0].id
+            say("${squares(r.links[0])}\n\nScan this with the camera of a phone on the same Wi-Fi, or open:\n\n  ${r.links[0]}\n${if r.links.len() > 1 { "\nIf that does not open, try:\n\n  ${std.text.join(r.links.view_of()[1..r.links.len()].to_vec(), "\n  ")}\n" } else { "" }}\nIt is for one phone, for 10 minutes. Ctrl-C takes it back.")
+            accompany(home, id)?
+        }
+        "get" => {
+            need(args, 0, 2)?
+            let into = if args.len() > 1 { full(args[1])? } else { "${samebox.config.user_home()}/Downloads" }
+            warn(home, into)?
+            let r = ask(home, "get", "", into, "${secret_code(args)?} ${if args.len() > 2 { args[2] } else { "" }}".trim())?
+            accompany(home, r.transfers[0].id)?
+        }
+        "nearby" => {
+            need(args, 0, 2)?
+            if args.len() > 1 {
+                let into = if args.len() > 2 { full(args[2])? } else { "${samebox.config.user_home()}/Downloads" }
+                if args[1] == "on" { warn(home, into)? }
+                let r = ask(home, "nearby", "", into, args[1])?
+                say(if r.near.is_empty() { "devices nearby no longer see this computer" } else { "devices nearby can see this computer and send to it; you are asked each time\nthings arrive in ${r.near}" })
+                return
+            }
+            say("looking...")
+            let all = around(home, if samebox.config.windows() { 12 } else { 5 }, "")?
+            if all.is_empty() { say("nothing found. On an Android phone, open Quick Share. For any other phone: samebox phone") }
+            for o in all { say("  ${samebox.near.called(o.name, o.kind)}  ${o.id}") }
+        }
+        "give" => {
+            need(args, 2, 1000)?
+            let paths: Vec<str> = []
+            for a in args.view_of()[2..args.len()] { paths.push(full(a)?) }
+            let all = around(home, 20, args[1])?
+            if all.is_empty() { fail Wrong { why: "${args[1]} was not found nearby" } }
+            if all.len() > 1 { fail Wrong { why: "more than one device is called ${args[1]}; use the letters behind the name: samebox nearby" } }
+            let id = ask(home, "give", "", all[0].id, std.json.encode(paths))?.transfers[0].id
+            accompany(home, id)?
+            let now = ask(home, "transfers", "", "", "")?.transfers.filter { t => t.id == id && t.state == "comparing" }
+            if now.is_empty() { return }
+            let _ = ask(home, if agreed(now[0].code)? { "accept" } else { "cancel" }, "", "", "$id")?
+            accompany(home, id)?
+        }
+        "accept" | "decline" => {
+            need(args, 0, if args[0] == "accept" { 1 } else { 0 })?
+            let r = ask(home, "status", "", "", "")?
+            if r.transfers.is_empty() { fail Wrong { why: "nobody is offering anything right now" } }
+            let t = r.transfers[0]
+            let yes = args[0] == "accept"
+            if args.len() > 1 && args[1] != t.code { fail Wrong { why: "the code is not ${args[1]}; if the other device shows that, somebody is in between: samebox decline" } }
+            if yes && args.len() == 1 { say(progress(t)); yes = agreed(t.code)? }
+            let _ = ask(home, if yes { "accept" } else { "cancel" }, "", "", "${t.id}")?
+            if !yes { say("declined"); return }
+            accompany(home, t.id)?
         }
         "watch" => { need(args, 0, 0)?; follow(home)? }
         "pause" | "resume" => {
@@ -296,7 +456,7 @@ priv fn obey(home: str, args: Vec<str>)
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.sys.FsSys, samedrop.mdns.Ether, samedrop.radio.Radio, std.os.Libc, std.tasks.PoolTasks, samebox.air.Radio, objc.BlockSys, objc.DarwinBlockRuntime } {
         let args = std.os.args()
         if args.is_empty() || args[0] == "help" || args[0] == "--help" || args[0] == "-h" { say(USAGE); return 0 }
         if args[0] == "version" || args[0] == "--version" || args[0] == "-v" { say("samebox ${samebox.control.VERSION}"); return 0 }

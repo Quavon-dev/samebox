@@ -1,11 +1,14 @@
 namespace samebox.app
 
 fn sheets(m: Model, l: Look, mut v: ui.View<Msg>) {
+    if m.asked() { sheet(mut v, l, "Accept this?") { mut v => arriving(m, l, mut v) }; return }
     match m.sheet {
         .None => {}
         .Create => sheet(mut v, l, "Create a box") { mut v => create(m, l, mut v) }
         .Join => sheet(mut v, l, "Join a box") { mut v => join(m, l, mut v) }
         .Pair => sheet(mut v, l, "Add a computer") { mut v => pair(m, l, mut v) }
+        .Offer => sheet(mut v, l, "Ready to send") { mut v => offer(m, l, mut v) }
+        .Phone => sheet(mut v, l, "Scan with your phone") { mut v => phone(m, l, mut v) }
         .Linked => sheet(mut v, l, "") { mut v => linked(m, l, mut v) }
         .Forget => sheet(mut v, l, "Stop using this box?") { mut v => forget(m, l, mut v) }
         .Reset => sheet(mut v, l, "Make a new key?") { mut v => reset(m, l, mut v) }
@@ -54,7 +57,7 @@ priv fn folder_field(m: Model, l: Look, mut v: ui.View<Msg>) {
     labelled(mut v, l, "folder", "Folder on this computer") { mut v =>
         v.row("line", ui.Box { gap: 8.0 }) { mut v =>
             field(mut v, l, "field", "~/Samebox", m.form.folder, .Fill, .Folder, .Some(.Submit))
-            button(mut v, l, "pick", "Choose…", .Plain, .Hug, .Pick)
+            button(mut v, l, "pick", "Choose…", .Plain, .Hug, .Pick { want: .Box })
         }
     }
 }
@@ -82,6 +85,18 @@ priv fn join(m: Model, l: Look, mut v: ui.View<Msg>) {
     ending(m, l, mut v, if m.busy { "Looking for it…" } else { "Join box" }, .Main)
 }
 
+priv fn arriving(m: Model, l: Look, mut v: ui.View<Msg>) {
+    let t = m.incoming
+    wide_text(mut v, "words", "${t.with} wants to send you ${t.name} (${size(t.bytes)}).", font(15.0, ui.FACE_MEDIUM), l.ink)
+    wide_text(mut v, "check", "Both devices must show the same code. If they do not, or you do not know who this is, decline.", font(13.0, ui.FACE_REGULAR), l.soft)
+    let sticker = v.style(ui.Style { bg: .Some(l.brand), radius: 12.0, pad: ui.Insets.xy(20.0, 20.0) })
+    v.col("sticker", ui.Box { h: .Fixed(82.0), style: sticker, justify: .Center }) { mut v => wide_text(mut v, "code", t.code, ui.Font.aligned(32.0, ui.FACE_MONO, .Center), l.on_brand) }
+    v.row("ending", ui.Box { gap: 8.0, justify: .End, pad: ui.Insets { top: 6.0 } }) { mut v =>
+        button(mut v, l, "decline", "Decline", .Plain, .Hug, .Decline)
+        button(mut v, l, "accept", if m.answering { "One moment…" } else { "Accept" }, .Main, .Hug, .Accept)
+    }
+}
+
 priv fn forget(m: Model, l: Look, mut v: ui.View<Msg>) {
     wide_text(mut v, "words", "Your files stay in the folder. This computer just stops keeping them the same. Your other computers carry on without it.", font(13.5, ui.FACE_REGULAR), l.soft)
     ending(m, l, mut v, "Stop using it", .Danger)
@@ -106,17 +121,68 @@ priv fn pair(m: Model, l: Look, mut v: ui.View<Msg>) {
     let over = !m.code.is_empty() && m.now >= m.until
     step(mut v, l, "1", "Install Samebox on the other computer.")
     step(mut v, l, "2", "Choose “Join a box” and type this code.")
+    ticket(m, l, mut v, over)
+    v.row("ending", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        time_left(m, l, mut v, over)
+        button(mut v, l, "close", "Close", .Quiet, .Hug, .Close)
+        if over || !m.problem.is_empty() { button(mut v, l, "again", "New code", .Main, .Hug, .NewCode) } else { copy(m, l, mut v) }
+    }
+}
+
+priv fn offer(m: Model, l: Look, mut v: ui.View<Msg>) {
+    let over = m.now >= m.until
+    step(mut v, l, "1", "Open Samebox on the other computer.")
+    step(mut v, l, "2", "Choose “Send or receive” and type this code.")
+    ticket(m, l, mut v, over)
+    v.row("ending", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        time_left(m, l, mut v, over)
+        button(mut v, l, "close", "Close", .Quiet, .Hug, .Close)
+        if !over { button(mut v, l, "phone", "For a phone", .Plain, .Hug, .Phone { id: m.offer }); copy(m, l, mut v) }
+    }
+}
+
+priv fn phone(m: Model, l: Look, mut v: ui.View<Msg>) {
+    let over = m.now >= m.until
+    step(mut v, l, "1", "Put the phone on the same Wi-Fi as this computer.")
+    step(mut v, l, "2", "Scan this with its camera and open the link.")
+    v.row("line", ui.Box { justify: .Center }) { mut v =>
+        let paper = v.style(ui.Style { bg: .Some(rgb(0xFFFFFF)), radius: 12.0, pad: ui.Insets.all(24.0) })
+        v.col("square", ui.Box { w: .Hug, style: paper }) { mut v =>
+            if over { wide_text(mut v, "over", "This code has expired.", ui.Font.aligned(15.0, ui.FACE_MEDIUM, .Center), rgb(0x1E1914)); return }
+            let dark = samebox.qr.draw(m.code)
+            let side = samebox.qr.SIDE
+            for y in 0..side {
+                v.canvas_static("$y ${m.code}", ui.Size { w: side.to_f32() * 7.0, h: 7.0 }) { mut c =>
+                    let from: u64 = 0
+                    for x in 0..=side {
+                        if x < side && dark[y * side + x] { continue }
+                        let (left, right) = (from.to_f32() * 7.0, x.to_f32() * 7.0)
+                        if x > from { quad(mut c, at(left, 0.0), at(right, 0.0), at(right, 7.0), at(left, 7.0), rgb(0x000000)) }
+                        from = x + 1
+                    }
+                }
+                v.decorative()
+            }
+        }
+    }
+    v.row("ending", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        time_left(m, l, mut v, over)
+        button(mut v, l, "close", "Close", .Quiet, .Hug, .Close)
+        if !over && m.links.len() > 1 { button(mut v, l, "next", "Not opening?", .Plain, .Hug, .NextLink) }
+        if !over && (if m.offers.lookup(m.offer) is .Some(o) { !o.code.is_empty() } else { false }) { button(mut v, l, "computer", "For a computer", .Plain, .Hug, .ShowTicket) }
+    }
+}
+
+priv fn time_left(m: Model, l: Look, mut v: ui.View<Msg>, over: bool) { wide_text(mut v, "time", if m.code.is_empty() || over { "" } else { "Works once, for ${countdown(m.now, m.until)} more." }, font(12.5, ui.FACE_REGULAR), l.soft) }
+
+priv fn copy(m: Model, l: Look, mut v: ui.View<Msg>) { button(mut v, l, "copy", if m.copied { "Copied" } else { "Copy code" }, .Plain, .Hug, .CopyCode) }
+
+priv fn ticket(m: Model, l: Look, mut v: ui.View<Msg>, over: bool) {
     let sticker = v.style(ui.Style { bg: .Some(l.brand), radius: 12.0, pad: ui.Insets.xy(20.0, 20.0) })
     v.col("sticker", ui.Box { h: .Fixed(82.0), style: sticker, justify: .Center }) { mut v =>
         let words = if !m.problem.is_empty() { m.problem.clone() } else if over { "This code has expired." } else if m.code.is_empty() { "Making a code…" } else { m.code.clone() }
         let plain = over || m.code.is_empty() || !m.problem.is_empty()
         wide_text(mut v, "code", words, ui.Font.aligned(if plain { 15.0 } else { 32.0 }, if plain { ui.FACE_MEDIUM } else { ui.FACE_MONO }, .Center), l.on_brand)
-    }
-    v.row("ending", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-        wide_text(mut v, "time", if m.code.is_empty() || over { "" } else { "Works once, for ${countdown(m.now, m.until)} more." }, font(12.5, ui.FACE_REGULAR), l.soft)
-        button(mut v, l, "close", "Close", .Quiet, .Hug, .Close)
-        if over || !m.problem.is_empty() { button(mut v, l, "again", "New code", .Main, .Hug, .NewCode) }
-        else { button(mut v, l, "copy", if m.copied { "Copied" } else { "Copy code" }, .Plain, .Hug, .CopyCode) }
     }
 }
 

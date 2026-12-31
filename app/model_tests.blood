@@ -29,6 +29,65 @@ fn starts(m: Model) -> u64 {
     n
 }
 
+fn offered(id: u64) -> samebox.control.Reply {
+    let r = status(["work"])
+    if id > 0 { r.transfers = [samebox.control.Transfer { id, sending: false, state: "asking", name: "2 files", with: "Phone", near: true, code: "4805" }] }
+    r
+}
+
+test "a question from nearby is on top of everything and touches nothing else" {
+    let m = ready(["work"])
+    m.sheet = .Create
+    m.busy = true
+    receive(mut m, .Status, offered(7))
+    assert m.asked() && m.sheet == .Create && m.busy && m.incoming.code == "4805"
+    assert m.acts.any { a => a is .Tell { .. } }
+    update(mut m, .Accept)
+    update(mut m, .Accept)
+    assert asked(m).filter({ a => a == "accept work  7" }).len() == 1
+    receive(mut m, .Create, samebox.control.Reply.new())
+    assert m.asked() && m.sheet == .None
+    receive(mut m, .Status, offered(8))
+    assert m.asked() && !m.answering
+    receive(mut m, .Accept { id: 7 }, samebox.control.Reply.new())
+    assert m.asked() && m.incoming.id == 8
+    update(mut m, .Close)
+    assert !m.asked() && asked(m).contains("cancel work  8")
+    receive(mut m, .Status, offered(8))
+    assert !m.asked()
+    m.busy = true
+    receive(mut m, .Decline, samebox.control.Reply { error: "gone", ..samebox.control.Reply.new() })
+    assert m.busy && m.problem.is_empty()
+    receive(mut m, .Status, offered(9))
+    assert m.asked()
+    receive(mut m, .Status, offered(0))
+    assert !m.asked()
+}
+
+test "looking around does not end what is running" {
+    let m = ready(["work"])
+    m.page = .Send
+    m.busy = true
+    receive(mut m, .Nearby, samebox.control.Reply.new())
+    assert m.busy
+    receive(mut m, .Visible, samebox.control.Reply.new())
+    assert !m.busy
+    let sent = samebox.control.Reply.new()
+    sent.transfers = [samebox.control.Transfer { id: 5, sending: true, state: "comparing", name: "a", with: "Phone", near: true, code: "4805" }]
+    for _ in 0..2 { receive(mut m, .Transfers, sent.clone()) }
+    assert m.acts.count({ a => a is .Tell { .. } }) == 1
+    update(mut m, .Same { id: 5 })
+    assert asked(m).contains("accept work  5")
+}
+
+test "files go to the device that was chosen" {
+    let m = ready(["work"])
+    update(mut m, .ShowSend)
+    update(mut m, .PickFor { id: "abc", folder: false })
+    update(mut m, .Picked { want: .Near, paths: ["/a"] })
+    assert asked(m).contains("give work abc [\"/a\"]")
+}
+
 test "the first answer selects the first box and asks for its events" {
     let m = Model {}
     receive(mut m, .Status, status(["work", "photos"]))
@@ -225,4 +284,158 @@ test "a new conflict is announced once, an old one is only counted" {
     r.boxes[0].conflicts = []
     receive(mut m, .Status, r)
     assert told(m) == ["0"]
+}
+
+fn sending(id: u64, state: str) -> samebox.control.Transfer { samebox.control.Transfer { id, sending: true, state: state.clone(), name: "film.mov", bytes: 10 } }
+
+fn moved(move transfers: Vec<samebox.control.Transfer>) -> samebox.control.Reply { let r = samebox.control.Reply.new(); r.transfers = move transfers; r }
+
+test "chosen files get a code that stays at hand until the other computer uses it" {
+    let m = ready(["work"])
+    update(mut m, .ShowSend)
+    m.acts = []
+    update(mut m, .Picked { want: .Files, paths: [] })
+    assert m.acts.is_empty() && !m.busy
+    update(mut m, .Picked { want: .Files, paths: ["/home/sample/film.mov"] })
+    assert m.busy && asked(m) == ["send work  [\"/home/sample/film.mov\"]"]
+    let r = moved([sending(7, "waiting")])
+    r.value = "k7qp-3m9x-tw4c"
+    r.until = 700
+    receive(mut m, .Send, r)
+    assert m.sheet == .Offer && m.code == "k7qp-3m9x-tw4c" && !m.busy
+    receive(mut m, .Transfers, moved([]))
+    assert m.sheet == .Offer
+    m.problem = "left over"
+    update(mut m, .Close)
+    assert m.problem.is_empty()
+    update(mut m, .ShowCode { id: 7 })
+    assert m.sheet == .Offer && m.until == 700
+    receive(mut m, .Transfers, moved([sending(6, "done"), sending(7, "moving")]))
+    assert m.sheet == .None && m.transfers[0].id == 7
+    m.now = 200
+    receive(mut m, .Transfers, moved([sending(7, "moving")]))
+    receive(mut m, .Transfers, moved([sending(7, "waiting")]))
+    update(mut m, .ShowCode { id: 7 })
+    assert m.sheet == .Offer && m.until == 200 + samebox.parcel.CODE_TIME
+    receive(mut m, .Transfers, moved([sending(7, "done")]))
+    assert m.sheet == .None && m.offers.is_empty()
+}
+
+test "a late answer to sending leaves an open dialog alone" {
+    let m = ready(["work"])
+    update(mut m, .ShowSend)
+    update(mut m, .Picked { want: .Files, paths: ["/home/sample/film.mov"] })
+    update(mut m, .Open { sheet: .Join })
+    m.busy = true
+    let r = moved([sending(7, "waiting")])
+    r.value = "k7qp-3m9x-tw4c"
+    r.until = 700
+    receive(mut m, .Send, r.clone())
+    assert m.sheet == .Join && m.busy && m.offers.contains(7)
+    update(mut m, .Close)
+    update(mut m, .ShowCode { id: 7 })
+    let s = status([])
+    s.value = "aaaa-bbbb-cccc"
+    receive(mut m, .Share, s)
+    unanswered(mut m, .Share)
+    assert m.code == "k7qp-3m9x-tw4c" && m.problem.is_empty()
+    update(mut m, .Close)
+    update(mut m, .Picked { want: .Files, paths: ["/home/sample/film.mov"] })
+    update(mut m, .ShowCode { id: 7 })
+    receive(mut m, .Send, r)
+    update(mut m, .Close)
+    assert !m.busy
+    unanswered(mut m, .Status)
+    assert m.offers.is_empty() && m.sheet == .None
+}
+
+test "receiving asks for a whole code and shows what went wrong on the page" {
+    let m = ready(["work"])
+    update(mut m, .ShowSend)
+    m.acts = []
+    update(mut m, .Type { field: .Ticket, text: "k7qp" })
+    update(mut m, .Get)
+    assert m.acts.is_empty() && !m.problem.is_empty()
+    update(mut m, .Type { field: .Ticket, text: " K7QP-3M9X-TW4C " })
+    update(mut m, .Get)
+    update(mut m, .Get)
+    assert asked(m) == ["get work ${home()}/Downloads k7qp-3m9x-tw4c"]
+    let r = samebox.control.Reply.new()
+    r.error = "this code is already being used here"
+    receive(mut m, .Get, r.clone())
+    assert m.problem == r.error && m.toast.is_empty() && !m.busy && !m.form.ticket.is_empty()
+    m.acts = []
+    update(mut m, .Type { field: .Host, text: "100.64.0.2" })
+    update(mut m, .Get)
+    assert asked(m) == ["get work ${home()}/Downloads k7qp-3m9x-tw4c 100.64.0.2"]
+    receive(mut m, .Get, moved([sending(9, "waiting")]))
+    receive(mut m, .Transfers, moved([sending(9, "failed")]))
+    assert !m.form.ticket.is_empty() && !m.busy
+    receive(mut m, .Transfers, moved([sending(9, "done")]))
+    assert m.form.ticket.is_empty() && m.form.host.is_empty()
+}
+
+test "sending works without a box, and AirDrop gets the files without a code" {
+    let m = ready([])
+    update(mut m, .ShowSend)
+    receive(mut m, .Status, status([]))
+    assert m.page == .Send
+    receive(mut m, .Status, status(["work"]))
+    assert m.page == .Send && m.box == "work"
+    m.acts = []
+    update(mut m, .Picked { want: .AirDrop, paths: ["/home/sample/film.mov"] })
+    assert asked(m).is_empty() && m.acts[0] is .AirDrop { .. }
+}
+
+test "a phone gets a code of its own, for sending and for receiving" {
+    let m = ready(["work"])
+    update(mut m, .ShowSend)
+    m.acts = []
+    update(mut m, .Phone { id: 0 })
+    assert m.busy && asked(m) == ["phone work ${home()}/Downloads "]
+    let r = moved([samebox.control.Transfer { sending: false, phone: true, ..sending(8, "waiting") }])
+    r.until = 700
+    r.links = ["http://192.168.0.12:47322/#aa", "http://10.0.0.2:47322/#aa"]
+    receive(mut m, .Phone { id: 0 }, r.clone())
+    assert m.sheet == .Phone && m.code == r.links[0] && !m.busy
+    update(mut m, .NextLink)
+    assert m.code == r.links[1]
+    update(mut m, .NextLink)
+    assert m.code == r.links[0]
+    receive(mut m, .Transfers, moved([samebox.control.Transfer { with: "iPhone", ..r.transfers[0].clone() }]))
+    assert m.sheet == .None
+    let code = moved([sending(9, "waiting")])
+    code.value = "k7qp-3m9x-tw4c"
+    code.until = 700
+    receive(mut m, .Send, code)
+    m.acts = []
+    update(mut m, .Phone { id: 9 })
+    assert asked(m) == ["phone work  9"]
+    r.transfers = [sending(9, "waiting")]
+    receive(mut m, .Phone { id: 9 }, r)
+    assert m.sheet == .Phone && m.offer == 9 && m.code.starts_with("http")
+    update(mut m, .ShowTicket)
+    assert m.sheet == .Offer && m.code == "k7qp-3m9x-tw4c"
+    m.acts.clear()
+    update(mut m, .Phone { id: 9 })
+    assert m.sheet == .Phone && asked(m).is_empty()
+    update(mut m, .Close)
+    update(mut m, .Phone { id: 0 })
+    update(mut m, .Open { sheet: .Create })
+    let failed = samebox.control.Reply.new()
+    failed.error = "no network"
+    receive(mut m, .Phone { id: 0 }, failed)
+    assert m.sheet == .Create && m.problem.is_empty() && m.toast == "no network"
+}
+
+test "a note about a synced folder belongs to the folder that is chosen" {
+    let m = ready(["work"])
+    m.form.into = "~/Work"
+    let r = status(["work"])
+    r.notes.insert("${home()}/Work", "synced")
+    receive(mut m, .Status, r)
+    assert m.note(full_path(m.form.into, m.home)) == "synced"
+    update(mut m, .Picked { want: .Into, paths: ["${home()}/Other"] })
+    assert m.note(full_path(m.form.into, m.home)) == ""
+    assert m.acts.any { a => match a { .Ask { ask, .. } => ask.verb == "status" && ask.path == "${home()}/Other", _ => false } }
 }

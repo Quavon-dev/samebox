@@ -37,7 +37,86 @@ test "a question without the right password is not answered" {
         let world = samebox.world.World.new(samebox.world.Facts { home: "/h", user: "/u", search: 1, unit: "", pass: "right" }, samebox.config.Config { device: "aaaaaaaaaaaaaaaa", name: "me", boxes: [] }, "5555555555555555")
         let w = std.sync.Shared.new_mutex<samebox.world.World>(move world)
         defer std.sync.Shared.release_mutex(move w)
-        for pass in ["", "wrong", "right "] { assert reply_to(w, std.json.encode(samebox.control.Ask { verb: "events", box: "", path: "", value: "0", pass: pass.clone() })).error == "not allowed" }
-        assert reply_to(w, std.json.encode(samebox.control.Ask { verb: "events", box: "", path: "", value: "0", pass: "right" })).error.is_empty()
+        let errands = std.sync.Channel.new<samebox.parcel.Errand>(1)
+        defer std.sync.Channel.release(move errands)
+        let gifts = std.sync.Channel.new<samebox.near.Gift>(1)
+        defer std.sync.Channel.release(move gifts)
+        for pass in ["", "wrong", "right "] { assert reply_to(w, errands, gifts, std.json.encode(samebox.control.Ask { verb: "events", box: "", path: "", value: "0", pass: pass.clone() })).error == "not allowed" }
+        assert reply_to(w, errands, gifts, std.json.encode(samebox.control.Ask { verb: "events", box: "", path: "", value: "0", pass: "right" })).error.is_empty()
+    }
+}
+
+test "a box is given without its history, and a wrong request is refused" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let at = samebox.config.slashes(t.path())
+        std.sys.Fs.make_dir_all("$at/Work/.samebox/history")?
+        std.sys.Fs.make_dir_all("$at/Work/.samebox-00ff.partial/in")?
+        for name in ["a", ".DS_Store", ".samebox/history/old", ".samebox-00ff.partial/in/half"] { std.sys.Fs.write("$at/Work/$name", std.bytes.of_str("x"))? }
+        std.sys.Fs.make_dir_all("$at/Bare/.samebox")?
+        std.sys.Fs.write("$at/Bare/.samebox/index", std.bytes.of_str("x"))?
+        let load = samebox.parcel.gather(["$at/Work"])?
+        assert load.items.len() == 2
+        let world = samebox.world.World.new(samebox.world.Facts { home: "/h", user: "/u", search: 1, unit: "" }, samebox.config.Config { device: "aaaaaaaaaaaaaaaa", name: "me", boxes: [] }, "5555555555555555")
+        world.near.spots = [samebox.near.Spot { id: "phone", name: "Phone", kind: 1, at: [], seen: 0 }]
+        let w = std.sync.Shared.new_mutex<samebox.world.World>(move world)
+        defer std.sync.Shared.release_mutex(move w)
+        let gifts = std.sync.Channel.new<samebox.near.Gift>(1)
+        defer std.sync.Channel.release(move gifts)
+        let none: Vec<str> = []
+        for bad in [none, ["Work"], ["$at/Bare"]] {
+            let r = samebox.control.Reply.new()
+            let done: Option<()> = try give(w, gifts, "phone", std.json.encode<Vec<str>>(bad), mut r)
+            assert done is .None
+        }
+        let r = samebox.control.Reply.new()
+        give(w, gifts, "phone", std.json.encode<Vec<str>>(["$at/Work"]), mut r) catch { No { why } => assert why == "", _ => ? }
+        assert r.transfers.len() == 1 && r.transfers[0].files == 1 && r.transfers[0].bytes == 1
+    }
+}
+
+test "a folder is recognised by what it is, not by how it is spelled" {
+    provide { std.sys.Host } {
+        let base = std.r#test.TempDir.with_prefix("samebox")?
+        defer { let _ = try base.close() }
+        let root = base.path().clone()
+        std.sys.Fs.make_dir_all("$root/home/inner")?
+        std.sys.Fs.make_dir_all("$root/other")?
+        samebox.engine.link("$root/home", "$root/alias")?
+        assert same_folder("$root/alias", "$root/home") && !same_folder("$root/other", "$root/home") && !same_folder("$root/none", "$root/none")
+        assert within("$root/alias/inner", "$root/home") && !within("$root/other", "$root/home")
+    }
+}
+
+test "a folder for receiving says when it is synced, and never lies in the history" {
+    provide { std.sys.Host } {
+        let base = std.r#test.TempDir.with_prefix("samebox")?
+        defer { let _ = try base.close() }
+        let root = samebox.config.slashes(std.sys.Fs.resolve(base.path())?)
+        for name in ["all/Box/.samebox/history", "all/Box/photos", "other", "home"] { std.sys.Fs.make_dir_all("$root/$name")? }
+        let boxes: Vec<samebox.config.Saved> = [samebox.config.Saved { id: "b", name: "Box", path: "$root/all/Box", key: "", device: "aaaaaaaaaaaaaaaa", begun: true, paused: false, keep_days: 30, limit: 0, addresses: [], known: [] }]
+        for name in ["all/Box", "all/Box/photos", "all/Box/not/yet"] { assert note(boxes, "$root/$name").starts_with("This folder is synced.") }
+        assert note(boxes, "$root/all").starts_with("One of your synced folders")
+        for name in ["other", "all/new", "all/Boxes", "all/Box/.samebox/history"] { assert note(boxes, "$root/$name") == "" }
+        assert note([], "$root/all/Box") == "" && beside(boxes, "", true) == ""
+        let w = std.sync.Shared.new_mutex<samebox.world.World>(samebox.world.World.new(samebox.world.Facts { home: "$root/home", user: "$root/user", search: 1, unit: "" }, samebox.config.Config { device: "aaaaaaaaaaaaaaaa", name: "me", boxes: boxes.clone() }, "5555555555555555"))
+        defer std.sync.Shared.release_mutex(move w)
+        for name in ["all/Box/.samebox", "all/Box/.samebox/history", "all/Box/.SameBox/new", "other/.samebox/deep/new"] {
+            let to: Option<str> = try landing(w, "$root/$name")
+            assert to is .None
+        }
+        assert !std.sys.Fs.exists("$root/all/Box/.samebox/new")? && !std.sys.Fs.exists("$root/other/.samebox")?
+        assert landing(w, "$root/all/Box/photos")? == "$root/all/Box/photos"
+        if !samebox.config.windows() {
+            samebox.engine.link("$root/all/Box", "$root/alias")?
+            samebox.engine.link("$root/all/Box/.samebox", "$root/sly")?
+            assert note(boxes, "$root/alias/new").starts_with("This folder is synced.")
+            for name in ["sly/new", "gone/../sly/new", "gone/../all/Box/new"] {
+                let to: Option<str> = try landing(w, "$root/$name")
+                assert to is .None
+            }
+            assert landing(w, "$root/other/../all")? == "$root/all" && landing(w, "$root/other/../fresh")? == "$root/fresh" && !std.sys.Fs.exists("$root/gone")? && !std.sys.Fs.exists("$root/all/Box/.samebox/new")?
+        }
     }
 }
