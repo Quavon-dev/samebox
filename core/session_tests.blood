@@ -105,3 +105,10 @@ test "a code in any alphabet is refused politely and names cannot play tricks" {
     assert samebox.config.plain("Bo\u{202e}b\u{9b}31m\n") == "Bob31m" && samebox.config.plain("\u{2066}") == "computer"
     assert samebox.config.plain("Zoë 🎁") == "Zoë 🎁"
 }
+
+test "only the same code recognizes an offer nearby" {
+    let (mine, other): ([u8; 32], [u8; 32]) = ([1u8; 32], [2u8; 32])
+    let name = sign(mine, [7u8; 8])
+    assert signed(mine, name) && !signed(other, name)
+    assert !signed(mine, "") && !signed(mine, "$name (2)") && !signed(mine, "ü$name") && !signed(mine, "f${name[1..name.len()]}")
+}

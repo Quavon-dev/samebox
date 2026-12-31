@@ -1,0 +1,297 @@
+namespace samebox.air
+
+priv const PIECE: u64 = 131_072
+priv const PATIENCE: u32 = 5
+priv const FOUND: u64 = 256
+priv const LANES: i64 = 16
+priv const OWN: i64 = 256
+priv const LINGER: i64 = 30_000_000_000
+priv const STALL: i64 = 160_000_000_000
+priv const LOOPBACK: u32 = 0x0100_007F
+
+@repr(C) struct Address { size: u8, family: u8, port: u16, ip: u32, rest: u64 }
+
+pub shareable extern service Radio {
+    @target(os = "macos") fn queue(priority: i64, flags: u64) -> u64 = "dispatch_get_global_queue"
+    @target(os = "macos") fn line(name: std.ffi.CStr, kind: u64) -> u64 = "dispatch_queue_create"
+    @target(os = "macos") fn later(queue: u64, job: objc.OnceBlock<fn() -> ()>) = "dispatch_async"
+    @target(os = "macos") fn after(when: u64, queue: u64, job: objc.OnceBlock<fn() -> ()>) = "dispatch_after"
+    @target(os = "macos") fn time(from: u64, wait: i64) -> u64 = "dispatch_time"
+    @target(os = "macos") fn gate(count: i64) -> u64 = "dispatch_semaphore_create"
+    @target(os = "macos") fn open(gate: u64) -> i64 = "dispatch_semaphore_signal"
+    @target(os = "macos") fn pass(gate: u64, until: u64) -> i64 = "dispatch_semaphore_wait"
+    @target(os = "macos") fn data(bytes: [u8], queue: u64, free: u64) -> u64 = "dispatch_data_create"
+    @target(os = "macos") fn flat(data: u64, mut at: u64, mut size: u64) -> u64 = "dispatch_data_create_map"
+    @target(os = "macos") fn drop(object: u64) = "dispatch_release"
+    @target(os = "macos") fn keep(object: u64) -> u64 = "nw_retain"
+    @target(os = "macos") fn forget(object: u64) = "nw_release"
+    @target(os = "macos") fn plan() -> u64 = "nw_parameters_create"
+    @target(os = "macos") fn reach(plan: u64, wide: bool) = "nw_parameters_set_include_peer_to_peer"
+    @target(os = "macos") fn stack(plan: u64) -> u64 = "nw_parameters_copy_default_protocol_stack"
+    @target(os = "macos") fn carry(stack: u64, tcp: u64) = "nw_protocol_stack_set_transport_protocol"
+    @target(os = "macos") fn tcp() -> u64 = "nw_tcp_create_options"
+    @target(os = "macos") fn alive(tcp: u64, on: bool) = "nw_tcp_options_set_enable_keepalive"
+    @target(os = "macos") fn idle(tcp: u64, seconds: u32) = "nw_tcp_options_set_keepalive_idle_time"
+    @target(os = "macos") fn tries(tcp: u64, count: u32) = "nw_tcp_options_set_keepalive_count"
+    @target(os = "macos") fn between(tcp: u64, seconds: u32) = "nw_tcp_options_set_keepalive_interval"
+    @target(os = "macos") fn limit(tcp: u64, seconds: u32) = "nw_tcp_options_set_connection_timeout"
+    @target(os = "macos") fn listener(plan: u64) -> u64 = "nw_listener_create"
+    @target(os = "macos") fn listener_on(listener: u64, queue: u64) = "nw_listener_set_queue"
+    @target(os = "macos") fn label(name: std.ffi.CStr, kind: std.ffi.CStr, domain: u64) -> u64 = "nw_advertise_descriptor_create_bonjour_service"
+    @target(os = "macos") fn show(listener: u64, label: u64) = "nw_listener_set_advertise_descriptor"
+    @target(os = "macos") fn guests(listener: u64, call: objc.ObjcBlock<fn(u64) -> ()>) = "nw_listener_set_new_connection_handler"
+    @target(os = "macos") fn listen(listener: u64) = "nw_listener_start"
+    @target(os = "macos") fn deaf(listener: u64) = "nw_listener_cancel"
+    @target(os = "macos") fn wanted(kind: std.ffi.CStr, domain: u64) -> u64 = "nw_browse_descriptor_create_bonjour_service"
+    @target(os = "macos") fn browser(wanted: u64, plan: u64) -> u64 = "nw_browser_create"
+    @target(os = "macos") fn browser_on(browser: u64, queue: u64) = "nw_browser_set_queue"
+    @target(os = "macos") fn results(browser: u64, call: objc.ObjcBlock<fn(u64, u64, bool) -> ()>) = "nw_browser_set_browse_results_changed_handler"
+    @target(os = "macos") fn browse(browser: u64) = "nw_browser_start"
+    @target(os = "macos") fn blind(browser: u64) = "nw_browser_cancel"
+    @target(os = "macos") fn place(result: u64) -> u64 = "nw_browse_result_copy_endpoint"
+    @target(os = "macos") fn name(place: u64) -> Option<std.ffi.CStr> = "nw_endpoint_get_bonjour_service_name"
+    @target(os = "macos") fn connection(place: u64, plan: u64) -> u64 = "nw_connection_create"
+    @target(os = "macos") fn connection_on(connection: u64, queue: u64) = "nw_connection_set_queue"
+    @target(os = "macos") fn state(connection: u64, call: objc.ObjcBlock<fn(u32, u64) -> ()>) = "nw_connection_set_state_changed_handler"
+    @target(os = "macos") fn start(connection: u64) = "nw_connection_start"
+    @target(os = "macos") fn cancel(connection: u64) = "nw_connection_cancel"
+    @target(os = "macos") fn receive(connection: u64, least: u32, most: u32, call: objc.OnceBlock<fn(u64, u64, bool, u64) -> ()>) = "nw_connection_receive"
+    @target(os = "macos") fn send(connection: u64, data: u64, context: u64, last: bool, call: objc.OnceBlock<fn(u64) -> ()>) = "nw_connection_send"
+    @target(os = "macos") fn stream(name: std.ffi.CStr) -> u64 = "nw_content_context_create"
+    @target(os = "macos") fn finite(context: u64, last: bool) = "nw_content_context_set_is_final"
+    @target(os = "macos") fn socket(domain: i32, kind: i32, protocol: i32) -> i32 = "socket"
+    @target(os = "macos") fn connect(fd: i32, to: Address, size: u32) -> i32 = "connect"
+    @target(os = "macos") fn read(fd: i32, mut into: [u8]) -> i64 = "read"
+    @target(os = "macos") fn write(fd: i32, at: u64, size: u64) -> i64 = "write"
+    @target(os = "macos") fn shut(fd: i32, how: i32) -> i32 = "shutdown"
+    @target(os = "macos") fn close(fd: i32) -> i32 = "close"
+    @target(os = "macos") @objc_block("once") fn job(f: () -> ()) -> objc.OnceBlock<fn() -> ()>
+    @target(os = "macos") @objc_block("once") fn told(f: u64 -> ()) -> objc.OnceBlock<fn(u64) -> ()>
+    @target(os = "macos") @objc_block("once") fn heard(f: (u64, u64, bool, u64) -> ()) -> objc.OnceBlock<fn(u64, u64, bool, u64) -> ()>
+    @target(os = "macos") @objc_block("repeatable") fn guest(f: u64 -> ()) -> objc.ObjcBlock<fn(u64) -> ()>
+    @target(os = "macos") @objc_block("repeatable") fn seen(f: (u64, u64, bool) -> ()) -> objc.ObjcBlock<fn(u64, u64, bool) -> ()>
+    @target(os = "macos") @objc_block("repeatable") fn turned(f: (u32, u64) -> ()) -> objc.ObjcBlock<fn(u32, u64) -> ()>
+}
+
+struct Found { offers: Vec<samebox.world.Offer>, gone: Vec<u64> }
+
+pub struct Station { priv lanes: u64, priv own: u64, priv line: u64, priv found: u64, priv browser: u64, priv listeners: Map<u64, u64> }
+
+pub fn Station.new() -> Station { Station { lanes: 0, own: 0, line: 0, found: 0, browser: 0, listeners: Map.new() } }
+
+priv fn plan() -> u64 needs { Radio } {
+    let tcp = Radio.tcp()
+    Radio.alive(tcp, true)
+    Radio.idle(tcp, PATIENCE)
+    Radio.tries(tcp, 4)
+    Radio.between(tcp, PATIENCE)
+    Radio.limit(tcp, PATIENCE)
+    let plan = Radio.plan()
+    let stack = Radio.stack(plan)
+    Radio.carry(stack, tcp)
+    Radio.reach(plan, true)
+    Radio.forget(stack)
+    Radio.forget(tcp)
+    plan
+}
+
+priv fn write_all(fd: i32, at: u64, size: u64) -> bool needs { Radio } {
+    let done: u64 = 0
+    while done < size {
+        let wrote = Radio.write(fd, at + done, size - done)
+        if wrote <= 0 { return false }
+        done += wrote.to_u64()
+    }
+    true
+}
+
+priv fn pull(connection: u64, fd: i32, ended: u64) needs { Radio, objc.BlockRuntime } {
+    let call = Radio.heard() { data, _, last, error =>
+        let ok = true
+        if data != 0 {
+            let (at, size): (u64, u64) = (0, 0)
+            let flat = Radio.flat(data, mut at, mut size)
+            ok = write_all(fd, at, size)
+            Radio.drop(flat)
+        }
+        if ok && !last && error == 0 { pull(connection, fd, ended); return }
+        let _ = Radio.shut(fd, if ok && error == 0 { 1 } else { 2 })
+        let _ = Radio.open(ended)
+    }
+    Radio.receive(connection, 1, PIECE.to_u32(), call)
+    objc.once_block_release(move call)
+}
+
+priv fn finish(connection: u64, gate: u64) needs { Radio } {
+    if Radio.pass(gate, Radio.time(0, STALL)) != 0 { Radio.cancel(connection); let _ = Radio.pass(gate, std.u64.MAX) }
+}
+
+priv fn part(connection: u64, lanes: u64) needs { Radio, objc.BlockRuntime } {
+    let job = Radio.job() {
+        Radio.cancel(connection)
+        Radio.forget(connection)
+        if lanes != 0 { let _ = Radio.open(lanes) }
+    }
+    Radio.after(Radio.time(0, LINGER), Radio.queue(0, 0), job)
+    objc.once_block_release(move job)
+}
+
+priv fn push(connection: u64, data: u64, context: u64, last: bool) needs { Radio, objc.BlockRuntime } {
+    let sent = Radio.gate(0)
+    let call = Radio.told() { _ => let _ = Radio.open(sent) }
+    Radio.send(connection, data, context, last, call)
+    objc.once_block_release(move call)
+    finish(connection, sent)
+    Radio.drop(sent)
+}
+
+priv fn pump(connection: u64, port: u16, lanes: u64) needs { Radio, objc.BlockRuntime } {
+    let fd = Radio.socket(2, 1, 0)
+    if fd >= 0 && Radio.connect(fd, Address { size: 16, family: 2, port: (port << 8) | (port >> 8), ip: LOOPBACK, rest: 0 }, 16) == 0 {
+        let ended = Radio.gate(0)
+        let context = Radio.stream(c"samebox")
+        Radio.finite(context, true)
+        pull(connection, fd, ended)
+        let room = Vec.filled(PIECE, 0u8)
+        loop {
+            let got = Radio.read(fd, mut room)
+            if got <= 0 { break }
+            let data = Radio.data(room.view_of()[0..got.to_u64()], 0, 0)
+            push(connection, data, context, false)
+            Radio.drop(data)
+        }
+        push(connection, 0, context, true)
+        finish(connection, ended)
+        Radio.forget(context)
+        Radio.drop(ended)
+    } else { Radio.cancel(connection) }
+    if fd >= 0 { let _ = Radio.close(fd) }
+    part(connection, lanes)
+}
+
+priv fn bridge(connection: u64, port: u16, lanes: u64) needs { Radio, objc.BlockRuntime } {
+    let queue = Radio.queue(0, 0)
+    let call = Radio.turned() { state, _ =>
+        match state {
+            1 | 4 => Radio.cancel(connection),
+            3 => {
+                if Radio.pass(lanes, 0) != 0 { Radio.cancel(connection); return }
+                let held = Radio.keep(connection)
+                let job = Radio.job() { pump(held, port, lanes) }
+                Radio.later(queue, job)
+                objc.once_block_release(move job)
+            }
+            5 => part(connection, 0),
+            _ => {}
+        }
+    }
+    Radio.connection_on(connection, queue)
+    Radio.state(connection, call)
+    objc.block_release(move call)
+    Radio.start(connection)
+}
+
+priv fn offer(name: str, port: u16, lanes: u64) -> u64 needs { Radio, objc.BlockRuntime } {
+    let plan = plan()
+    let listener = Radio.listener(plan)
+    Radio.forget(plan)
+    if listener == 0 { return 0 }
+    provide { std.mem.Arena } {
+        let label = Radio.label(std.ffi.CStr.from_str(name) catch { _ => c"samebox" }, c"_samebox._tcp", 0)
+        Radio.show(listener, label)
+        Radio.forget(label)
+    }
+    let call = Radio.guest() { connection => bridge(Radio.keep(connection), port, lanes) }
+    Radio.guests(listener, call)
+    objc.block_release(move call)
+    Radio.listener_on(listener, Radio.queue(0, 0))
+    Radio.listen(listener)
+    listener
+}
+
+priv fn found_now(found: u64, f: |mut Found| -> ()) {
+    loop {
+        match std.hot.try_box_claim<Found>(found) {
+            .Claimed { value } => { f(mut value); std.hot.box_put(found, value); return }
+            .Invalid => return,
+            .Busy => {}
+        }
+    }
+}
+
+priv fn note(found: u64, result: u64, here: bool) needs { Radio } {
+    let place = Radio.place(result)
+    let name = if Radio.name(place) is .Some(n) { (n.to_str() ?? "").clone() } else { "" }
+    found_now(found) { mut f =>
+        for o in f.offers { if o.name == name { f.gone.push(o.place) } }
+        f.offers.retain { o => o.name != name }
+        if here && f.offers.len() < FOUND { f.offers.push(samebox.world.Offer { name: name.clone(), place }) } else { f.gone.push(place) }
+    }
+}
+
+priv fn clear(found: u64) needs { Radio } {
+    found_now(found) { mut f =>
+        for o in f.offers { Radio.forget(o.place) }
+        for p in f.gone { Radio.forget(p) }
+        f.offers = []
+        f.gone = []
+    }
+}
+
+priv fn browse(found: u64, line: u64) -> u64 needs { Radio, objc.BlockRuntime } {
+    let wanted = Radio.wanted(c"_samebox._tcp", 0)
+    let plan = plan()
+    let browser = Radio.browser(wanted, plan)
+    Radio.forget(plan)
+    Radio.forget(wanted)
+    let call = Radio.seen() { old, new, _ => if old == 0 && new != 0 { note(found, new, true) } else if old != 0 && new == 0 { note(found, old, false) } }
+    Radio.results(browser, call)
+    objc.block_release(move call)
+    Radio.browser_on(browser, line)
+    Radio.browse(browser)
+    browser
+}
+
+pub fn tend(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, mut s: Station) needs { Radio, objc.BlockRuntime, std.sys.Random } {
+    if !(std.os.target() is .MacOs) { return }
+    if s.lanes == 0 { s.lanes = Radio.gate(LANES); s.own = Radio.gate(OWN); s.line = Radio.line(c"samebox", 0); s.found = std.hot.box_new_shared(Found { offers: [], gone: [] }) }
+    let offers: Vec<samebox.world.Offer> = []
+    if s.browser != 0 { found_now(s.found) { mut f => offers = f.offers.clone() } }
+    let (parcels, looking, port, dials) = w.with_mutex { mut x =>
+        let dials = x.dials.clone()
+        x.dials = []
+        x.offers = offers.clone()
+        let parcels: Map<u64, [u8; 32]> = Map.new()
+        if !x.closing { for id in x.parcels.keys() { if x.parcels.get_view(id) is .Some(p) { parcels.insert(id, p.key) } } }
+        (parcels, x.looking > 0 && !x.closing, x.port, dials)
+    }
+    for d in dials { if offers.any({ o => o.place == d.place }) {
+        let plan = plan()
+        bridge(Radio.connection(d.place, plan), d.port, s.own)
+        Radio.forget(plan)
+    } }
+    for id in s.listeners.keys() { if !parcels.contains(id) { if s.listeners.remove(id) is .Some(listener) { Radio.deaf(listener); Radio.forget(listener) } } }
+    for id in parcels.keys() { if !s.listeners.contains(id) { if parcels.lookup(id) is .Some(key) { if (try std.sys.Random.bytes(8)) is .Ok(random) {
+        let listener = offer(samebox.session.sign(key, random), port, s.lanes)
+        if listener != 0 { s.listeners.insert(id, listener) }
+    } } } }
+    if looking && s.browser == 0 { clear(s.found); s.browser = browse(s.found, s.line) }
+    if !looking && s.browser != 0 {
+        Radio.blind(s.browser)
+        Radio.forget(s.browser)
+        s.browser = 0
+        w.with_mutex { mut x => x.offers = [] }
+        clear(s.found)
+    }
+}
+
+pub fn dial(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, place: u64) -> std.os.Fd needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout } {
+    let door = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move door)
+    let port = std.sys.Net.local_port(door)?
+    w.with_mutex { mut x => x.dials.push(samebox.world.Dial { place, port }) }
+    let hall = std.sync.Channel.new<std.os.Fd>(1)
+    defer std.sync.Channel.close_drain(move hall) { move fd => std.sys.Net.close_quiet(move fd) }
+    with_timeout(std.time.seconds(PATIENCE.to_i64())) { match hall.try_send(std.sys.Net.accept(door)?) { .Ok(_) => {}, .Err(.Full { item }) => std.sys.Net.close_quiet(move item), .Err(.Closed { item }) => std.sys.Net.close_quiet(move item) } }
+    match (try hall.recv()) { .Ok(fd) => fd, .Err(_) => fail std.tasks.Timeout {} }
+}

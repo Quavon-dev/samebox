@@ -36,6 +36,8 @@ A pairing code has 60 random bits. Both computers stretch it into a temporary ke
 
 `samebox send` makes a code like the one for pairing, but stretches it into a different key, so it cannot open a box. The other computer finds the sender by that code and gets a list of names and sizes. It checks every name, collects the files in a hidden folder and compares each with its SHA-256 fingerprint. Only when all have arrived do they appear in the folder you chose. A name that is taken gets a number. After a broken connection the transfer carries on where it stopped.
 
+Macs can do this without a shared network. From making the code until the files have arrived or the code has expired, the sender offers itself through Apple's Network framework, which also reaches nearby Macs over Wi-Fi directly. The offer is named after random characters and a mark that only someone with the code can recognize, so the receiver ignores all others. That connection only carries bytes to the service's usual port, so the handshake, the encryption and the checks are the same as on a network.
+
 ## How it is tested
 
 Blood passes the disk, the clock, the network and randomness into a function as things it needs. The tests replace the disk with a simulated one that can fail any write, forget everything that was not made permanent and cut the power.
@@ -58,6 +60,7 @@ This runs 3,000 stories of three computers. In each, files are edited, renamed, 
 | `core/session.blood` | pairing and encryption |
 | `core/node.blood` | one connection between two computers |
 | `core/parcel.blood` | sending files once |
+| `core/air.blood` | direct Wi-Fi between Macs |
 | `core/world.blood`, `core/service.blood` | boxes, computers and the background service |
 | `cli/`, `app/` | the command and the window |
 | `tools/` | end-to-end test, benchmark and packager |

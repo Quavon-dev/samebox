@@ -682,8 +682,8 @@ priv fn pass_on(mut x: samebox.world.World, boxes: Vec<(str, str)>, changes: Vec
     }
 }
 
-priv fn look(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, bell: std.sys.SignalWatcher, boxes: Vec<(str, str)>)
-    needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Signals } fails { std.sys.IoError } {
+priv fn look(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, bell: std.sys.SignalWatcher, boxes: Vec<(str, str)>, mut air: samebox.air.Station)
+    needs { samebox.air.Radio, objc.BlockRuntime, std.sys.Random, std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Signals } fails { std.sys.IoError } {
     let eye = watch.Watch.open(watch.Config { ignore: [samebox.state.META.clone()], coalesce_ms: 30, gitignore: false })?
     defer watch.Watch.close(move eye)
     for (id, root) in boxes {
@@ -697,6 +697,7 @@ priv fn look(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, bell: std.
         if all || !changes.is_empty() { w.with_mutex { mut x => pass_on(mut x, boxes, changes, all) } }
         changes = []
         if std.sys.Signals.try_recv(bell)? is .Some(_) { w.with_mutex { mut x => x.closing = true } }
+        samebox.air.tend(w, mut air)
         if (w.with_mutex { mut x => x.closing }) || watched(w) != boxes { return }
         let _ = eye.next_batch(mut changes, 100)?
         all = eye.take_overflow(mut lost) > 0
@@ -712,7 +713,7 @@ priv fn open_door(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.
 }
 
 pub fn run(home: str)
-    needs { std.os.Libc, std.sys.Unix, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks }
+    needs { samebox.air.Radio, objc.BlockRuntime, std.os.Libc, std.sys.Unix, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.tasks.Tasks }
     fails { Stopped, std.sys.IoError, std.os.Errno, samebox.config.Bad } {
     samebox.config.prepare(home)?
     let .Some(lock) = samebox.config.own("$home/service")? else { fail Stopped { why: "samebox is already running" } }
@@ -763,8 +764,10 @@ pub fn run(home: str)
         helpers.push_linear(fork { overhear(w, calls) })
         helpers.push_linear(fork { look_for_news(w, releases) })
         helpers.push_linear(fork { manage(w, starts, calls) })
+        let air = samebox.air.Station.new()
         while !(w.with_mutex { mut x => x.closing }) {
-            let _: Option<()> = try look(w, bell, watched(w))
+            let _: Option<()> = try look(w, bell, watched(w), mut air)
+            samebox.air.tend(w, mut air)
             let rung = try { std.sys.Signals.try_recv(bell)? is .Some(_) } catch { _ => false }
             if rung { w.with_mutex { mut x => x.closing = true } }
             std.sys.Clock.sleep(std.time.millis(20))

@@ -5,10 +5,13 @@ Bug reports with the output of `samebox doctor` help the most. For a bigger chan
 You need [Blood 0.0.28](https://blood-lang.org). Before you send a change:
 
 ```sh
-blood check
-for part in state session world node parcel service engine cli app; do blood test samebox.$part --engine native; done
+blood check core/ cli/ app/ tools/ film/
+blood test core/control_tests.blood --engine native
+for part in state system session world node parcel service engine cli app; do blood test samebox.$part --engine native; done
 blood test samebox.engine -k "no version is lost" --engine native --release --seeds 0:3000
 ```
+
+The folders are named because Blood 0.0.28 refuses a few unused functions in its own `objc` package, which a check of everything includes.
 
 If you touch anything that writes files or talks to another computer, also run the real thing:
 

@@ -74,6 +74,10 @@ pub fn Beacon.knows(b: Beacon, key: [u8; 32]) -> bool {
     b.tags.any { t => std.crypto.ct_eq(t, mine) }
 }
 
+pub fn sign(key: [u8; 32], random: [u8]) -> str requires random.len == 8 { let word = std.enc.hex_str(random); "$word${tag(key, word)}" }
+
+pub fn signed(key: [u8; 32], name: str) -> bool { std.enc.is_lower_hex(name) && name.len() == 36 && std.crypto.ct_eq(tag(key, name[0..16]), name[16..36]) }
+
 priv fn receive(fd: std.os.Fd, count: u64, patience: i64 = PATIENCE) -> Vec<u8>
     needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout } {
     let out = std.bytes.Bytes.new()

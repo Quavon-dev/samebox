@@ -154,7 +154,7 @@ $ samebox history Work budget
 $ samebox restore Work "Budget 2027.xlsx"
 ```
 
-To hand something over once, without a shared folder, choose *Send or receive* in the app, or in a terminal:
+To hand something over once, without a shared folder, choose *Send or receive* in the app, or use a terminal. Two Macs can do it even without a network.
 
 ```console
 $ samebox send ~/Movies/holiday.mov

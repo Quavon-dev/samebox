@@ -22,11 +22,11 @@ priv fn facts() -> str {
         ("CFBundleIdentifier", "app.samebox"), ("CFBundleName", "Samebox"), ("CFBundleDisplayName", "Samebox"), ("CFBundleExecutable", "samebox-app"),
         ("CFBundleIconFile", "samebox"), ("CFBundlePackageType", "APPL"), ("CFBundleShortVersionString", samebox.control.VERSION), ("CFBundleVersion", samebox.control.VERSION),
         ("LSMinimumSystemVersion", "15.0"), ("LSApplicationCategoryType", "public.app-category.productivity"),
-        ("NSLocalNetworkUsageDescription", "Samebox looks for your other computers on this network and sends your files straight to them."),
+        ("NSLocalNetworkUsageDescription", "Samebox looks for your other computers nearby and sends your files straight to them."),
         ("NSHumanReadableCopyright", "MIT License, samebox contributors"),
     ]
     let body = std.text.join(["  <key>${p.0}</key><string>${p.1}</string>" for p in pairs], "\n")
-    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n$body\n  <key>NSHighResolutionCapable</key><true/>\n</dict></plist>\n"
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n$body\n  <key>NSHighResolutionCapable</key><true/>\n  <key>NSBonjourServices</key><array><string>_samebox._tcp</string></array>\n</dict></plist>\n"
 }
 
 priv fn macos(arm: str, x64: str, out: str, identity: str) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, Failed } {

@@ -545,7 +545,7 @@ priv fn send_page(m: Model, l: Look, room: f32, mut v: ui.View<Msg>) {
     let mac = std.os.target() is .MacOs
     text(mut v, "title", "Send or receive", font(25.0, DISPLAY), l.ink)
     v.describe_heading()
-    wide_text(mut v, "words", "Straight to another computer on your network. No box, no cloud.", font(13.5, ui.FACE_REGULAR), l.soft)
+    wide_text(mut v, "words", "Straight to another computer nearby. No box, no cloud.", font(13.5, ui.FACE_REGULAR), l.soft)
     if !m.problem.is_empty() && m.sheet == .None {
         v.spacer("gap2", .Fill, .Fixed(10.0))
         wide_text(mut v, "problem", m.problem, font(13.0, ui.FACE_REGULAR), l.warn)

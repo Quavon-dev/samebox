@@ -349,7 +349,7 @@ priv fn obey(home: str, args: Vec<str>)
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, samebox.air.Radio, objc.BlockSys, objc.DarwinBlockRuntime } {
         let args = std.os.args()
         if args.is_empty() || args[0] == "help" || args[0] == "--help" || args[0] == "-h" { say(USAGE); return 0 }
         if args[0] == "version" || args[0] == "--version" || args[0] == "-v" { say("samebox ${samebox.control.VERSION}"); return 0 }

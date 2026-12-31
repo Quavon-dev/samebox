@@ -360,6 +360,16 @@ priv fn hand_over(d: samebox.tools.rig.Computer, e: samebox.tools.rig.Computer, 
         for _ in 0..100 { if transfer(d, five.transfers[0].id)?.over() { break }; std.sys.Clock.sleep(std.time.millis(20)) }
         check(transfer(d, five.transfers[0].id)?.state == "failed", "the sender believes that it arrived")?
         check(std.sys.Fs.list(into)?.len() == 4, "files that clash left something behind")?
+
+        say("Macs find each other through Apple's service when the network search does not")
+        let far = "${other.root}/direct"
+        let stranger = offer(e, ["$into/note.txt"])?
+        let six = offer(d, ["$out/film.mov", "$out/Trip"])?
+        fetched(other, six.value, far, "")?
+        check(transfer(e, stranger.transfers[0].id)?.state == "waiting", "someone else's offer was disturbed")?
+        check(samebox.store.hash(std.sys.Fs.read("$out/film.mov")?) == samebox.store.hash(std.sys.Fs.read("$far/film.mov")?) && samebox.tools.rig.tree("$out/Trip")? == samebox.tools.rig.tree("$far/Trip")?, "files sent directly arrived different")?
+        for _ in 0..100 { if transfer(d, six.transfers[0].id)?.over() { break }; std.sys.Clock.sleep(std.time.millis(20)) }
+        check(transfer(d, six.transfers[0].id)?.state == "done", "the sender does not know that the files arrived directly")?
     }
 }
 

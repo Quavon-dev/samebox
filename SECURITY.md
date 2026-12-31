@@ -21,4 +21,5 @@ Please use "Report a vulnerability" in the Security tab of this repository inste
 - **Files are not encrypted on your disk.** Use FileVault, LUKS or BitLocker.
 - **Other people who use the same Windows PC** may be able to open a box outside your user folder, such as `D:\Box`, with its history. Samebox does not change Windows permissions, and a file only you could read elsewhere gets those of its folder there. Keep private boxes inside your user folder. A program of another user can also keep the local port busy and so block the window, but not read or change anything through it.
 - **Someone on your network** can see that Samebox is running and how much it sends, and can disturb the connection. They cannot read or change anything.
+- **Someone near your Mac** can see that it is sending or receiving with a code, perhaps also the name the Mac has on the network, and can try to connect or get in the way without being on your network. To get any files they need the code or a key, like anyone else.
 - **The cryptography has had no independent audit.** It uses Blood's standard library, and Blood is still young.

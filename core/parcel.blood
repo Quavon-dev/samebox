@@ -14,11 +14,13 @@ priv const BREATH: u64 = 5_000_000_000
 priv const KEPT: u64 = 50
 priv const DOORSTEP: i64 = 4
 
-pub struct Stop { pub why: str, pub disk: bool = false }
+pub struct Stop { pub why: str, pub disk: bool = false, pub theirs: bool = false }
 
 priv const OWN: str = "that code was made on this computer; type it on the other one"
 
 struct Aside { why: str }
+
+priv enum Way { Net { at: std.sys.SocketAddr }, Direct { place: u64 } }
 
 struct Begun { at: u64, sum: std.crypto.Sha256 }
 
@@ -166,7 +168,7 @@ priv fn hear(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64, t
         current(w, id, turn)?
         match message[0] {
             'K' => if std.sys.Clock.now() - began > STALL { fail Stop { why: "the other computer stopped making progress" } },
-            'X' => fail Stop { why: "the other computer says: ${samebox.config.sentence(std.text.from_utf8_slice(message.view_of()[1..message.len()]) ?? "")}" },
+            'X' => fail Stop { why: "the other computer says: ${samebox.config.sentence(std.text.from_utf8_slice(message.view_of()[1..message.len()]) ?? "")}", theirs: true },
             _ => return message,
         }
     }
@@ -526,21 +528,25 @@ priv fn collect(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std
     let _ = try std.sys.Fs.write_atomic("$staging/given", "")
 }
 
-priv fn visit(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, at: std.sys.SocketAddr, e: Errand, staging: str, mut whole: Vec<Item>)
+priv fn reach(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, way: Way) -> std.os.Fd needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout } {
+    match way { .Net { at } => std.sys.Net.connect(at, .Some(std.os.Timespec { sec: 5, nsec: 0 }))?, .Direct { place } => samebox.air.dial(w, place)? }
+}
+
+priv fn visit(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, way: Way, e: Errand, staging: str, mut whole: Vec<Item>)
     needs { std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.tasks.Tasks }
     fails { std.sys.IoError, std.tasks.Timeout, std.os.Errno, samebox.session.Refused, Stop, Aside } {
-    let fd = std.sys.Net.connect(at, .Some(std.os.Timespec { sec: 5, nsec: 0 }))?
+    let fd = reach(w, way)?
     defer std.sys.Net.close_quiet(move fd)
     let k = with_timeout(std.time.seconds(DOORSTEP)) { samebox.session.call(fd, e.key)? }
     try { collect(w, fd, mut k, e, staging, mut whole)? } catch {
-        Stop { why, disk: ours } => { let stop = Stop { why, disk: ours }; let _: Option<()> = try say(fd, mut k, 'X', farewell(stop)); fail stop }
+        Stop { why, disk: ours, theirs } => { let stop = Stop { why, disk: ours, theirs }; let _: Option<()> = try say(fd, mut k, 'X', farewell(stop)); fail stop }
         _ => ?,
     }
 }
 
-priv fn decline(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, at: std.sys.SocketAddr, e: Errand, why: str)
+priv fn decline(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, way: Way, e: Errand, why: str)
     needs { std.os.Libc, std.sys.Net, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout, std.os.Errno, samebox.session.Refused } {
-    let fd = std.sys.Net.connect(at, .Some(std.os.Timespec { sec: 5, nsec: 0 }))?
+    let fd = reach(w, way)?
     defer std.sys.Net.close_quiet(move fd)
     let (_, k) = greet(w, fd, with_timeout(std.time.seconds(DOORSTEP)) { samebox.session.call(fd, e.key)? })?
     say(fd, mut k, 'X', why)?
@@ -552,20 +558,24 @@ priv fn moving(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64)
 priv fn chase(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, e: Errand, staging: str, move whole: Vec<Item>) -> Vec<Item>
     needs { std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.tasks.Tasks } fails { Stop } {
     let name = std.enc.hex_str(e.key)
-    w.with_mutex { mut x => x.seeking.push(e.key) }
-    defer w.with_mutex { mut x => x.seeking.retain { k => k != e.key }; let _ = x.sought.remove(name) }
+    let wide: u64 = if e.address.is_empty() { 1 } else { 0 }
+    w.with_mutex { mut x => x.seeking.push(e.key); x.looking += wide }
+    defer w.with_mutex { mut x => x.seeking.retain { k => k != e.key }; let _ = x.sought.remove(name); x.looking -= wide }
     let began = std.sys.Clock.now()
     let met = false
-    let why = "no computer with that code answered. Check the code, and that both computers are on the same network; otherwise add the other one's address"
+    let why = "no computer with that code answered. Check the code, and that both computers are on the same network${if std.os.target() is .MacOs { ", or that both are Macs next to each other with Wi-Fi on" } else { "" }}; otherwise add the other one's address"
     while std.sys.Clock.now() - began < if whole.is_empty() && met { PERSIST } else { SEARCH } {
         current(w, e.id, 0) catch { Stop { why: said, .. } => fail Stop { why: said }, Aside { .. } => {} }
-        let addresses: Vec<str> = if e.address.is_empty() { w.with_mutex { mut x => x.sought.lookup(name) ?? [] } } else { [e.address.clone()] }
-        for address in addresses { for at in samebox.node.locate(address) {
+        let (addresses, places): (Vec<str>, Vec<u64>) = if e.address.is_empty() { w.with_mutex { mut x => (x.sought.lookup(name) ?? [], [o.place for o in x.offers if samebox.session.signed(e.key, o.name)]) } } else { ([e.address.clone()], []) }
+        let ways: Vec<Way> = []
+        for address in addresses { for at in samebox.node.locate(address) { ways.push(.Net { at }) } }
+        for place in places { ways.push(.Direct { place }) }
+        for way in ways {
             let part = whole.len()
-            try { visit(w, at, e, staging, mut whole)?; return whole } catch {
-                Stop { why: said, disk: ours } => {
-                    let stop = Stop { why: said, disk: ours }
-                    let _: Option<()> = try decline(w, at, e, farewell(stop))
+            try { visit(w, way, e, staging, mut whole)?; return whole } catch {
+                Stop { why: said, disk: ours, theirs } => {
+                    let stop = Stop { why: said, disk: ours, theirs }
+                    if !theirs { let _: Option<()> = try decline(w, way, e, farewell(stop)) }
                     fail stop
                 }
                 Aside { why: said } => why = said,
@@ -575,13 +585,13 @@ priv fn chase(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, e: Errand
                     if !e.address.is_empty() { fail Stop { why } }
                 }
                 std.sys.IoError { kind: .UnexpectedEof, .. } => if !met { why = "the other computer did not accept that code; codes work once and for 10 minutes" },
-                std.sys.IoError { kind, .. } => why = "the connection to ${at.text()} broke: ${kind.message()}",
+                std.sys.IoError { kind, .. } => why = "the connection to ${if way is .Net { at } { at.text() } else { "the other computer" }} broke: ${kind.message()}",
                 std.tasks.Timeout {} => why = "the other computer stopped answering",
                 std.os.Errno { .. } => why = "no secure random numbers available",
             }
             if whole.len() > part { began = std.sys.Clock.now() }
             if whole.is_empty() && moving(w, e.id) { met = true; began = std.sys.Clock.now(); let _ = update(w, e.id) { mut t => t.state = "waiting" } }
-        } }
+        }
         if (try std.tasks.sleep(std.time.millis(if met { 500 } else { 100 }))).is_err() { fail Stop { why: "samebox is stopping" } }
     }
     if whole.is_empty() { fail Stop { why } }
