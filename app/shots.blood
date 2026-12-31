@@ -1,8 +1,8 @@
 namespace samebox.app
 
-const SHOTS: [str; 19] = [
+const SHOTS: [str; 21] = [
     "first", "same", "syncing", "history", "conflict", "pair", "settings", "paused", "error"
-    "alone", "many", "create", "join", "linked", "stop", "key", "computer", "lost", "loading"
+    "alone", "many", "create", "join", "linked", "stop", "key", "computer", "lost", "loading", "send", "offer"
 ]
 
 priv const NOW: i64 = 1_800_000_000
@@ -114,6 +114,17 @@ fn sample(name: str) -> Model {
         "linked" => {
             m.sheet = .Linked
             m.linked = "Studio"
+        }
+        "send" | "offer" => {
+            m.page = .Send
+            m.transfers = [
+                samebox.control.Transfer { id: 4, sending: true, state: "waiting", name: "Contracts", files: 12, bytes: 9_400_000 },
+                samebox.control.Transfer { id: 3, sending: true, state: "moving", name: "Holiday in the mountains.mov", with: "Studio", files: 1, bytes: 2_400_000_000, moved: 1_310_000_000 },
+                samebox.control.Transfer { id: 2, sending: false, state: "done", name: "Scans", with: "ThinkPad", files: 48, bytes: 310_000_000, moved: 310_000_000, path: "/home/sample/Downloads/Scans" },
+                samebox.control.Transfer { id: 1, sending: false, state: "failed", name: "", why: "the other computer was not found; check that both are on the same network" },
+            ]
+            m.offers.insert(4, Offer { code: "k7qp-3m9x-tw4c", until: NOW + 581 })
+            if name == "offer" { show_code(mut m, 4) } else { m.problem = "The code has 12 letters and digits." }
         }
         "stop" => m.sheet = .Forget
         "key" => m.sheet = .Reset

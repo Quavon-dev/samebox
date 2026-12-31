@@ -33,3 +33,13 @@ test "the code field is ready to type in, and Escape closes the sheet" {
     play(mut m, [press(.Escape)])
     assert m.sheet == .None
 }
+
+test "a code can be received with the keyboard, before there is any box" {
+    let m = Model { home: "/home/sample", now: 100, link: .Ready }
+    m.status.device = "d"
+    update(mut m, .ShowSend)
+    m.acts = []
+    let line = ui.key("root").child("main").child("send").child("page").child("cards").child("get").child("line")
+    play(mut m, [ui.Input.Focus { id: line.child("field") }, typed("k7qp3m9xtw4c"), press(.Enter)])
+    assert asked(m) == ["get  /home/sample/Downloads k7qp3m9xtw4c"]
+}

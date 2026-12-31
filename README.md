@@ -147,7 +147,7 @@ $ samebox history Work budget
 $ samebox restore Work "Budget 2027.xlsx"
 ```
 
-To hand something over once, without a shared folder:
+To hand something over once, without a shared folder, choose *Send or receive* in the app, or in a terminal:
 
 ```console
 $ samebox send ~/Movies/holiday.mov

@@ -1,16 +1,18 @@
 namespace samebox.app
 
 @derive(Copy, Eq) enum Tab { Activity, History, Conflicts, Settings }
-@derive(Copy, Eq) enum Page { Box, Computer }
-@derive(Copy, Eq) enum Sheet { None, Create, Join, Pair, Linked, Forget, Reset }
+@derive(Copy, Eq) enum Page { Box, Send, Computer }
+@derive(Copy, Eq) enum Sheet { None, Create, Join, Pair, Linked, Offer, Forget, Reset }
 @derive(Copy, Eq) enum Link { Loading, Starting, Ready, Lost }
-@derive(Copy, Eq) enum Field { Folder, Code, Address, Search, BoxName, Extra, ComputerName }
+@derive(Copy, Eq) enum Field { Folder, Code, Address, Search, BoxName, Extra, ComputerName, Ticket, Host }
+@derive(Copy, Eq) enum Want { Box, Into, Files, Folder, AirDrop }
 
-@derive(Eq) enum About { Status, Events, Versions { box: str, search: str }, Create, Share, Join, Change { verb: str }, Here { name: str, on: bool }, Restore { path: str }, Resolve { path: str } }
+@derive(Eq) enum About { Status, Events, Transfers, Send, Get, Versions { box: str, search: str }, Create, Share, Join, Change { verb: str }, Here { name: str, on: bool }, Restore { path: str }, Resolve { path: str } }
 
 enum Act {
     Ask { about: About, ask: samebox.control.Ask }
-    Pick
+    Pick { want: Want }
+    AirDrop { paths: Vec<str> }
     Reveal { path: str }
     Browse { url: str }
     Copy { text: str }
@@ -26,11 +28,16 @@ enum Msg {
     Select { box: str }
     Show { tab: Tab }
     ShowComputer
+    ShowSend
     Open { sheet: Sheet }
     Close
     Type { field: Field, text: str }
     Submit
-    Pick
+    Pick { want: Want }
+    Picked { want: Want, paths: Vec<str> }
+    Get
+    ShowCode { id: u64 }
+    Cancel { id: u64 }
     NewCode
     CopyCode
     Reveal { path: str }
@@ -51,7 +58,9 @@ enum Msg {
     Retry
 }
 
-struct Form { folder: str = "", code: str = "", address: str = "", search: str = "", box_name: str = "", extra: str = "", computer: str = "" }
+struct Form { folder: str = "", code: str = "", address: str = "", search: str = "", box_name: str = "", extra: str = "", computer: str = "", ticket: str = "", host: str = "", into: str = "~/Downloads" }
+
+struct Offer { code: str, until: i64 }
 
 struct Model {
     home: str = ""
@@ -68,6 +77,10 @@ struct Model {
     form: Form = Form {}
     events: Vec<samebox.control.Event> = []
     versions: Option<Vec<samebox.control.Version>> = .None
+    transfers: Vec<samebox.control.Transfer> = []
+    offers: Map<u64, Offer> = Map.new()
+    offer: u64 = 0
+    getting: u64 = 0
     code: str = ""
     until: i64 = 0
     copied: bool = false
@@ -94,6 +107,8 @@ fn Model.index(m: Model) -> Option<u64> {
 }
 
 fn Model.syncing(m: Model) -> bool { for b in m.status.boxes { if b.state == "syncing" { return true } } else { false } }
+
+fn Model.moving(m: Model) -> bool { m.transfers.any { t => !t.over() } }
 
 fn Model.progress(m: Model, left: u64) -> f32 {
     if m.peak == 0 { 0.0 } else { 1.0 - left.to_f32() / m.peak.to_f32() }
@@ -124,6 +139,43 @@ priv fn refresh_tab(mut m: Model) {
 priv fn ask_events(mut m: Model) {
     let last = if m.events.is_empty() { 0 } else { m.events[m.events.len() - 1].id }
     ask(mut m, .Events, "events", "", "$last")
+}
+
+priv fn ask_transfers(mut m: Model) { ask(mut m, .Transfers, "transfers", "", "") }
+
+priv fn show_code(mut m: Model, id: u64) {
+    let .Some(o) = m.offers.lookup(id) else { return }
+    m.offer = id
+    m.code = o.code.clone()
+    m.until = o.until
+    m.copied = false
+    m.problem = ""
+    m.busy = false
+    m.sheet = .Offer
+}
+
+priv fn picked(mut m: Model, want: Want, paths: Vec<str>) {
+    if paths.is_empty() { return }
+    match want {
+        .Box => m.form.folder = short_path(paths[0], m.home)
+        .Into => m.form.into = short_path(paths[0], m.home)
+        .Files | .Folder => {
+            m.busy = true
+            ask(mut m, .Send, "send", "", std.json.encode(paths))
+        }
+        .AirDrop => m.acts.push(.AirDrop { paths: paths.clone() })
+    }
+}
+
+priv fn get(mut m: Model) {
+    if m.busy { return }
+    if !code_ready(m.form.ticket) {
+        m.problem = "The code has 12 letters and digits."
+        return
+    }
+    m.problem = ""
+    m.busy = true
+    ask(mut m, .Get, "get", full_path(m.form.into, m.home), std.text.ascii_lower_str("${m.form.ticket.trim()} ${m.form.host.trim()}".trim()))
 }
 
 priv fn select(mut m: Model, box: str) {
@@ -157,7 +209,7 @@ priv fn open_sheet(mut m: Model, sheet: Sheet) {
             if m.index() is .Some(i) { m.known = [c.id.clone() for c in m.status.boxes[i].computers] }
             ask(mut m, .Share, "share", "", "")
         }
-        .None | .Linked | .Forget | .Reset => {}
+        .None | .Linked | .Offer | .Forget | .Reset => {}
     }
 }
 
@@ -196,7 +248,7 @@ priv fn submit(mut m: Model) {
         }
         .Forget => change(mut m, "forget", "")
         .Reset => change(mut m, "reset", "")
-        .None | .Pair | .Linked => {}
+        .None | .Pair | .Linked | .Offer => {}
     }
 }
 
@@ -208,6 +260,7 @@ fn update(mut m: Model, move msg: Msg) {
             if m.link == .Lost { return }
             ask(mut m, .Status, "status", "", "")
             if m.page == .Box && m.tab == .Activity && m.link == .Ready && !m.box.is_empty() { ask_events(mut m) }
+            if m.link == .Ready && (m.page == .Send || m.moving()) { ask_transfers(mut m) }
         }
         .Readable { .. } => {}
         .Select { box } => select(mut m, box)
@@ -219,8 +272,16 @@ fn update(mut m: Model, move msg: Msg) {
             m.page = .Computer
             m.form.computer = m.status.name.clone()
         }
+        .ShowSend => {
+            m.page = .Send
+            m.problem = ""
+            ask_transfers(mut m)
+        }
         .Open { sheet } => open_sheet(mut m, sheet)
-        .Close => m.sheet = .None
+        .Close => {
+            m.sheet = .None
+            m.problem = ""
+        }
         .Type { field, text } => match field {
             .Folder => m.form.folder = move text
             .Code => m.form.code = move text
@@ -228,13 +289,22 @@ fn update(mut m: Model, move msg: Msg) {
             .BoxName => m.form.box_name = move text
             .Extra => m.form.extra = move text
             .ComputerName => m.form.computer = move text
+            .Ticket => m.form.ticket = move text
+            .Host => m.form.host = move text
             .Search => {
                 m.form.search = move text
                 refresh_tab(mut m)
             }
         }
         .Submit => submit(mut m)
-        .Pick => m.acts.push(.Pick)
+        .Pick { want } => if !m.busy {
+            m.problem = ""
+            m.acts.push(.Pick { want })
+        }
+        .Picked { want, paths } => picked(mut m, want, paths)
+        .Get => get(mut m)
+        .ShowCode { id } => show_code(mut m, id)
+        .Cancel { id } => change(mut m, "cancel", "$id")
         .NewCode => open_sheet(mut m, .Pair)
         .CopyCode => {
             m.copied = true
@@ -296,9 +366,11 @@ priv fn take_status(mut m: Model, move reply: samebox.control.Reply) {
     m.link = .Ready
     m.status = move reply
     watch_clashes(mut m)
-    if m.index() is .None {
+    if m.index() is .None && !(m.box.is_empty() && m.status.boxes.is_empty()) {
         if m.sheet == .Pair || m.sheet == .Forget || m.sheet == .Reset { m.sheet = .None }
+        let page = m.page
         select(mut m, if m.status.boxes.is_empty() { "" } else { m.status.boxes[0].id.clone() })
+        if page == .Send { m.page = page }
     }
     let .Some(i) = m.index() else { return }
     let b = m.status.boxes[i]
@@ -316,6 +388,21 @@ priv fn take_status(mut m: Model, move reply: samebox.control.Reply) {
     }
 }
 
+priv fn take_transfers(mut m: Model, move all: Vec<samebox.control.Transfer>) {
+    m.transfers = move all
+    m.transfers.sort_by { a, b => b.id.cmp(a.id) }
+    for t in m.transfers {
+        if t.id == m.getting && t.state == "done" {
+            m.getting = 0
+            m.form.ticket = ""
+            m.form.host = ""
+        }
+        if t.over() { let _ = m.offers.remove(t.id) }
+        else if t.state != "waiting" { if m.offers.lookup(t.id) is .Some(o) { m.offers.insert(t.id, Offer { until: m.now + samebox.parcel.CODE_TIME, ..o }) } }
+        if m.sheet == .Offer && t.id == m.offer && t.state != "waiting" { m.sheet = .None }
+    }
+}
+
 priv fn take_events(mut m: Model, move events: Vec<samebox.control.Event>) {
     let last = if m.events.is_empty() { 0 } else { m.events[m.events.len() - 1].id }
     for e in move events { if e.id > last { m.events.push(move e) } }
@@ -323,15 +410,28 @@ priv fn take_events(mut m: Model, move events: Vec<samebox.control.Event>) {
 }
 
 fn receive(mut m: Model, move about: About, move reply: samebox.control.Reply) {
-    if !(about is .Status | .Events | .Versions { .. }) { m.busy = false }
+    let quiet = about is .Status | .Events | .Transfers | .Versions { .. }
+    let late = m.sheet != .None && about is .Send | .Get
+    if !quiet && !late { m.busy = false }
     if !reply.error.is_empty() {
-        if about is .Status | .Events | .Versions { .. } { return }
-        if m.sheet == .None { say(mut m, reply.error) } else { m.problem = reply.error.clone() }
+        if quiet || (about is .Share && m.sheet != .Pair) { return }
+        if late || (m.sheet == .None && m.page != .Send) { say(mut m, reply.error) } else { m.problem = reply.error.clone() }
         return
     }
     match move about {
         .Status => take_status(mut m, move reply)
         .Events => take_events(mut m, move reply.events)
+        .Transfers => take_transfers(mut m, move reply.transfers)
+        .Send => {
+            let id = reply.transfers[0].id
+            m.offers.insert(id, Offer { code: reply.value.clone(), until: reply.until })
+            if m.sheet == .None && m.page == .Send { show_code(mut m, id) }
+            ask_transfers(mut m)
+        }
+        .Get => {
+            m.getting = reply.transfers[0].id
+            ask_transfers(mut m)
+        }
         .Versions { box, search } => if box == m.box && search == m.form.search { m.versions = .Some(move reply.versions) }
         .Create | .Join => {
             m.box = reply.value.clone()
@@ -340,7 +440,7 @@ fn receive(mut m: Model, move about: About, move reply: samebox.control.Reply) {
             m.sheet = .None
             ask(mut m, .Status, "status", "", "")
         }
-        .Share => {
+        .Share => if m.sheet == .Pair {
             m.code = reply.value.clone()
             m.until = reply.until
             m.copied = false
@@ -351,6 +451,7 @@ fn receive(mut m: Model, move about: About, move reply: samebox.control.Reply) {
                 say(mut m, "The new key is ready. Add your other computers again.")
             }
             if (verb == "forget" && m.sheet == .Forget) || (verb == "reset" && m.sheet == .Reset) { m.sheet = .None }
+            if verb == "cancel" { ask_transfers(mut m) }
             ask(mut m, .Status, "status", "", "")
         }
         .Here { name, on } => {
@@ -374,6 +475,10 @@ fn unanswered(mut m: Model, about: About) {
             .Loading | .Ready => {
                 m.link = .Starting
                 m.since = m.now
+                m.transfers = []
+                m.offers = Map.new()
+                m.getting = 0
+                if m.sheet == .Offer { m.sheet = .None }
                 m.acts.push(.Start)
             }
             .Starting => if m.now - m.since >= START_SECONDS { m.link = .Lost }
@@ -381,8 +486,9 @@ fn unanswered(mut m: Model, about: About) {
         }
         return
     }
-    if about is .Events | .Versions { .. } { return }
-    m.busy = false
+    if about is .Events | .Transfers | .Versions { .. } || (about is .Share && m.sheet != .Pair) { return }
+    let late = m.sheet != .None && about is .Send | .Get
+    if !late { m.busy = false }
     let why = "Samebox did not answer. Try again."
-    if m.sheet == .None { say(mut m, why) } else { m.problem = why }
+    if late || (m.sheet == .None && m.page != .Send) { say(mut m, why) } else { m.problem = why }
 }

@@ -19,6 +19,9 @@ test "an offer cannot reach outside its folder or contradict itself" {
 
 test "a taken name gets a number before its ending" {
     assert numbered("a.txt", 1) == "a.txt" && numbered("a.txt", 2) == "a 2.txt" && numbered("Trip", 3) == "Trip 3" && numbered(".env", 2) == ".env 2"
+    let long = "${std.text.repeat("ü", 125)}.txt"
+    assert numbered(long, 12).len() <= 255 && numbered(long, 12).ends_with("ü 12.txt")
+    assert numbered(std.text.repeat("a", 255), 2).len() == 255
 }
 
 test "an offer nobody fetched expires, one that is moving does not" {
@@ -178,4 +181,14 @@ test "a message that is too big for its moment is refused before it is read" {
         }
         assert refused && took < 5_000_000_000
     }
+}
+
+test "a failure on an old connection does not end what a newer one took over" {
+    let x = world()
+    x.parcels.insert(1, samebox.world.Parcel { key: [0u8; 32], until: 9, device: "", turn: 2, load: Load { items: [], sources: [], links: 0 } })
+    list(mut x, samebox.control.Transfer { id: 1, sending: true, state: "moving", name: "n" })
+    give_up(mut x, 1, 1, "old")
+    assert x.parcels.contains(1) && (x.transfers.lookup(1) ?? return).state == "moving"
+    give_up(mut x, 1, 2, "new")
+    assert !x.parcels.contains(1) && (x.transfers.lookup(1) ?? return).why == "new"
 }

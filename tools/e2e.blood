@@ -334,6 +334,18 @@ priv fn hand_over(d: samebox.tools.rig.Computer, e: samebox.tools.rig.Computer, 
     write("$out/note.txt", "something else entirely")?
     not_fetched(e, four.value, into, d.address(), "changed after it was chosen")?
     check(std.sys.Fs.list(into)?.len() == 4, "a refused file left something behind")?
+    if std.os.target() is .MacOs {
+        say("files that cannot be put in place are not reported as arrived")
+        for (dir, name) in [("one", "Ü.txt"), ("two", "ü.txt")] {
+            std.sys.Fs.make_dir_all("$out/$dir")?
+            write("$out/$dir/$name", dir)?
+        }
+        let five = offer(d, ["$out/one/Ü.txt", "$out/two/ü.txt"])?
+        not_fetched(e, five.value, into, d.address(), "two files are both called")?
+        for _ in 0..100 { if transfer(d, five.transfers[0].id)?.over() { break }; std.sys.Clock.sleep(std.time.millis(20)) }
+        check(transfer(d, five.transfers[0].id)?.state == "failed", "the sender believes that it arrived")?
+        check(std.sys.Fs.list(into)?.len() == 4, "files that clash left something behind")?
+    }
 }
 
 priv fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("- $line\n") }

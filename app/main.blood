@@ -4,10 +4,11 @@ const DISPLAY_WEIGHT: u8 = 2
 
 fn display_family() -> str { match std.os.target() { .MacOs => "Iowan Old Style", .Windows => "Georgia", _ => "serif" } }
 
-priv fn choose_folder(m: Model) -> Option<str> needs { ui.desktop.Host } {
-    let picked = ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some("Choose a folder"), prompt: .Some("Choose"), directory: .Some(m.home.clone()), can_choose_files: false, can_choose_directories: true }) ?? .None
-    let .Some(paths) = picked else { return .None }
-    if paths.is_empty() { .None } else { .Some(samebox.config.slashes(paths[0])) }
+priv fn choose(m: Model, want: Want) -> Vec<str> needs { ui.desktop.Host } {
+    let into = want == .Box || want == .Into || want == .Folder
+    let both = !into && std.os.target() is .MacOs
+    let picked = ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some(if into { "Choose a folder" } else { "Choose what to send" }), prompt: .Some("Choose"), directory: .Some(m.home.clone()), can_choose_files: !into, can_choose_directories: into || both, allows_multiple: !into }) ?? .None
+    (picked ?? []).map { p => samebox.config.slashes(p) }
 }
 
 priv fn shell(m: Model, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
@@ -18,7 +19,7 @@ priv fn shell(m: Model, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
         motion: if m.calm { .Reduced } else { .Full }
         capacity: 1024
     })
-    sh.every("tick", std.time.millis(if m.syncing() || m.link == .Starting { 400 } else { 1000 }), .Tick)
+    sh.every("tick", std.time.millis(if m.syncing() || m.moving() || m.link == .Starting { 400 } else { 1000 }), .Tick)
     for fd in m.fds { sh.fd(fd, .Readable { fd }) }
     if !m.acts.is_empty() { sh.frame() }
 }
@@ -85,7 +86,8 @@ priv fn run() -> u8 needs { std.sys.Stdio, ui.WindowHost, ui.desktop.Host, Found
                         .Err(_) => unanswered(mut m, about)
                     }
                 }
-                .Pick => if choose_folder(m) is .Some(path) { m.form.folder = short_path(path, m.home) }
+                .Pick { want } => update(mut m, .Picked { want, paths: choose(m, want) })
+                .AirDrop { paths } => if !airdrop(paths) { m.problem = "AirDrop is not available on this Mac right now." }
                 .Browse { url } => { let _ = try ui.desktop.open_url(url) }
                 .Reveal { path } => { let _ = try ui.desktop.reveal_file(if samebox.config.windows() { path.replace("/", "\\") } else { path }) }
                 .Copy { text } => { let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.clipboard_write(text) } }

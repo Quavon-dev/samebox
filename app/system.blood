@@ -6,7 +6,18 @@ extern service Foundation {
     @target(os = "macos") fn value(key: u64, app: u64) -> u64 = "CFPreferencesCopyAppValue"
     @target(os = "macos") fn flag(key: u64, app: u64, mut valid: u8) -> u8 = "CFPreferencesGetAppBooleanValue"
     @target(os = "macos") fn release(object: u64) = "CFRelease"
+    @target(os = "macos") @objc_class("NSSharingService") fn sharing() -> Thing
+    @target(os = "macos") @objc_class("NSMutableArray") fn arrays() -> Thing
+    @target(os = "macos") @objc_class("NSURL") fn urls() -> Thing
+    @target(os = "macos") @objc("array") fn array(class: Thing) -> Thing
+    @target(os = "macos") @objc("addObject:") fn add(array: Thing, item: Thing)
+    @target(os = "macos") @objc("fileURLWithPath:") fn url(class: Thing, path: u64) -> Thing
+    @target(os = "macos") @objc("sharingServiceNamed:") fn service(class: Thing, name: u64) -> Option<Thing>
+    @target(os = "macos") @objc("canPerformWithItems:") fn able(service: Thing, items: Thing) -> bool
+    @target(os = "macos") @objc("performWithItems:") fn perform(service: Thing, items: Thing)
 }
+
+@repr(transparent) struct Thing { priv raw: u64 }
 
 priv const UTF8: u32 = 0x0800_0100
 
@@ -39,6 +50,25 @@ fn taste() -> Taste needs { Foundation, std.sys.Process } {
     asked.timeout_ns = 1_000_000_000
     let said: Option<std.sys.Output> = try std.sys.Process.run(asked)
     Taste { dark: if said is .Some(o) { o.stdout.contains("dark") } else { false } }
+}
+
+fn airdrop(paths: Vec<str>) -> bool needs { Foundation } {
+    if !(std.os.target() is .MacOs) { return false }
+    let items = Foundation.array(Foundation.arrays())
+    provide { std.mem.Arena } { for p in paths {
+        let path = std.ffi.CStr.from_str(p) catch { _ => return false }
+        let text = Foundation.string(0, path, UTF8)
+        if text == 0 { return false }
+        Foundation.add(items, Foundation.url(Foundation.urls(), text))
+        Foundation.release(text)
+    } }
+    let name = Foundation.string(0, c"com.apple.share.AirDrop.send", UTF8)
+    let found = Foundation.service(Foundation.sharing(), name)
+    Foundation.release(name)
+    let .Some(service) = found else { return false }
+    if !Foundation.able(service, items) { return false }
+    Foundation.perform(service, items)
+    true
 }
 
 fn start_service() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc } {

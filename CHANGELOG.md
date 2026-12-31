@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Send files or folders once to another computer on your network with `samebox send` and `samebox get`, without sharing a box
+- Send files or folders once to another computer on your network without sharing a box: choose "Send or receive" in the app, or use `samebox send` and `samebox get`. On a Mac the app also hands files to AirDrop
 
 ## 1.0.0
 

@@ -6,6 +6,7 @@ fn sheets(m: Model, l: Look, mut v: ui.View<Msg>) {
         .Create => sheet(mut v, l, "Create a box") { mut v => create(m, l, mut v) }
         .Join => sheet(mut v, l, "Join a box") { mut v => join(m, l, mut v) }
         .Pair => sheet(mut v, l, "Add a computer") { mut v => pair(m, l, mut v) }
+        .Offer => sheet(mut v, l, "Ready to send") { mut v => offer(m, l, mut v) }
         .Linked => sheet(mut v, l, "") { mut v => linked(m, l, mut v) }
         .Forget => sheet(mut v, l, "Stop using this box?") { mut v => forget(m, l, mut v) }
         .Reset => sheet(mut v, l, "Make a new key?") { mut v => reset(m, l, mut v) }
@@ -54,7 +55,7 @@ priv fn folder_field(m: Model, l: Look, mut v: ui.View<Msg>) {
     labelled(mut v, l, "folder", "Folder on this computer") { mut v =>
         v.row("line", ui.Box { gap: 8.0 }) { mut v =>
             field(mut v, l, "field", "~/Samebox", m.form.folder, .Fill, .Folder, .Some(.Submit))
-            button(mut v, l, "pick", "Choose…", .Plain, .Hug, .Pick)
+            button(mut v, l, "pick", "Choose…", .Plain, .Hug, .Pick { want: .Box })
         }
     }
 }
@@ -106,17 +107,36 @@ priv fn pair(m: Model, l: Look, mut v: ui.View<Msg>) {
     let over = !m.code.is_empty() && m.now >= m.until
     step(mut v, l, "1", "Install Samebox on the other computer.")
     step(mut v, l, "2", "Choose “Join a box” and type this code.")
+    ticket(m, l, mut v, over)
+    v.row("ending", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        time_left(m, l, mut v, over)
+        button(mut v, l, "close", "Close", .Quiet, .Hug, .Close)
+        if over || !m.problem.is_empty() { button(mut v, l, "again", "New code", .Main, .Hug, .NewCode) } else { copy(m, l, mut v) }
+    }
+}
+
+priv fn offer(m: Model, l: Look, mut v: ui.View<Msg>) {
+    let over = m.now >= m.until
+    step(mut v, l, "1", "Open Samebox on the other computer.")
+    step(mut v, l, "2", "Choose “Send or receive” and type this code.")
+    ticket(m, l, mut v, over)
+    v.row("ending", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        time_left(m, l, mut v, over)
+        button(mut v, l, "close", "Close", .Quiet, .Hug, .Close)
+        if !over { copy(m, l, mut v) }
+    }
+}
+
+priv fn time_left(m: Model, l: Look, mut v: ui.View<Msg>, over: bool) { wide_text(mut v, "time", if m.code.is_empty() || over { "" } else { "Works once, for ${countdown(m.now, m.until)} more." }, font(12.5, ui.FACE_REGULAR), l.soft) }
+
+priv fn copy(m: Model, l: Look, mut v: ui.View<Msg>) { button(mut v, l, "copy", if m.copied { "Copied" } else { "Copy code" }, .Plain, .Hug, .CopyCode) }
+
+priv fn ticket(m: Model, l: Look, mut v: ui.View<Msg>, over: bool) {
     let sticker = v.style(ui.Style { bg: .Some(l.brand), radius: 12.0, pad: ui.Insets.xy(20.0, 20.0) })
     v.col("sticker", ui.Box { h: .Fixed(82.0), style: sticker, justify: .Center }) { mut v =>
         let words = if !m.problem.is_empty() { m.problem.clone() } else if over { "This code has expired." } else if m.code.is_empty() { "Making a code…" } else { m.code.clone() }
         let plain = over || m.code.is_empty() || !m.problem.is_empty()
         wide_text(mut v, "code", words, ui.Font.aligned(if plain { 15.0 } else { 32.0 }, if plain { ui.FACE_MEDIUM } else { ui.FACE_MONO }, .Center), l.on_brand)
-    }
-    v.row("ending", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-        wide_text(mut v, "time", if m.code.is_empty() || over { "" } else { "Works once, for ${countdown(m.now, m.until)} more." }, font(12.5, ui.FACE_REGULAR), l.soft)
-        button(mut v, l, "close", "Close", .Quiet, .Hug, .Close)
-        if over || !m.problem.is_empty() { button(mut v, l, "again", "New code", .Main, .Hug, .NewCode) }
-        else { button(mut v, l, "copy", if m.copied { "Copied" } else { "Copy code" }, .Plain, .Hug, .CopyCode) }
     }
 }
 

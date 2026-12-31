@@ -276,7 +276,7 @@ priv fn obey(home: str, args: Vec<str>)
             let t = r.transfers[0].clone()
             say("${t.name}: ${files(t.files)}, ${size(t.bytes)}")
             if t.links > 0 { say("! ${if t.links == 1 { "1 link is" } else { "${t.links} links are" }} left out") }
-            say("On the other computer run: samebox get\nThen type this code:\n\n  ${r.value}\n\nIt works once, for 10 minutes. Ctrl-C takes it back.")
+            say("On the other computer run: samebox get\nor open the Samebox app and choose \"Send or receive\". Then type this code:\n\n  ${r.value}\n\nIt works once, for 10 minutes. Ctrl-C takes it back.")
             accompany(home, t.id)?
         }
         "get" => {

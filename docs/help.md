@@ -23,7 +23,9 @@ When joining for the first time: `samebox join ~/Work 100.64.0.2` or fill in the
 
 ## Send something once
 
-`samebox send FILE` shows a code. On the other computer `samebox get` asks for it and puts the files in Downloads. `samebox get FOLDER` puts them elsewhere; in the container, for example, `samebox get /box/Inbox`. If the computers do not find each other, add the sender's address: `samebox get FOLDER HOST`.
+In the app, choose "Send or receive" on both computers. Pick the files on one, type the code on the other. On a Mac, "AirDrop" hands the files to macOS instead, for an iPhone, an iPad or a Mac without Samebox.
+
+In a terminal, `samebox send FILE` shows a code. On the other computer `samebox get` asks for it and puts the files in Downloads. `samebox get FOLDER` puts them elsewhere; in the container, for example, `samebox get /box/Inbox`. If the computers do not find each other, add the sender's address: `samebox get FOLDER HOST`.
 
 Ctrl-C on either side stops it. After a crash, run `samebox get` again with the same code within ten minutes and it carries on. What an interrupted transfer left behind is removed after an hour.
 

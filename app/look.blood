@@ -91,7 +91,7 @@ fn button(mut v: ui.View<Msg>, l: Look, key: str, label: str, kind: Kind, w: ui.
 }
 
 fn field(mut v: ui.View<Msg>, l: Look, key: str, label: str, value: str, w: ui.Sizing, which: Field, move enter: Option<Msg>) {
-    let mono = which == .Code
+    let mono = which == .Code || which == .Ticket
     let st = v.style(ui.Style {
         font: font(13.0, if mono { ui.FACE_MONO } else { ui.FACE_REGULAR })
         bg: .Some(l.card)

@@ -224,3 +224,104 @@ test "a new conflict is announced once, an old one is only counted" {
     receive(mut m, .Status, r)
     assert told(m) == ["0"]
 }
+
+fn sending(id: u64, state: str) -> samebox.control.Transfer { samebox.control.Transfer { id, sending: true, state: state.clone(), name: "film.mov", bytes: 10 } }
+
+fn moved(move transfers: Vec<samebox.control.Transfer>) -> samebox.control.Reply { let r = samebox.control.Reply.new(); r.transfers = move transfers; r }
+
+test "chosen files get a code that stays at hand until the other computer uses it" {
+    let m = ready(["work"])
+    update(mut m, .ShowSend)
+    m.acts = []
+    update(mut m, .Picked { want: .Files, paths: [] })
+    assert m.acts.is_empty() && !m.busy
+    update(mut m, .Picked { want: .Files, paths: ["/home/sample/film.mov"] })
+    assert m.busy && asked(m) == ["send work  [\"/home/sample/film.mov\"]"]
+    let r = moved([sending(7, "waiting")])
+    r.value = "k7qp-3m9x-tw4c"
+    r.until = 700
+    receive(mut m, .Send, r)
+    assert m.sheet == .Offer && m.code == "k7qp-3m9x-tw4c" && !m.busy
+    receive(mut m, .Transfers, moved([]))
+    assert m.sheet == .Offer
+    m.problem = "left over"
+    update(mut m, .Close)
+    assert m.problem.is_empty()
+    update(mut m, .ShowCode { id: 7 })
+    assert m.sheet == .Offer && m.until == 700
+    receive(mut m, .Transfers, moved([sending(6, "done"), sending(7, "moving")]))
+    assert m.sheet == .None && m.transfers[0].id == 7
+    m.now = 200
+    receive(mut m, .Transfers, moved([sending(7, "moving")]))
+    receive(mut m, .Transfers, moved([sending(7, "waiting")]))
+    update(mut m, .ShowCode { id: 7 })
+    assert m.sheet == .Offer && m.until == 200 + samebox.parcel.CODE_TIME
+    receive(mut m, .Transfers, moved([sending(7, "done")]))
+    assert m.sheet == .None && m.offers.is_empty()
+}
+
+test "a late answer to sending leaves an open dialog alone" {
+    let m = ready(["work"])
+    update(mut m, .ShowSend)
+    update(mut m, .Picked { want: .Files, paths: ["/home/sample/film.mov"] })
+    update(mut m, .Open { sheet: .Join })
+    m.busy = true
+    let r = moved([sending(7, "waiting")])
+    r.value = "k7qp-3m9x-tw4c"
+    r.until = 700
+    receive(mut m, .Send, r.clone())
+    assert m.sheet == .Join && m.busy && m.offers.contains(7)
+    update(mut m, .Close)
+    update(mut m, .ShowCode { id: 7 })
+    let s = status([])
+    s.value = "aaaa-bbbb-cccc"
+    receive(mut m, .Share, s)
+    unanswered(mut m, .Share)
+    assert m.code == "k7qp-3m9x-tw4c" && m.problem.is_empty()
+    update(mut m, .Close)
+    update(mut m, .Picked { want: .Files, paths: ["/home/sample/film.mov"] })
+    update(mut m, .ShowCode { id: 7 })
+    receive(mut m, .Send, r)
+    update(mut m, .Close)
+    assert !m.busy
+    unanswered(mut m, .Status)
+    assert m.offers.is_empty() && m.sheet == .None
+}
+
+test "receiving asks for a whole code and shows what went wrong on the page" {
+    let m = ready(["work"])
+    update(mut m, .ShowSend)
+    m.acts = []
+    update(mut m, .Type { field: .Ticket, text: "k7qp" })
+    update(mut m, .Get)
+    assert m.acts.is_empty() && !m.problem.is_empty()
+    update(mut m, .Type { field: .Ticket, text: " K7QP-3M9X-TW4C " })
+    update(mut m, .Get)
+    update(mut m, .Get)
+    assert asked(m) == ["get work /home/sample/Downloads k7qp-3m9x-tw4c"]
+    let r = samebox.control.Reply.new()
+    r.error = "this code is already being used here"
+    receive(mut m, .Get, r.clone())
+    assert m.problem == r.error && m.toast.is_empty() && !m.busy && !m.form.ticket.is_empty()
+    m.acts = []
+    update(mut m, .Type { field: .Host, text: "100.64.0.2" })
+    update(mut m, .Get)
+    assert asked(m) == ["get work /home/sample/Downloads k7qp-3m9x-tw4c 100.64.0.2"]
+    receive(mut m, .Get, moved([sending(9, "waiting")]))
+    receive(mut m, .Transfers, moved([sending(9, "failed")]))
+    assert !m.form.ticket.is_empty() && !m.busy
+    receive(mut m, .Transfers, moved([sending(9, "done")]))
+    assert m.form.ticket.is_empty() && m.form.host.is_empty()
+}
+
+test "sending works without a box, and AirDrop gets the files without a code" {
+    let m = ready([])
+    update(mut m, .ShowSend)
+    receive(mut m, .Status, status([]))
+    assert m.page == .Send
+    receive(mut m, .Status, status(["work"]))
+    assert m.page == .Send && m.box == "work"
+    m.acts = []
+    update(mut m, .Picked { want: .AirDrop, paths: ["/home/sample/film.mov"] })
+    assert asked(m).is_empty() && m.acts[0] is .AirDrop { .. }
+}
