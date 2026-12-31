@@ -398,9 +398,10 @@ priv fn work(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, b: samebox
     let (id, root) = (b.id.clone(), b.path.clone())
     if !std.sys.Fs.exists(root)? { fail Gone { why: "$root is not there; is its drive connected?" } }
     if b.begun && !std.sys.Fs.exists("$root/${samebox.state.META}/index")? { fail Gone { why: "$root is empty or was replaced; nothing was deleted anywhere else. Forget the box and join it again to refill it" } }
-    let folder = samebox.store.open(root, b.device)?
-    let .Some(lock) = std.sys.Fs.try_lock_path("$root/${samebox.state.META}/box")? else { fail Gone { why: "another samebox already looks after $root" } }
+    samebox.store.settle_in(root)?
+    let .Some(lock) = samebox.config.own("$root/${samebox.state.META}/box")? else { fail Gone { why: "another samebox already looks after $root" } }
     defer std.sys.Fs.Lock.release(move lock)
+    let folder = samebox.store.open(root, b.device)?
     samebox.store.leave_out(mut folder, b.skip, samebox.config.author(b))?
     let e = samebox.engine.Engine.new(move folder)?
     samebox.engine.on(mut e, .Changed { scope: samebox.store.Scope.all() })?

@@ -111,12 +111,16 @@ priv fn ensure_dirs(base: str, relative: str, mode: u32, mut dirs: Set<str>) -> 
     at
 }
 
-pub fn open(root: str, device: str) -> Folder needs { std.sys.Fs } fails { std.sys.IoError, Damaged } {
+pub fn settle_in(root: str) needs { std.sys.Fs } fails { std.sys.IoError, Damaged } {
     let dirs: Set<str> = Set.new()
     for leaf in ["history", "chunks", "tmp"] { let _ = ensure_dirs(root, "${samebox.state.META}/$leaf", 0o700, mut dirs)? }
     sync_dirs(mut dirs)?
     let .Some(st) = lstat("$root/${samebox.state.META}")? else { fail std.sys.io(.NotFound, root) }
     if !samebox.config.windows() && st.mode & 0o077 != 0 { fail Damaged { why: "$root/${samebox.state.META} can be read by other users; run chmod 700 on it" } }
+}
+
+pub fn open(root: str, device: str) -> Folder needs { std.sys.Fs } fails { std.sys.IoError, Damaged } {
+    settle_in(root)?
     let path = meta(root, "index")
     let folder = Folder {
         root: root.clone(), device: device.clone(), files: Map.new(), again: Set.new(), rules: samebox.state.rules(""), skip: [], new_rules: false, notes: Map.new(),
