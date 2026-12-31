@@ -23,7 +23,7 @@ priv fn facts() -> str {
         ("CFBundleIconFile", "samebox"), ("CFBundlePackageType", "APPL"), ("CFBundleShortVersionString", samebox.control.VERSION), ("CFBundleVersion", samebox.control.VERSION),
         ("LSMinimumSystemVersion", "15.0"), ("LSApplicationCategoryType", "public.app-category.productivity"),
         ("NSLocalNetworkUsageDescription", "Samebox looks for your other computers on this network and sends your files straight to them."),
-        ("NSHumanReadableCopyright", "MIT License, samebox contributors"),
+        ("NSHumanReadableCopyright", "© 2026 Quavon UG (haftungsbeschränkt) and Samebox contributors. MIT License."),
     ]
     let body = std.text.join(["  <key>${p.0}</key><string>${p.1}</string>" for p in pairs], "\n")
     "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n$body\n  <key>NSHighResolutionCapable</key><true/>\n</dict></plist>\n"
