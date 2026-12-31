@@ -91,11 +91,11 @@ priv fn receive(fd: std.os.Fd, count: u64) -> Vec<u8>
 
 priv fn transmit(fd: std.os.Fd, bytes: [u8], limit: u64)
     needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout } {
-    let step = if limit == 0 { PIECE * 8 } else { PIECE / 4 }
+    let (step, patience) = if limit == 0 { (PIECE * 8, PATIENCE * 8) } else { (PIECE / 4, PATIENCE) }
     let at: u64 = 0
     while at < bytes.len {
         let end = std.num.min(bytes.len, at + step)
-        with_timeout(std.time.seconds(PATIENCE)) { std.sys.Net.send(fd, bytes[at..end])? }
+        with_timeout(std.time.seconds(patience)) { std.sys.Net.send(fd, bytes[at..end])? }
         if limit > 0 { let _ = try std.tasks.sleep(std.time.millis(((end - at) * 1000 / limit).to_i64())) }
         at = end
     }

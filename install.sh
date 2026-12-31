@@ -35,7 +35,7 @@ case "$("$new" stop 2>/dev/null)" in *stopped*) running=yes ;; *) running= ;; es
 swap() {
   if [ ! -e "$2" ] || mv "$2" "$work/old"; then
     mv "$1" "$2" && return
-    [ ! -e "$work/old" ] || mv "$work/old" "$2"
+    if [ -e "$work/old" ]; then rm -rf "$2"; mv "$work/old" "$2" || true; fi
   fi
   [ -z "$running" ] || "$bin/samebox" status >/dev/null || true
   fail "cannot write to $2"

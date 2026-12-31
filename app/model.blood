@@ -71,7 +71,8 @@ struct Model {
     linked: str = ""
     linked_at: i64 = 0
     peak: u64 = 0
-    clashes: Option<Set<str>> = .None
+    clashes: Set<str> = Set.new()
+    watched: Set<str> = Set.new()
     busy: bool = false
     problem: str = ""
     toast: str = ""
@@ -264,17 +265,21 @@ fn update(mut m: Model, move msg: Msg) {
 priv fn watch_clashes(mut m: Model) {
     let now: Set<str> = Set.new()
     let fresh: Vec<str> = []
-    for b in m.status.boxes { for c in b.conflicts {
-        let name = "${b.id}/${c.path}"
-        let _ = now.insert(name.clone())
-        if m.clashes is .Some(old) { if !old.contains(name) { fresh.push(leaf(main_path(c.path))) } }
-    } }
-    let before = if m.clashes is .Some(old) { old.len() } else { 0 }
-    if now.len() != before { m.acts.push(.Badge { count: now.len() }) }
+    for b in m.status.boxes {
+        if !b.ready { for name in m.clashes.items() { if name.starts_with("${b.id}/") { let _ = now.insert(name.clone()) } }; continue }
+        let known = m.watched.contains(b.id)
+        for c in b.conflicts {
+            let name = "${b.id}/${c.path}"
+            let _ = now.insert(name.clone())
+            if known && !m.clashes.contains(name) { fresh.push(leaf(main_path(c.path))) }
+        }
+        let _ = m.watched.insert(b.id.clone())
+    }
+    if now.len() != m.clashes.len() { m.acts.push(.Badge { count: now.len() }) }
     if !fresh.is_empty() {
         m.acts.push(.Tell { title: if fresh.len() == 1 { "Two versions of ${fresh[0]}" } else { "Two versions of ${fresh.len()} files" }, body: "Both are safe. Open Samebox to choose one." })
     }
-    m.clashes = .Some(now)
+    m.clashes = now
 }
 
 priv fn take_status(mut m: Model, move reply: samebox.control.Reply) {

@@ -30,7 +30,7 @@ priv fn agent(program: str) -> str {
 }
 
 priv fn service(program: str) -> str {
-    "[Unit]\nDescription=samebox keeps your folders the same\nAfter=network-online.target\n\n[Service]\nExecStart=\"${program.replace("%", "%%")}\" serve\nRestart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n"
+    "[Unit]\nDescription=samebox keeps your folders the same\nAfter=network-online.target\n\n[Service]\nEnvironment=MALLOC_ARENA_MAX=1\nExecStart=\"${program.replace("%", "%%")}\" serve\nRestart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n"
 }
 
 pub fn start_itself(path: str, on: bool) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
@@ -52,6 +52,6 @@ pub fn start_itself(path: str, on: bool) needs { std.sys.Fs, std.sys.Process } f
 
 pub fn start_service(program: str, home: str) needs { std.sys.Process } {
     let shell = std.sys.command("/bin/sh")
-    shell.args = ["-c", "mkdir -p -m 700 \"$$1\"; nohup \"$$0\" serve >>\"$$1/service.log\" 2>&1 </dev/null &", program.clone(), home.clone()]
+    shell.args = ["-c", "mkdir -p -m 700 \"$$1\"; MALLOC_ARENA_MAX=1 nohup \"$$0\" serve >>\"$$1/service.log\" 2>&1 </dev/null &", program.clone(), home.clone()]
     let _: Option<std.sys.Output> = try std.sys.Process.run(shell)
 }

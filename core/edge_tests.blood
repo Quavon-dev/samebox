@@ -540,7 +540,7 @@ test "an old version counts its days from when it was really replaced" {
 }
 
 test "a power cut right after a save is not taken for a deletion" {
-    for seed in 0..12u64 {
+    for seed in 0..24u64 {
         provide { std.sim.SimDisk, std.sys.Clock.Fixed } {
             provide { std.sys.SimFs } {
                 std.sys.Fs.make_dir_all("/a/d")?
@@ -550,6 +550,7 @@ test "a power cut right after a save is not taken for a deletion" {
                     let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("/a/d/n.txt"), .CreateNew, 0o644)?
                     defer std.sys.Fs.close_quiet(move fd)
                     std.sys.Fs.write_all(fd, "just saved")?
+                    if seed >= 12 { std.sys.Fs.set_times_fd(fd, .Omit, .At(std.time.Timestamp { ns: -3_600_000_000_000 }))? }
                 }
                 let _ = samebox.store.scan(mut f, samebox.store.Scope.all())?
                 assert samebox.store.commit(mut f)?.len() == 1

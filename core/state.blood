@@ -73,7 +73,7 @@ pub fn decide(local: Entry, remote: Entry) -> Step {
     let relation = order(remote.clock, local.clock)
     if same_content(local, remote) {
         if relation is .Newer && local.private != remote.private { return .Take }
-        return if relation is .Newer | .Split { .Adopt } else { .Keep }
+        return if relation is .Newer | .Split || (relation is .Same && remote.private && !local.private) { .Adopt } else { .Keep }
     }
     match relation {
         .Newer => .Take,

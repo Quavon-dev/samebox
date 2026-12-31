@@ -15,6 +15,7 @@ pub struct Box {
     pub path: str,
     pub state: str,
     pub detail: str,
+    pub ready: bool = false,
     pub files: u64,
     pub bytes: u64,
     pub history_bytes: u64,

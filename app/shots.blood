@@ -13,7 +13,7 @@ fn sample_computer(id: str, name: str, online: bool) -> samebox.control.Computer
 
 fn sample_box(id: str, name: str, state: str) -> samebox.control.Box {
     samebox.control.Box {
-        id: id.clone(), name: name.clone(), path: "/home/sample/$name", state: state.clone(), detail: ""
+        ready: true, id: id.clone(), name: name.clone(), path: "/home/sample/$name", state: state.clone(), detail: ""
         files: 1_284, bytes: 18_240_000_000, history_bytes: 2_310_000_000, left_files: 0, left_bytes: 0, speed: 0
         keep_days: 30, limit: 0, conflicts: [], problems: [], addresses: []
         computers: [sample_computer("studio", "Studio", true)]

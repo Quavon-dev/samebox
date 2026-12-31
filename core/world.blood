@@ -135,7 +135,7 @@ pub fn queue(mut w: World, conn: u64, job: samebox.engine.Job) {
     let .Some(to) = w.links.get_view(conn) else { return }
     if to.closing { return }
     let waiting: u64 = 0
-    for l in w.links.values_view() { if l.box == to.box { waiting += l.queued } }
+    for l in w.links.values_view() { if l.box == to.box && !l.closing { waiting += l.queued } }
     let more = heft(job)
     let fits = to.out.len() < BACKLOG && (to.queued == 0 || waiting + more <= HEAVY)
     alter(mut w, conn) { mut l => if fits { l.out.push(job.clone()); l.queued += more } else { l.closing = true; l.out = [] } }
@@ -241,7 +241,7 @@ priv fn shown(w: World, b: samebox.config.Saved, l: Live, now: i64) -> samebox.c
     computers.sort_by { (one: samebox.control.Computer, two: samebox.control.Computer) -> Ordering => one.name.cmp(two.name) }
     samebox.control.Box {
         id: b.id.clone(), name: b.name.clone(), path: b.path.clone(), state: state_of(w, b, l), detail: l.error.clone(), files: l.files, bytes: l.bytes,
-        history_bytes: l.history_bytes, left_files: l.left_files, left_bytes: l.left_bytes, speed: l.speed, keep_days: b.keep_days, limit: b.limit,
+        ready: l.ready, history_bytes: l.history_bytes, left_files: l.left_files, left_bytes: l.left_bytes, speed: l.speed, keep_days: b.keep_days, limit: b.limit,
         conflicts: l.conflicts.clone(), problems: l.problems.clone(), addresses: b.addresses.clone(), computers,
     }
 }

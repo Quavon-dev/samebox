@@ -119,3 +119,10 @@ test "dates no clock can hold and endless rule lists are refused" {
     assert !valid(Entry { modified: -9_223_372_036_854_775_000, ..e.clone() }) && !valid(Entry { modified: 9_223_372_036_854_775_000, ..e.clone() })
     assert rules(std.text.join(Vec.filled<str>(50_000, "x"), "\n")).len() == 1000
 }
+
+test "computers with the same version agree that it is private" {
+    let open = entry([tick("a", 1)], "x")
+    let closed = Entry { private: true, ..open.clone() }
+    assert decide(open, closed) is .Adopt && decide(closed, open) is .Keep
+    assert decide(open, Entry { clock: [tick("a", 2)], ..closed }) is .Take
+}

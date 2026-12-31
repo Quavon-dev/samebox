@@ -93,6 +93,10 @@ test "a computer that does not listen is let go before it fills the memory" {
     assert w.links.get_view(slow) is .Some(l) && !l.closing && l.out.len() == 9
     for _ in 0..9 { queue(mut w, slow, job) }
     assert w.links.get_view(slow) is .Some(l) && l.closing && l.out.is_empty()
+    let other = Link { device: "cccccccccccccccc", ..link("7777777777777777", true) }
+    let .Some(good) = meet(mut w, other) else { assert false; return }
+    for _ in 0..9 { queue(mut w, good, job) }
+    assert w.links.get_view(good) is .Some(l) && !l.closing
 }
 
 test "troubles from countless computers stay few" {

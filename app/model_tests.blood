@@ -210,6 +210,16 @@ test "a new conflict is announced once, an old one is only counted" {
     receive(mut m, .Status, r.clone())
     assert told(m) == ["2", "Two versions of b.txt"]
     m.acts = []
+    let starting = r.clone()
+    starting.boxes[0].ready = false
+    starting.boxes[0].conflicts = []
+    receive(mut m, .Status, starting.clone())
+    receive(mut m, .Status, r.clone())
+    assert told(m).is_empty()
+    let late = Model { now: 100 }
+    receive(mut late, .Status, starting)
+    receive(mut late, .Status, r.clone())
+    assert told(late) == ["2"]
     r.boxes[0].conflicts = []
     receive(mut m, .Status, r)
     assert told(m) == ["0"]

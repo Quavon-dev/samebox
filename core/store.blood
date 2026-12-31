@@ -353,7 +353,7 @@ pub fn scan(mut f: Folder, asked: Scope) -> Vec<str> needs { std.sys.Fs, std.sys
             edited = !samebox.state.same_content(t.entry, entry) || t.entry.private != entry.private
         }
         if edited {
-            if snap.stat.modified.ns > wall - FRESH {
+            if std.num.max(snap.stat.modified.ns, snap.stat.changed.ns) > wall - FRESH {
                 if (try flush(full)).is_err() { let _ = f.again.insert(samebox.state.folder_of(path)); continue }
             }
             let dir = parent(full)
