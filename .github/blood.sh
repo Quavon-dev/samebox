@@ -15,8 +15,8 @@ curl -fsSL --proto '=https' "https://github.com/anomalyco/blood/releases/downloa
 if command -v sha256sum >/dev/null; then check="sha256sum -c -"; else check="shasum -a 256 -c -"; fi
 echo "$sum  $to.$kind" | $check
 if [ "$kind" = zip ]; then
-  unzip -q "$to.zip" -d "$to"
-  cygpath -w "$(dirname "$(find "$to" -name blood.exe | head -1)")" >> "$GITHUB_PATH"
+  "$SYSTEMROOT/System32/tar.exe" -xf "$(cygpath -w "$to.zip")" -C "$(cygpath -w "$to")"
+  cygpath -w "$to/bin" >> "$GITHUB_PATH"
 else
   tar -xzf "$to.tar.gz" -C "$to"
   echo "$to" >> "$GITHUB_PATH"
