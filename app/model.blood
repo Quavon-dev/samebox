@@ -189,7 +189,7 @@ priv fn incoming(mut m: Model, asked: Vec<samebox.control.Transfer>) {
     if asked[0].id == m.incoming.id { return }
     m.incoming = asked[0].clone()
     m.answering = false
-    m.acts.push(.Tell { title: "${m.incoming.with} wants to send you something", body: "${m.incoming.name}. Open Samebox to accept." })
+    m.acts.push(.Tell { title: "${m.incoming.with} wants to send you something", body: "Open Samebox to accept ${m.incoming.name}." })
 }
 
 fn Model.asked(m: Model) -> bool { m.incoming.state == "asking" }
@@ -573,6 +573,8 @@ priv fn outrun(m: Model, about: About) -> bool {
     m.sheet != .None && about is .Send | .Get | .Give | .Phone { .. }
 }
 
+priv fn beside(about: About) -> bool { about is .Text | .SaveText | .DropText | .Fetch { .. } }
+
 fn receive(mut m: Model, move about: About, move reply: samebox.control.Reply) {
     if about is .Fetch { .. } { m.fetching = false }
     let quiet = about is .Status | .Events | .Transfers | .Nearby | .Decline | .Versions { .. } | .Files { .. }
@@ -582,10 +584,10 @@ fn receive(mut m: Model, move about: About, move reply: samebox.control.Reply) {
         say(mut m, reply.error)
         return
     }
-    if !quiet && !late && !(about is .Accept { .. } | .Fetch { .. }) { m.busy = false }
+    if !quiet && !late && !beside(about) && !(about is .Accept { .. }) { m.busy = false }
     if !reply.error.is_empty() {
         if quiet || (about is .Share && m.sheet != .Pair) { return }
-        if late || (m.sheet == .None && m.page != .Send) { say(mut m, reply.error) } else { m.problem = reply.error.clone() }
+        if late || beside(about) || (m.sheet == .None && m.page != .Send) { say(mut m, reply.error) } else { m.problem = reply.error.clone() }
         return
     }
     match move about {
@@ -707,7 +709,7 @@ fn unanswered(mut m: Model, about: About) {
     if about is .Accept { .. } { m.answering = false; say(mut m, "Samebox did not answer. Try again."); return }
     if about is .Fetch { .. } { m.fetching = false }
     let late = outrun(m, about)
-    if !late && !(about is .Fetch { .. }) { m.busy = false }
+    if !late && !beside(about) { m.busy = false }
     let why = "Samebox did not answer. Try again."
-    if late || (m.sheet == .None && m.page != .Send) { say(mut m, why) } else { m.problem = why }
+    if late || beside(about) || (m.sheet == .None && m.page != .Send) { say(mut m, why) } else { m.problem = why }
 }

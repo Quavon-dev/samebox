@@ -255,6 +255,7 @@ async function write(words, bytes) {
   if ($('text').value === words) $('text').value = ''
   $('said').textContent = 'Sent. You can send another one.'
   $('send').disabled = false
+  sending = ''
 }
 
 function kind_of(name) {
@@ -331,12 +332,14 @@ function phone() {
 }
 
 const on = /iPhone/.test(navigator.userAgent) ? 'iPhone' : /iPad/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1) ? 'iPad' : /Android/.test(navigator.userAgent) ? 'Android phone' : 'Phone'
-$('files').onchange = e => { const files = Array.from(e.target.files); if (files.length && $('text').value && !confirm('The text in the box has not been sent. Sending files ends this page. Send the files anyway?')) { e.target.value = ''; return } if (files.length) then(() => give($('title').dataset.name, files)) }
+let sending = ''
+$('files').onchange = e => { const files = Array.from(e.target.files); if (files.length && $('text').value && $('text').value !== sending && !confirm('The text in the box has not been sent. Sending files ends this page. Send the files anyway?')) { e.target.value = ''; return } if (files.length) then(() => give($('title').dataset.name, files)) }
 $('send').onclick = () => {
   const words = $('text').value, bytes = text.encode(words)
   if (!words) return
   if (bytes.length > LONGEST) { $('said').textContent = 'This text is longer than 1 MB. Send it as a file instead.'; return }
   $('send').disabled = true
+  sending = words
   $('said').textContent = 'Sending…'
   then(() => write(words, bytes))
 }

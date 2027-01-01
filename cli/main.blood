@@ -79,6 +79,14 @@ priv fn ask(home: str, verb: str, box: str, path: str, value: str) -> samebox.co
     reply
 }
 
+fn text_of(home: str, id: u64) -> Option<str> needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError, Wrong } {
+    let r = ask(home, "text", "", "", "$id") catch {
+        Wrong { why } => { if (ask(home, "texts", "", "", "")?.texts.any { t => t.id == id }) { fail Wrong { why } }; return .None }
+        _ => ?
+    }
+    .Some(r.value)
+}
+
 priv fn awake(home: str) needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Env } fails { std.sys.IoError, Wrong, samebox.config.Bad } {
     let there: Option<samebox.control.Reply> = try ask(home, "events", "", "", "0")
     if there is .Some(_) { return }
@@ -294,7 +302,7 @@ priv fn accompany(home: str, id: u64, texts: bool = false) needs { std.sys.Unix,
         if std.sys.Signals.try_recv(bell)? is .Some(_) { let _: Option<samebox.control.Reply> = try ask(home, "cancel", "", "", "$id") }
         let t = mine[0].clone()
         if texts {
-            for n in ask(home, "texts", "", "", "")?.texts { if n.by == id && n.id > shown { show_text(ask(home, "text", "", "", "${n.id}")?.value, std.sys.Stdio.is_tty(1)); shown = n.id } }
+            for n in ask(home, "texts", "", "", "")?.texts { if n.by == id && n.id > shown { if text_of(home, n.id)? is .Some(text) { show_text(text, std.sys.Stdio.is_tty(1)) }; shown = n.id } }
         }
         if t.state == "failed" { fail Wrong { why: t.why } }
         let now = std.sys.Clock.now()
@@ -447,8 +455,9 @@ priv fn obey(home: str, args: Vec<str>)
                 return
             }
             for t in ask(home, "texts", "", "", "")?.texts {
+                let .Some(text) = text_of(home, t.id)? else { continue }
                 aside("· from ${t.from}, ${ago(now, t.at)}, ${size(t.size)}")
-                show_text(ask(home, "text", "", "", "${t.id}")?.value, std.sys.Stdio.is_tty(1))
+                show_text(text, std.sys.Stdio.is_tty(1))
             }
         }
         "get" => {

@@ -17,13 +17,19 @@ pub fn add(mut x: samebox.world.World, from: str, by: u64, at: i64, text: str) {
 
 pub fn count(n: u64) -> str { if n == 1 { "1 text" } else { "$n texts" } }
 
+fn hidden(u: u32) -> bool { u < 0x20 || (u >= 0x7F && u <= 0x9F) || u == 0xAD || u == 0x34F || u == 0x61C || u == 0x115F || u == 0x1160 || u == 0x180E || (u >= 0x200B && u <= 0x200F) || (u >= 0x2028 && u <= 0x202E) || (u >= 0x2060 && u <= 0x206F) || u == 0x3164 || u == 0xFEFF || u == 0xFFA0 || (u >= 0xFFF9 && u <= 0xFFFB) || (u >= 0xE0000 && u <= 0xE01EF) }
+
+fn ideograph(u: u32) -> bool { (u >= 0x3400 && u <= 0x4DBF) || (u >= 0x4E00 && u <= 0x9FFF) || (u >= 0xF900 && u <= 0xFAFF) || (u >= 0x20000 && u <= 0x3FFFF) }
+
+fn selects(u: u32) -> bool { (u >= 0xFE00 && u <= 0xFE0F) || (u >= 0xE0100 && u <= 0xE01EF) }
+
 pub fn visible(text: str) -> str {
-    let out = ""
+    let (out, before) = ("", 0u32)
     for c in text.replace("\r\n", "\n").chars() {
         let u: u32 = c
-        if u == 0xAD || u == 0x61C || u == 0x200E || u == 0x200F || (u >= 0xE0100 && u <= 0xE01EF) { continue }
-        let shown = u == 9 || u == 10 || u == 0x200C || u == 0x200D || !samebeam.words.hidden(u)
+        let shown = u == 9 || u == 10 || u == 0x200C || u == 0x200D || (u >= 0xE0100 && ideograph(before)) || !(hidden(u) || (selects(u) && selects(before)))
         std.text.push_scalar(mut out, if shown { u } else { 0xFFFD })
+        before = u
     }
     out
 }
@@ -47,15 +53,18 @@ pub fn view(t: Text, open: bool) -> samebox.control.Text {
     }
 }
 
-pub fn save(t: str, into: str) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.os.Errno, samebox.parcel.Stop } {
-    let part = "$into/.samebox-${std.enc.hex_str(std.sys.Random.bytes(8)?)}.partial"
+pub fn save(t: str, notes: str, into: str) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.os.Errno, samebox.parcel.Stop } {
+    let (note, staging) = ("$notes/${std.enc.hex_str(std.sys.Random.bytes(16)?)}", samebox.parcel.hidden(into)?)
+    defer samebox.parcel.drop_note(note)
+    samebox.parcel.open_staging(notes, note, staging)?
+    let part = "$staging/text"
     let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(part), .CreateNew, 0o600)?
     defer std.sys.Fs.close_quiet(move fd)
-    errdefer { let _: Option<()> = try std.sys.Fs.remove(part) }
     let (all, done) = (std.bytes.of_str(t), 0u64)
     while done < all.len() { done += std.sys.Fs.write_at(fd, done, all.view_of()[done..all.len()])? }
-    let _ = try std.sys.set_file_mode(fd, 0o644)
     std.sys.Fs.sync(fd, .Ordered)?
     samebox.parcel.mark(part)?
-    samebox.parcel.settle(part, into, "Text.txt", false)?
+    let to = samebox.parcel.settle(part, into, "Text.txt", false)?
+    let _ = try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(into))
+    to
 }

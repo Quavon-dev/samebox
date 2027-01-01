@@ -17,7 +17,9 @@ test "signs that could fool a reader are shown, and the text itself stays as it 
     assert visible("a\r\nb\tü 👩‍🚒") == "a\nb\tü 👩‍🚒"
     assert visible("\u{1b}[2Ja\rb\u{7}\u{9b}\u{202e}c\u{7f}") == "\u{fffd}[2Ja\u{fffd}b\u{fffd}\u{fffd}\u{fffd}c\u{fffd}"
     assert visible("a\u{200b}\u{2028}\u{2060}\u{feff}\u{e0041}\u{3164}\u{180e}b") == "a${std.text.repeat("\u{fffd}", 7)}b"
-    assert visible("می\u{200c}خواهم \u{200f}ab\u{ad}c\u{200e}\u{61c}\u{e0100} ❤\u{fe0f}") == "می\u{200c}خواهم abc ❤\u{fe0f}"
+    assert visible("می\u{200c}خواهم ❤\u{fe0f}") == "می\u{200c}خواهم ❤\u{fe0f}"
+    for u in [0xADu32, 0x61C, 0x200E, 0x200F, 0xE0100, 0xE01EF] { let t = "a"; std.text.push_scalar(mut t, u); assert visible("${t}b") == "a\u{fffd}b" }
+    assert visible("葛\u{e0100}\u{e0101}城\u{20bb7}\u{e01ef} \u{e0100} ❤\u{fe0f}\u{fe01}") == "葛\u{e0100}\u{fffd}城\u{20bb7}\u{e01ef} \u{fffd} ❤\u{fe0f}\u{fffd}"
     let t = Text { id: 1, from: "a", by: 2, at: 3, text: "\u{1b}${std.text.repeat("👋", 200)}" }
     let (shown, closed) = (view(t, true), view(t, false))
     assert shown.size == 801 && shown.start == "\u{fffd}${std.text.repeat("👋", 124)}"
@@ -33,12 +35,39 @@ test "a text is saved as it came, next to one that is there, and leaves nothing 
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move t)
-        let into = samebox.config.slashes(t.path())
+        let (into, notes) = (samebox.config.slashes(t.path()), "${samebox.config.slashes(t.path())}/parcels")
         let text = "a\r\n\u{1b}ü"
-        assert save(text, into)? == "$into/Text.txt" && save("b", into)? == "$into/Text 2.txt"
-        assert std.sys.Fs.read_text("$into/Text.txt")? == text && std.sys.Fs.list(into)?.len() == 2
-        if !samebox.config.windows() { assert std.sys.Fs.stat("$into/Text.txt")?.mode & 0o777 == 0o644 }
-        let gone: Option<str> = try { save("c", "$into/none")? }
+        assert save(text, notes, into)? == "$into/Text.txt" && save("b", notes, into)? == "$into/Text 2.txt"
+        assert std.sys.Fs.read_text("$into/Text.txt")? == text && std.sys.Fs.list(into)?.len() == 3 && std.sys.Fs.list(notes)?.is_empty()
+        if !samebox.config.windows() { assert std.sys.Fs.stat("$into/Text.txt")?.mode & 0o777 == 0o600 }
+        let gone: Option<str> = try { save("c", notes, "$into/none")? }
         assert gone is .None
     }
+}
+
+test "a text that was being saved when Samebox was killed goes away later" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let into = samebox.config.slashes(t.path())
+        let notes = "$into/parcels"
+        provide { Killed } { let none: Option<str> = try { save("secret", notes, into)? }; assert none is .None }
+        let left = std.sys.Fs.list(into)?.filter { e => e.name.starts_with(".samebox-") }
+        assert left.len() == 1 && std.sys.Fs.read_text("$into/${left[0].name}/text")? == "secret"
+        let x = world()
+        x.facts.home = into.clone()
+        let w = std.sync.Shared.new_mutex<samebox.world.World>(move x)
+        defer std.sync.Shared.release_mutex(move w)
+        samebox.parcel.tidy(w)
+        assert std.sys.Fs.list(into)?.len() == 2
+        for e in std.sys.Fs.list(notes)? { std.sys.Fs.set_times("$notes/${e.name}", .Omit, .At(std.time.Timestamp { ns: std.sys.Clock.wall().ns - 7_200_000_000_000 }))? }
+        samebox.parcel.tidy(w)
+        assert std.sys.Fs.list(into)?.len() == 1 && std.sys.Fs.list(notes)?.is_empty()
+    }
+}
+
+layer Killed: std.sys.Fs needs { std.sys.Fs } {
+    fn rename(r#from: str, to: str) fails { std.sys.IoError } { if to.ends_with("/Text.txt") { fail std.sys.io(.Denied, to) }; std.sys.Fs.rename(r#from, to)? }
+    fn remove_tree(path: str) fails { std.sys.IoError } { fail std.sys.io(.Denied, path) }
+    ..
 }

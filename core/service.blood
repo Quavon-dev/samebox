@@ -780,7 +780,7 @@ priv fn obey(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, errands: s
             let id = std.num.parse_u64(a.value) ?? 0
             let found = w.with_mutex { mut x => for t in x.texts { if t.id == id { return Option.Some(t.text.clone()) } }; Option<str>.None }
             let text = found ?? { fail No { why: "that text is no longer here; only the last ${samebox.texts.KEPT} are kept" } }
-            r.value = if a.verb == "text" { text } else { samebox.texts.save(text, landing(w, a.path)?) catch { samebox.parcel.Stop { why, .. } => fail No { why }, _ => ? } }
+            r.value = if a.verb == "text" { text } else { samebox.texts.save(text, "${w.with_mutex { mut x => x.facts.home.clone() }}/parcels", landing(w, a.path)?) catch { samebox.parcel.Stop { why, .. } => fail No { why }, _ => ? } }
             return
         }
         "drop" => { let id = std.num.parse_u64(a.value) ?? 0; w.with_mutex { mut x => x.texts.retain { t => a.value != "all" && t.id != id } }; return }
