@@ -281,14 +281,21 @@ test "opened files go after a day or with their box, and nothing else does" {
         let base = std.r#test.TempDir.with_prefix("samebox")?
         defer std.r#test.TempDir.close_quiet(move base)
         let home = std.r#test.TempDir.path(base).clone()
-        for name in ["one a", "one b", "two c", ".samebox-x.partial"] { std.sys.Fs.make_dir_all("$home/opened/$name")?; std.sys.Fs.write_atomic("$home/opened/$name/f", "x")?; lock("$home/opened/$name/f") }
+        let at = std.time.Timestamp { ns: 1_700_000_000_000_000_000 }
+        for name in ["one a 1 1700000000", "one b 1 1700000000", "two c 1 1700000000", ".samebox-x.partial"] { std.sys.Fs.make_dir_all("$home/opened/$name")?; std.sys.Fs.write_atomic("$home/opened/$name/f", "x")?; std.sys.Fs.set_times("$home/opened/$name/f", .Omit, .At(at))?; lock("$home/opened/$name/f") }
         let now = std.sys.Clock.wall().ns / 1_000_000_000
         clear(home, now)
         assert opened_in(home)?.len() == 4
-        std.sys.Fs.set_times("$home/opened/one a", .Omit, .At(std.time.Timestamp { ns: (now - PEEK - 5) * 1_000_000_000 }))?
+        std.sys.Fs.set_times("$home/opened/one a 1 1700000000", .Omit, .At(std.time.Timestamp { ns: (now - PEEK - 5) * 1_000_000_000 }))?
         clear(home, now)
-        assert opened_in(home)? == [".samebox-x.partial", "one b", "two c"]
+        assert opened_in(home)? == [".samebox-x.partial", "one b 1 1700000000", "two c 1 1700000000"]
         clear(home, now, "one")
-        assert opened_in(home)? == [".samebox-x.partial", "two c"]
+        assert opened_in(home)? == [".samebox-x.partial", "two c 1 1700000000"]
+        for (name, text) in [("mine", "y"), (".DS_Store", "z")] { std.sys.Fs.write_atomic("$home/opened/two c 1 1700000000/$name", text)? }
+        clear(home, now, "two")
+        assert !std.sys.Fs.exists("$home/opened/two c 1 1700000000/f")? && std.sys.Fs.read_text("$home/opened/two c 1 1700000000/mine")? == "y"
+        std.sys.Fs.remove("$home/opened/two c 1 1700000000/mine")?
+        clear(home, now, "two")
+        assert opened_in(home)? == [".samebox-x.partial"]
     }
 }

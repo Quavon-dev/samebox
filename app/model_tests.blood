@@ -540,6 +540,9 @@ test "opening and saving say how it went" {
         let r = samebox.control.Reply.new()
         r.transfers = [t.clone()]
         receive(mut m, .Fetch { open }, r.clone())
+        let before = asked(m).len()
+        update(mut m, .Fetch { path: "Photos/a.pdf", open })
+        assert asked(m).len() == before && !m.fetching
         receive(mut m, .Transfers, r.clone())
         assert m.toast.is_empty() && !m.busy
         r.transfers = [samebox.control.Transfer { state: state.clone(), path: "${home()}/x/a.pdf", why: "no room", ..t.clone() }]

@@ -301,10 +301,21 @@ pub fn clear(home: str, now: i64, box: str = "") needs { std.sys.Fs } {
     let all: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list("$home/opened")
     for e in all ?? [] {
         if e.name.starts_with(".") || !e.name.starts_with(box) { continue }
-        let path = "$home/opened/${e.name}"
+        let (path, parts) = ("$home/opened/${e.name}", e.name.split(" "))
+        if parts.len() != 4 { continue }
         let st: Option<std.sys.Stat> = try std.sys.Fs.lstat(path)
-        if st is .Some(is) && (!box.is_empty() || now - is.modified.ns / 1_000_000_000 > PEEK) { let _ = try std.sys.Fs.remove_tree(path) }
+        if !(st is .Some(is) && (!box.is_empty() || now - is.modified.ns / 1_000_000_000 > PEEK)) { continue }
+        let inside: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(path)
+        let .Some(files) = inside else { continue }
+        for f in files { if untouched("$path/${f.name}", parts[2], parts[3]) { let _ = try std.sys.Fs.remove("$path/${f.name}") } }
+        let left: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(path)
+        if left is .Some(rest) && rest.all({ f => samebox.store.litter(f.name) }) { for f in rest { let _ = try std.sys.Fs.remove("$path/${f.name}") }; let _ = try std.sys.Fs.remove(path) }
     }
+}
+
+priv fn untouched(path: str, size: str, modified: str) -> bool needs { std.sys.Fs } {
+    let st: Option<std.sys.Stat> = try std.sys.Fs.lstat(path)
+    st is .Some(is) && is.kind is .File && "${is.len}" == size && "${is.modified.ns / 1_000_000_000}" == modified
 }
 
 priv fn bring(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, o: Order, staging: str)
@@ -312,17 +323,17 @@ priv fn bring(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, o: Order,
     let (items, copies) = plan(ready(w, o)?, o.path)?
     if o.peek && (items.len() != 1 || items[0].folder) { fail stop("only a single file can be opened") }
     let c = copies[0]
-    let into = if o.peek { "${o.into}/${o.box} ${samebox.store.hash("${o.path} ${c.entry.modified} ${std.text.join(c.entry.chunks, " ")}")[0..16]}" } else { o.into.clone() }
+    let (size, modified) = ("${c.entry.size}", "${c.entry.modified / 1_000_000_000}")
+    let into = if o.peek { "${o.into}/${o.box} ${samebox.store.hash("${o.path} ${c.entry.modified} ${std.text.join(c.entry.chunks, " ")}")[0..16]} $size $modified" } else { o.into.clone() }
     if o.peek {
-        let kept = "$into/${items[0].path}"
-        let was: Option<std.sys.Stat> = try std.sys.Fs.lstat(kept)
-        if was is .Some(is) && is.kind is .File && is.len == c.entry.size && is.modified.ns / 1_000_000_000 == c.entry.modified / 1_000_000_000 {
+        std.sys.Fs.make_dir_all(into)?
+        for e in std.sys.Fs.list(into)? {
+            let kept = "$into/${e.name}"
+            if !untouched(kept, size, modified) { continue }
             let _ = try std.sys.Fs.set_times(into, .Omit, .Now)
             let _ = samebox.parcel.update(w, o.id) { mut t => t.state = "done"; t.path = kept.clone() }
             return
         }
-        if std.sys.Fs.exists(into)? { std.sys.Fs.remove_tree(into)? }
-        std.sys.Fs.make_dir_all(into)?
     }
     let (files, bytes) = samebox.parcel.weigh(items)
     let with = w.with_mutex { mut x => if copies[0].hosts.is_empty() { "" } else if x.guests.get_view(copies[0].hosts[0]) is .Some(g) { g.name.clone() } else { "" } }
@@ -333,7 +344,10 @@ priv fn bring(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, o: Order,
     samebox.parcel.begin_placing(w, o.id, items)?
     let to = samebox.parcel.put(staging, into, items)?
     if o.peek {
-        if samebox.config.windows() { let _ = samebeam.radio.from_outside(to) }
+        if samebox.config.windows() {
+            let _ = samebeam.radio.from_outside(to)
+            let _ = try std.sys.Fs.set_times(to, .Omit, .At(std.time.Timestamp { ns: c.entry.modified }))
+        }
         lock(to)
     }
     let _ = samebox.parcel.update(w, o.id) { mut t => t.state = "done"; t.path = to.clone() }

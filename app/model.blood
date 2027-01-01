@@ -100,6 +100,8 @@ struct Model {
     shelf: Option<samebox.control.Page> = .None
     missed: i64 = 0
     fetching: bool = false
+    fetched: str = ""
+    fetched_at: i64 = 0
     fetches: Map<u64, bool> = Map.new()
     transfers: Vec<samebox.control.Transfer> = []
     offers: Map<u64, Offer> = Map.new()
@@ -471,8 +473,10 @@ fn update(mut m: Model, move msg: Msg) {
             m.shelf = .None
             ask_files(mut m)
         }
-        .Fetch { path, open } => if !m.fetching {
+        .Fetch { path, open } => if !m.fetching && !(m.fetched == "$open $path" && m.now - m.fetched_at < 2) {
             m.fetching = true
+            m.fetched = "$open $path"
+            m.fetched_at = m.now
             ask(mut m, .Fetch { open }, "fetch", path, if open { "" } else { full_path(m.form.into, m.home) })
         }
         .Retry => {
@@ -586,6 +590,7 @@ fn receive(mut m: Model, move about: About, move reply: samebox.control.Reply) {
     }
     if !quiet && !late && !beside(about) && !(about is .Accept { .. }) { m.busy = false }
     if !reply.error.is_empty() {
+        if about is .Fetch { .. } { m.fetched = "" }
         if quiet || (about is .Share && m.sheet != .Pair) { return }
         if late || beside(about) || (m.sheet == .None && m.page != .Send) { say(mut m, reply.error) } else { m.problem = reply.error.clone() }
         return

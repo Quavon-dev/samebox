@@ -95,7 +95,7 @@ From then on this computer neither gets nor sends changes in that folder. What i
 
 ## Look into a box without copying it
 
-On a computer that is short of space, you can look into a box and get single files out of it. On a computer that has the box, make a code as for joining. In the window, choose *Join a box*, type the code and choose *Just look*. You can then walk through the folders, search, open a file or save a copy of a file or folder. *Open* shows a read-only copy that is deleted after a day or when you stop looking; files that could be programs can only be saved. In a terminal:
+On a computer that is short of space, you can look into a box and get single files out of it. On a computer that has the box, make a code as for joining. In the window, choose *Join a box*, type the code and choose *Just look*. You can then walk through the folders, search, open a file or save a copy of a file or folder. *Open* shows a read-only copy that is deleted after a day or when you stop looking. To change a file, save a copy somewhere else first. A changed file that you save next to an opened copy is not deleted; files that could be programs can only be saved. In a terminal:
 
 ```sh
 samebox look new                     # asks for the code

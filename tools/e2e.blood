@@ -628,13 +628,16 @@ priv fn looking(host: samebox.tools.rig.Computer, guest: samebox.tools.rig.Compu
     for _ in 0..50 { now = guest.say(["look", "Box"])?; if now.contains("fresh.txt") && !now.contains("photo.raw") { break }; std.sys.Clock.sleep(std.time.millis(100)) }
     check(now.contains("fresh.txt") && !now.contains("photo.raw"), "the list stayed old: $now")?
     let id = guest.ask("status", "", "", "")?.looks[0].id.clone()
-    let opened = open_one(guest, id, "fresh.txt")?
+    let (opened, edited) = (open_one(guest, id, "fresh.txt")?, "")
     check(open_one(guest, id, "fresh.txt")? == opened, "the same file was fetched twice to open it")?
     check(opened.contains("/opened/") && std.sys.Fs.read(opened)? == std.bytes.of_str("just written"), "a file could not be opened")?
     if !samebox.config.windows() {
         std.sys.Fs.remove(opened)?
         std.sys.Fs.write_atomic(opened, "edited here")?
-        check(open_one(guest, id, "fresh.txt")? == opened && std.sys.Fs.read(opened)? == std.bytes.of_str("just written"), "an edited copy was shown as the file of the box")?
+        edited = opened.clone()
+        opened = open_one(guest, id, "fresh.txt")?
+        check(opened != edited && std.sys.Fs.read(opened)? == std.bytes.of_str("just written"), "an edited copy was shown as the file of the box")?
+        check(open_one(guest, id, "fresh.txt")? == opened && text(edited) == "edited here", "an edited copy was lost")?
     }
     check(samebox.config.windows() || std.sys.Fs.lstat(opened)?.mode & 0o777 == 0o400, "an opened file can be changed")?
     let _ = host.say(["stop"])?
@@ -642,6 +645,7 @@ priv fn looking(host: samebox.tools.rig.Computer, guest: samebox.tools.rig.Compu
     guest.refuses(["look", "Box", "--sync", guest.home()], "choose a folder of its own")?
     let _ = guest.say(["forget", "Box"])?
     check(!std.sys.Fs.exists(opened)?, "an opened file outlived its box")?
+    check(edited.is_empty() || text(edited) == "edited here", "an edited copy went away with its box")?
     guest.refuses(["look", "Box"], "you do not look into a box called Box")?
 
     say("a box that was only looked into can be kept here")

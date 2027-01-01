@@ -392,12 +392,15 @@ priv fn place(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, path: str
     root
 }
 
+priv fn take_in(mut x: samebox.world.World, b: samebox.config.Saved) -> str needs { std.sys.Fs } {
+    leave(mut x, b.id)
+    samebox.world.put(mut x, samebox.config.Saved { era: if samebox.world.find(x, b.id) is .Some(now) { now.era } else { b.era }, ..b.clone() })
+    samebox.world.save(mut x)
+    x.trouble.lookup("settings") ?? ""
+}
+
 priv fn keep(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, b: samebox.config.Saved) needs { std.sys.Fs } fails { No } {
-    let trouble = w.with_mutex { mut x =>
-        samebox.world.put(mut x, samebox.config.Saved { era: if samebox.world.find(x, b.id) is .Some(now) { now.era } else { b.era }, ..b.clone() })
-        samebox.world.save(mut x)
-        x.trouble.lookup("settings") ?? ""
-    }
+    let trouble = w.with_mutex { mut x => take_in(mut x, b) }
     if !trouble.is_empty() { fail No { why: trouble } }
 }
 
@@ -487,7 +490,6 @@ priv fn join(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, path: str,
     fails { No, std.sys.IoError, std.os.Errno } {
     let _ = samebox.session.code_key(split_code(text).0) catch { samebox.session.Refused { why } => fail No { why } }
     let b = obtain(w, text, place(w, path)?, false)?
-    w.with_mutex { mut x => leave(mut x, b.id) }
     keep(w, b)?
     samebox.shelf.clear(w.with_mutex { mut x => x.facts.home.clone() }, wall(), b.id)
     b.id
@@ -796,10 +798,10 @@ priv fn obey(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, errands: s
             let gone = "there is no such box"
             if (w.with_mutex { mut x => samebox.shelf.find(x, a.box) }) is .None { fail No { why: gone } }
             let root = place(w, a.path)?
-            let .Some(b) = w.with_mutex { mut x => let was = samebox.shelf.find(x, a.box); leave(mut x, a.box); was } else { fail No { why: gone } }
-            keep(w, samebox.config.Saved { path: root, ..b.clone() })?
-            samebox.shelf.clear(w.with_mutex { mut x => x.facts.home.clone() }, wall(), b.id)
-            r.value = b.id.clone()
+            let trouble = w.with_mutex { mut x => if samebox.shelf.find(x, a.box) is .Some(b) { take_in(mut x, samebox.config.Saved { path: root, ..b }) } else { gone.clone() } }
+            if !trouble.is_empty() { fail No { why: trouble } }
+            samebox.shelf.clear(w.with_mutex { mut x => x.facts.home.clone() }, wall(), a.box)
+            r.value = a.box.clone()
             return
         }
         "files" | "fetch" | "unlook" => {
