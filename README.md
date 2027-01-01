@@ -4,6 +4,7 @@
   <a href="https://blood-lang.org"><img alt="Written in Blood" src="assets/badge-blood.svg" height="28"></a>
   <a href="#install"><img alt="Runs on macOS, Linux and Windows" src="assets/badge-platforms.svg" height="28"></a>
   <a href="LICENSE"><img alt="MIT licence" src="assets/badge-licence.svg" height="28"></a>
+  <a href="https://github.com/Quavon-dev/samebox/actions/workflows/check.yml"><img alt="Result of the latest tests" src="https://github.com/Quavon-dev/samebox/actions/workflows/check.yml/badge.svg?branch=main" height="28"></a>
 </p>
 
 <p align="center">
