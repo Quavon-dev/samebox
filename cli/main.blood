@@ -252,12 +252,16 @@ priv fn accompany(home: str, id: u64) needs { std.sys.Unix, std.sys.Net, std.sys
     }
 }
 
+fn look_until(end: u64, last: u64, now: u64, seen: bool) -> u64 { if seen { std.num.min(end, now + 2_000_000_000) } else { last } }
+
 priv fn around(home: str, seconds: u64, name: str) -> Vec<samebox.control.Near> needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError, Wrong } {
-    let end = std.sys.Clock.now() + seconds * 1_000_000_000
+    let last = std.sys.Clock.now() + seconds * 1_000_000_000
+    let end = last
     loop {
         let all = ask(home, "nearby", "", "", "")?.nearby.filter { o => name.is_empty() || o.id == name || samebox.near.called(o.name, o.kind) == name }
-        if std.sys.Clock.now() > end { return all }
-        if !name.is_empty() && !all.is_empty() { end = std.num.min(end, std.sys.Clock.now() + 2_000_000_000) }
+        let now = std.sys.Clock.now()
+        if !name.is_empty() { end = look_until(end, last, now, !all.is_empty()) }
+        if now > end { return all }
         std.sys.Clock.sleep(std.time.millis(200))
     }
 }
