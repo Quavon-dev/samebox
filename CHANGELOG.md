@@ -3,9 +3,12 @@
 ## Unreleased
 
 - Get text from a phone: the page behind "From a phone" has a box for it, and text that an Android phone shares with Quick Share is now shown as text instead of arriving as `Text.txt`. You can copy it, save it or open a web address. Texts are not saved unless you do it. In a terminal: `samebox phone --text` and `samebox texts`
+- While you look for devices nearby, Linux also calls Android phones over Bluetooth, as Windows does. They can then show up without opening Quick Share, but not every time. It needs `bluetoothctl`, systemd and GNU `timeout`, and is tested with simulated Bluetooth adapters, not yet with a real one or a real phone
+
+## 1.0.1
+
 - An iPhone app that sends to and receives from Android phones and computers nearby. For now you build it yourself, see [CONTRIBUTING.md](CONTRIBUTING.md#the-iphone-app)
 - Cancelling no longer deletes files after the sending device was told that they have arrived. This could happen in the last moment with a device nearby, and after a crash with a code
-- While you look for devices nearby, Linux also calls Android phones over Bluetooth, as Windows does. They can then show up without opening Quick Share, but not every time. It needs `bluetoothctl`, systemd and GNU `timeout`, and is tested with simulated Bluetooth adapters, not yet with a real one or a real phone
 - Files from a device nearby that had arrived and been saved completely before a crash are put in place at the next start instead of being deleted after an hour. If that fails, Samebox keeps them and the window says where
 - Samebox notices when a computer was restored from a backup. A file you change there before it has caught up no longer replaces a newer version from another computer, or is replaced by it; you get both. See [the help](docs/help.md#restored-a-computer-from-a-backup) for the cases it cannot see at once
 - A file that was changed under more than 64 names, for example after very many restores, stops alone and Samebox names it. It no longer holds up the whole box
