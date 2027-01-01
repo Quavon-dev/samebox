@@ -81,7 +81,7 @@ priv fn heard(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, calls: st
         }
         for saved in x.config.boxes {
             if !samebox.world.alive(x, saved.id) || !b.knows(samebox.config.key_of(saved)) { continue }
-            if (x.links.values().any { l => l.box == saved.id && l.instance == b.instance && !l.closing }) { continue }
+            if (x.links.values().any { l => l.box == saved.id && l.instance == b.instance && !l.looks && !l.closing }) { continue }
             let caller = "${saved.id} @${b.instance} "
             let name = "$caller$address"
             let recent = x.tries.keys().filter { k => k.starts_with(caller) && (if x.tries.get_view(k) is .Some(t) { t.next > now } else { false }) }
@@ -186,7 +186,7 @@ priv fn mind(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, starts: st
 }
 
 priv fn known_links(x: samebox.world.World, b: samebox.config.Saved, address: str, device: str) -> bool {
-    x.links.values().any { l => l.box == b.id && !l.closing && (l.address == address || (!device.is_empty() && l.device == device)) }
+    x.links.values().any { l => l.box == b.id && !l.looks && !l.closing && (l.address == address || (!device.is_empty() && l.device == device)) }
 }
 
 priv fn plan(mut x: samebox.world.World, now: u64, mut starts: Vec<str>, mut calls: Vec<samebox.node.Target>) {
@@ -481,7 +481,7 @@ priv fn doctor(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>) -> str n
         let lines: Vec<str> = ["samebox ${samebox.control.VERSION} on ${x.config.name}", "running as process $me, listening on TCP port ${x.port}, searching on UDP port ${x.facts.search}", "addresses: ${if mine.is_empty() { "none, is the network on?" } else { mine }}"]
         for b in x.config.boxes {
             let online: u64 = 0
-            for l in x.links.values() { if l.box == b.id && !l.closing { online += 1 } }
+            for l in x.links.values() { if l.box == b.id && !l.closing && !l.looks { online += 1 } }
             lines.push("${b.name}: $online of ${b.known.len()} known computers connected")
             if (try samebox.store.seen(samebox.config.seen(x.facts.home, b.id))) is .Ok(.Some(s)) {
                 if s.other_ids >= samebox.store.MOST || s.other_times >= samebox.store.MOST { lines.push("note: ${b.name}: something changes its hidden folder between starts, so a restored backup may go unnoticed") }
@@ -490,7 +490,10 @@ priv fn doctor(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>) -> str n
         }
         for key in x.trouble.keys() {
             let name = key.clone()
-            for b in x.config.boxes { for k in b.known { if key == "${b.id} ${k.device}" { name = "${b.name}, ${k.name}" } } }
+            for b in x.config.boxes {
+                if key.starts_with("${b.id} ") && key.ends_with(" looks") { name = "${b.name}, a computer that only looks" }
+                for k in b.known { if key == "${b.id} ${k.device}" { name = "${b.name}, ${k.name}" } }
+            }
             lines.push("note: $name: ${x.trouble.lookup(key) ?? ""}")
         }
         std.text.join(lines, "\n")

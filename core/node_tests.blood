@@ -123,3 +123,49 @@ test "a worker notes a new name at once, takes another when others know more, an
         assert size > 0 && seen.size == std.sys.Fs.lstat(journal)?.len && seen.size > size
     }
 }
+
+priv fn door(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, listener: std.os.Fd) needs { std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let _: Option<()> = try {
+        let fd = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move fd)
+        receive_guest(w, fd)
+    }
+}
+
+priv fn knock(at: std.sys.SocketAddr, key: [u8; 32], kind: u8) needs { std.os.Libc, std.sys.Net, std.sys.Random, std.tasks.Tasks } {
+    let _: Option<()> = try {
+        let fd = std.sys.Net.connect(at, .None)?
+        defer std.sys.Net.close_quiet(move fd)
+        let k = samebox.session.call(fd, key)?
+        let _ = greet(fd, mut k, Hello { instance: "9999999999999999", device: "aaaaaaaaaaaaaaaa", name: "me", port: 1, addresses: ["127.0.0.1"], version: "x", looks: true })?
+        samebox.session.send(fd, mut k.send, kind, if kind == 'K' { "" } else { "[]" }, 0)?
+        std.sys.Net.shutdown_write(fd)?
+        while true { let _ = samebox.session.recv(fd, mut k.recv)? }
+    }
+}
+
+test "a computer that only looks is never remembered and may not send lists or members" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let b = samebox.config.Saved { id: "b", name: "Box", path: "/b", key: std.enc.hex_str(Vec.filled<u8>(32, 1u8)), device: "left", begun: true, paused: false, keep_days: 0, limit: 0, addresses: [], known: [] }
+        let world = samebox.world.World.new(samebox.world.Facts { home: "/h", user: "/u", search: 1, unit: "" }, samebox.config.Config { device: "cccccccccccccccc", name: "host", boxes: [b.clone()] }, "5555555555555555")
+        world.port = 1
+        samebox.world.change(mut world, "b") { mut l => l.running = true; l.ready = true }
+        let w = std.sync.Shared.new_mutex<samebox.world.World>(move world)
+        defer std.sync.Shared.release_mutex(move w)
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let at = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, std.sys.Net.local_port(listener)?)
+        let kinds: Vec<u8> = ['K', 'I', 'M']
+        for kind in kinds {
+            scope {
+                let hosting = fork { door(w, listener) }
+                knock(at, samebox.config.key_of(b), kind)
+                let _ = hosting.join_ok()
+            }
+            w.with_mutex { mut x =>
+                assert samebox.world.find(x, "b") is .Some(now) && now.known.is_empty() && x.links.is_empty()
+                assert x.trouble.lookup("b aaaaaaaaaaaaaaaa") is .None && x.trouble.values() == (if kind == 'K' { Vec.new<str>() } else { ["the other computer sent something unexpected"] })
+            }
+        }
+    }
+}

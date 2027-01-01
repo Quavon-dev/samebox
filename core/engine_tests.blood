@@ -531,3 +531,22 @@ priv fn survives(seed: u64, mut t: std.Tape) -> Option<str> fails { std.sys.IoEr
 test "no version is lost across crashes, disk errors, cut links and conflicts on three computers" (seed: u64, mut t: std.Tape) {
     std.test.assert_eq("outcome", survives(seed, mut t)? ?? "safe", "safe")
 }
+
+test "a computer that only looks gets the list and every change, and is asked for nothing" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let n = boot(["/a"])?
+        put("/a", "one.txt", "1")?
+        on(mut n.engines[0], .Changed { scope: samebox.store.Scope.all() })?
+        on(mut n.engines[0], .Looks { conn: 7 })?
+        let paths: Vec<str> = []
+        for o in n.engines[0].out { if o.job is .Index { entries, .. } { for e in entries { paths.push(e.path.clone()) } } }
+        assert paths == ["one.txt"] && n.engines[0].out.any { o => o.job is .Done } && n.engines[0].peers.is_empty() && n.engines[0].news.is_empty()
+        n.engines[0].out = []
+        put("/a", "two.txt", "2")?
+        on(mut n.engines[0], .Changed { scope: samebox.store.Scope.all() })?
+        let _ = tick(mut n.engines[0], 1)?
+        assert n.engines[0].out.any { o => o.conn == 7 && o.job is .Index { entries, .. } && entries[0].path == "two.txt" }
+        on(mut n.engines[0], .Left { conn: 7 })?
+        assert n.engines[0].lookers.is_empty() && n.engines[0].news.is_empty()
+    }
+}

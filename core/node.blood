@@ -6,24 +6,24 @@ priv const FULL_SCAN: u64 = 600_000_000_000
 priv const LEAST_LIMIT: u64 = 16384
 priv const INDEXES: u64 = 4
 priv const GREED: u64 = 1024
-priv const DOORSTEP: i64 = 4
+pub const DOORSTEP: i64 = 4
 
 @derive(std.Json)
-pub struct Hello { instance: str, device: str, name: str, port: u64, addresses: Vec<str>, version: str }
+pub struct Hello { instance: str, device: str, name: str, port: u64, addresses: Vec<str>, version: str, looks: bool = false }
 
 @derive(std.Json)
 priv struct Gift { key: str, name: str }
 
 @derive(std.Json)
-priv struct Load { files: u64, bytes: u64 }
+struct Load { files: u64, bytes: u64 }
 
 pub struct Target { pub box: str, pub address: str }
 
 struct Gone { why: str }
 
-priv fn bad() -> samebox.session.Refused { samebox.session.Refused { why: "the other computer sent something unexpected" } }
+fn bad() -> samebox.session.Refused { samebox.session.Refused { why: "the other computer sent something unexpected" } }
 
-priv fn text_of(message: Vec<u8>, kind: u8) -> str fails { samebox.session.Refused } {
+fn text_of(message: Vec<u8>, kind: u8) -> str fails { samebox.session.Refused } {
     if message.is_empty() || message[0] != kind { fail bad() }
     try { std.text.from_utf8_slice(message.view_of()[1..message.len()])? } catch { std.Malformed { .. } => fail bad() }
 }
@@ -67,6 +67,10 @@ pub fn introduce(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: st
     let mine = w.with_mutex { mut x =>
         Hello { instance: x.instance.clone(), device: x.config.device.clone(), name: x.config.name.clone(), port: x.port.to_u64(), addresses, version: samebox.control.VERSION.clone() }
     }
+    greet(fd, mut k, mine)?
+}
+
+fn greet(fd: std.os.Fd, mut k: samebox.session.Keys, mine: Hello) -> Hello needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout, samebox.session.Refused } {
     samebox.session.send(fd, mut k.send, 'H', std.json.encode(mine), 0)?
     let theirs = try { std.json.decode<Hello>(text_of(samebox.session.recv(fd, mut k.recv)?, 'H')?)? } catch { std.json.Bad { .. } => fail bad(), _ => ? }
     if theirs.device.len() != 16 || !std.enc.is_lower_hex(theirs.device) || theirs.instance.len() != 16 || theirs.port == 0 || theirs.port > 65535 { fail bad() }
@@ -95,9 +99,9 @@ priv fn linked(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std.
     let (found, root) = w.with_mutex { mut x =>
         let got = samebox.world.meet(mut x, samebox.world.Link {
             box: id.clone(), device: h.device.clone(), name: h.name.clone(), address: address.clone(), instance: h.instance.clone(),
-            ours: !dialed.is_empty(), closing: false, ready: false, left_files: 0, left_bytes: 0, owed: 0, asked: Set.new(), queued: 0, out: [],
+            ours: !dialed.is_empty(), closing: false, ready: false, left_files: 0, left_bytes: 0, owed: 0, asked: Set.new(), queued: 0, out: [], looks: h.looks,
         })
-        if got is .Some(_) { samebox.world.acquaint(mut x, id, samebox.config.Known { device: h.device.clone(), name: h.name.clone(), address, seen: now }) }
+        if got is .Some(_) && !h.looks { samebox.world.acquaint(mut x, id, samebox.config.Known { device: h.device.clone(), name: h.name.clone(), address, seen: now }) }
         (got, if samebox.world.find(x, id) is .Some(b) { b.path.clone() } else { "" })
     }
     let .Some(conn) = found else { return h.device.clone() }
@@ -105,8 +109,9 @@ priv fn linked(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std.
     let why = race { hear(w, fd, k.recv, conn, id, root), speak(w, fd, k.send, conn, id, root) }
     let after = wall()
     w.with_mutex { mut x =>
-        if samebox.world.find(x, id) is .Some(b) { for old in b.known { if old.device == h.device { samebox.world.acquaint(mut x, id, samebox.config.Known { seen: after, ..old.clone() }) } } }
-        if !why.is_empty() { samebox.world.complain(mut x, "$id ${h.device}", why) } else { let _ = x.trouble.remove("$id ${h.device}") }
+        if !h.looks && samebox.world.find(x, id) is .Some(b) { for old in b.known { if old.device == h.device { samebox.world.acquaint(mut x, id, samebox.config.Known { seen: after, ..old.clone() }) } } }
+        let about = "$id ${h.device}${if h.looks { " looks" } else { "" }}"
+        if !why.is_empty() { samebox.world.complain(mut x, about, why) } else { let _ = x.trouble.remove(about) }
     }
     h.device.clone()
 }
@@ -119,11 +124,18 @@ priv fn tell(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: str, n
     w.with_mutex { mut x => samebox.world.tell(mut x, id, note) }
 }
 
-priv fn hashes(text: str) -> Vec<str> fails { samebox.session.Refused } {
+fn hashes(text: str) -> Vec<str> fails { samebox.session.Refused } {
     let out: Vec<str> = []
     if text.len() > 65 * 4096 { fail bad() }
     for h in text.split(" ") { if !samebox.state.is_hash(h) { fail bad() } else { out.push(h.clone()) } }
     out
+}
+
+fn entries_of(message: Vec<u8>) -> Vec<samebox.state.Entry> fails { samebox.session.Refused } {
+    let entries = try { std.json.decode<Vec<samebox.state.Entry>>(text_of(message, 'I')?)? } catch { std.json.Bad { .. } => fail bad(), _ => ? }
+    let names: Set<str> = Set.new()
+    for e in entries { if !samebox.state.valid(e) || !names.insert(e.path.clone()) { fail bad() } }
+    entries
 }
 
 priv fn wanted(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, conn: u64, piece: str) fails { samebox.session.Refused } {
@@ -149,13 +161,11 @@ priv fn listen_on(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: s
         if large && !take_turn(w, id) { return }
         defer if large { w.with_mutex { mut x => samebox.world.change(mut x, id) { mut l => l.large = false } } }
         let message = samebox.session.recv_rest(fd, mut lane, header)?
+        if (message[0] == 'I' || message[0] == 'M') && (w.with_mutex { mut x => if x.links.get_view(conn) is .Some(l) { l.looks } else { true } }) { fail bad() }
         match message[0] {
             'K' => {}
             'I' => {
-                let entries = try { std.json.decode<Vec<samebox.state.Entry>>(text_of(message, 'I')?)? } catch { std.json.Bad { .. } => fail bad(), _ => ? }
-                let names: Set<str> = Set.new()
-                for e in entries { if !samebox.state.valid(e) || !names.insert(e.path.clone()) { fail bad() } }
-                tell(w, id, .Index { conn, entries })
+                tell(w, id, .Index { conn, entries: entries_of(message)? })
             }
             'D' => w.with_mutex { mut x => samebox.world.alter(mut x, conn) { mut l => l.ready = true } },
             'L' => {
