@@ -460,6 +460,8 @@ test "a new text is announced once without its words, and nothing is copied or o
 
 test "a text is copied whole, saved where files go, and can be removed" {
     let m = ready(["work"])
+    m.page = .Send
+    m.busy = true
     update(mut m, .CopyText { id: 4 })
     update(mut m, .SaveText { id: 4 })
     update(mut m, .DropText { which: "all" })
@@ -477,6 +479,12 @@ test "a text is copied whole, saved where files go, and can be removed" {
     gone.error = "that text is no longer here"
     receive(mut m, .SaveText, gone)
     assert m.toast == "that text is no longer here"
+    assert m.problem.is_empty() && m.busy
+    for about in [About.Text, .SaveText, .DropText] {
+        m.toast = ""
+        unanswered(mut m, about)
+        assert m.toast == "Samebox did not answer. Try again." && m.problem.is_empty() && m.busy
+    }
 }
 
 test "the window always asks for the words of the texts" {

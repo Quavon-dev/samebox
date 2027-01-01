@@ -478,9 +478,9 @@ priv fn offered(files: Vec<Got>) -> str {
     let (held, long) = (files.count { g => g.held }, files.count { g => g.text && !g.held })
     let parts: Vec<str> = []
     let names = [g.name.clone() for g in files if !g.text]
-    if !names.is_empty() { parts.push("${if names.len() == 1 && !names[0].contains("/") && std.text.ascii_lower_str(names[0]).contains("text") { "the file " } else { "" }}${words(names)}") }
     if held > 0 { parts.push(if held == 1 { "Text" } else { "$held texts" }) }
     if long > 0 { parts.push(if long == 1 { "a text, saved as a file" } else { "$long texts, saved as files" }) }
+    if !names.is_empty() { parts.push("${if names.len() == 1 && !names[0].contains("/") { "the file " } else { "" }}${words(names)}") }
     std.text.join(parts, " and ")
 }
 
@@ -836,10 +836,11 @@ test "a text is handed over in memory, and only what is too long becomes a file"
             (0, [empty.clone()], [], "Text.txt", "Text.txt"),
             (1_000_000, [Item { path: "$base/broken", name: "Text", size: 2 }], [], "Text", "the file Text"),
             (1_000_000, [Item { path: "$base/broken", name: "a.jpg and Text", size: 2 }], [], "a.jpg and Text", "the file a.jpg and Text"),
+            (1_000_000, [Item { path: "$base/broken", name: "\u{3a4}\u{435}xt", size: 2 }], [], "\u{3a4}\u{435}xt", "the file \u{3a4}\u{435}xt"),
             (1_000_000, [Item { size: 1_000_000, path: "$base/whole", ..over.clone() }], [long.clone()], "", "Text"),
             (1_000_000, [Item { size: 1_000_000, path: "$base/whole", ..over.clone() }, short.clone()], [long], "Text.txt", "Text and a text, saved as a file"),
             (1_000_000, [over], [], "Text.txt", "a text, saved as a file"),
-            (1_000_000, [short.clone(), Item { path: "$base/broken", name: "a.bin", size: 2 }], [said], "a.bin", "a.bin and Text"),
+            (1_000_000, [short.clone(), Item { path: "$base/broken", name: "a.bin", size: 2 }], [said], "a.bin", "Text and the file a.bin"),
             (0, [short.clone()], [], "Text.txt", "Text.txt"),
         ]
         for (room, items, words, name, what) in cases {
@@ -863,7 +864,7 @@ test "a text is handed over in memory, and only what is too long becomes a file"
 
 test "a text counts by what arrives, not by what was announced" {
     provide { std.sys.Host } {
-        for (size, body, last, fits) in [(3u64, "abc", true, true), (2, "abc", true, false), (4, "abc", true, false), (4, "abc", false, true)] {
+        for (size, body, last, fits) in [(3u64, "abc", true, true), (2, "abc", true, false), (4, "abc", true, false), (4, "abc", false, true), (2, "abc", false, false)] {
             let (g, text) = (Got { name: "Text.txt", size, done: 0, whole: false, text: true, held: true }, std.bytes.Bytes.new())
             let first: Option<()> = try { keep("/none", mut g, mut text, 0, last, body) { _ => }? }
             assert first.is_some() == fits && g.whole == (fits && last)
