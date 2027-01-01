@@ -57,10 +57,10 @@ pub fn search(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>) needs { s
 }
 
 pub fn signal(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>) needs { std.sys.Process, std.sys.Random, std.sys.Clock, std.tasks.Tasks } {
-    if !samebox.config.windows() { return }
+    if std.os.target() is .MacOs { return }
     loop {
         if (w.with_mutex { mut x => !x.closing && x.near.until > ticks() }) {
-            if !samebeam.wake.phones(20, { => w.with_mutex { mut x => !x.closing && x.near.until > ticks() } }) && (try std.tasks.sleep(std.time.seconds(60))).is_err() { return }
+            if !samebeam.wake.phones(20, { => w.with_mutex { mut x => !x.closing && x.near.until > ticks() } }) && (try std.tasks.sleep(std.time.seconds(if samebox.config.windows() { 60 } else { 5 }))).is_err() { return }
         }
         if (try std.tasks.sleep(std.time.seconds(1))).is_err() { return }
     }
