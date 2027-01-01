@@ -38,4 +38,4 @@ jobs:
           blood build --release samebox.cli.main -o dist/samebox
           blood build samebox.tools.e2e.main -o dist/e2e
           mkdir "$HOME/e2e"
-          dist/e2e "$PWD/dist/samebox" "$HOME/e2e"
+          ${{ runner.os == 'macOS' && 'sudo' || '' }} dist/e2e "$PWD/dist/samebox" "$HOME/e2e"
