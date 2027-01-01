@@ -4,7 +4,7 @@
 
 - An iPhone app that sends to and receives from Android phones and computers nearby. For now you build it yourself, see [CONTRIBUTING.md](CONTRIBUTING.md#the-iphone-app)
 - Cancelling no longer deletes files after the sending device was told that they have arrived. This could happen in the last moment with a device nearby, and after a crash with a code
-- While you look for devices nearby, Linux also calls Android phones over Bluetooth, as Windows does. They can then show up without opening Quick Share, but not every time. It needs `bluetoothctl` and is not tested yet with a real Bluetooth adapter
+- While you look for devices nearby, Linux also calls Android phones over Bluetooth, as Windows does. They can then show up without opening Quick Share, but not every time. It needs `bluetoothctl` and systemd, and is not tested yet with a real Bluetooth adapter
 
 ## 1.0.0
 
