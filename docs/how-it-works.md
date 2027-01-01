@@ -8,7 +8,7 @@ Every file is cut into pieces of 256 KB. Files above 256 MB use pieces of 1 MB, 
 
 ## Who changed what
 
-Every file carries a small counter per computer. If one version has seen everything the other has seen, it is newer and wins. If each has seen something the other has not, both were changed at once: that is a conflict. All computers then make the same choice without talking about it. One version takes the name, the other one gets `(conflict …)` in its name, and the choice syncs like any other file. Clocks are never compared, so a computer with the wrong time does no harm.
+Every file carries a small counter per computer. A computer that was restored from a backup would count again from an old number, so it starts a new counter instead; see [the help](help.md#restored-a-computer-from-a-backup) for what Samebox notices and what it cannot. If one version has seen everything the other has seen, it is newer and wins. If each has seen something the other has not, both were changed at once: that is a conflict. All computers then make the same choice without talking about it. One version takes the name, the other one gets `(conflict …)` in its name, and the choice syncs like any other file. Clocks are never compared, so a computer with the wrong time does no harm.
 
 ## Replacing a file without losing it
 
@@ -22,7 +22,7 @@ Whenever the power goes, the file is either the old or the new version, never ha
 
 The same care goes the other way: a file you just saved is made permanent before Samebox writes it down and tells the others. Otherwise a power cut could make it vanish, and it would look as if you had deleted it.
 
-There is one gap. A program that saves in the instant between the check and the rename can lose that save. Operating systems offer no way to close it completely.
+There is one gap when files are replaced. A program that saves in the instant between the check and the rename can lose that save. Operating systems offer no way to close it completely.
 
 ## Finding each other
 

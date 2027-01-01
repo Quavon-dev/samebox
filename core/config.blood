@@ -61,6 +61,8 @@ pub fn key_of(b: Saved) -> [u8; 32] {
     out
 }
 
+pub fn seen(home: str, id: str) -> str { "$home/seen-$id" }
+
 pub fn author(b: Saved) -> str { if b.era == 0 { b.device.clone() } else { "${b.device}x${b.era}" } }
 
 priv fn below(folder: str, path: str) -> bool { std.text.ascii_lower_str(slashes(path)).starts_with("${std.text.ascii_lower_str(slashes(folder))}/") }

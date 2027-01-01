@@ -76,8 +76,8 @@ priv fn boot_with(roots: Vec<str>, choices: Vec<Choice>) -> Lan needs { std.sys.
     for i in 0..roots.len() {
         let root = roots[i]
         std.sys.Fs.make_dir_all(root)?
-        let folder = samebox.store.open(root, device(root, 0))?
-        if i < choices.len() { samebox.store.leave_out(mut folder, choices[i].folders, device(root, choices[i].era))? }
+        let folder = samebox.store.open(root, device(root, if i < choices.len() { choices[i].era } else { 0 }))?
+        if i < choices.len() { samebox.store.leave_out(mut folder, choices[i].folders)? }
         let e = Engine.new(move folder)?
         on(mut e, .Changed { scope: samebox.store.Scope.all() })?
         engines.push(e)
@@ -281,7 +281,8 @@ test "ignored files stay where they are" {
 }
 
 priv fn choose(mut n: Lan, at: u64, folders: Vec<str>, era: u64) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
-    on(mut n.engines[at], .Skip { ticket: 1, folders: folders.clone(), device: device(n.roots[at], era) })?
+    n.engines[at].folder.device = device(n.roots[at], era)
+    on(mut n.engines[at], .Skip { ticket: 1, folders: folders.clone() })?
     for other in 0..n.engines.len() { cut(mut n, at, other)? }
 }
 

@@ -395,17 +395,49 @@ priv fn deliver(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: str
     e.answers = []
 }
 
+pub fn renew(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: str) -> str needs { std.sys.Fs, std.sys.Random } fails { Gone, std.os.Errno } {
+    let era: u64 = 0
+    for b in std.sys.Random.bytes(6)? { era = era * 256 + b.to_u64() }
+    let (name, trouble) = w.with_mutex { mut x =>
+        let .Some(now) = samebox.world.find(x, id) else { return ("", "this box was forgotten") }
+        let next = samebox.config.Saved { era: std.num.max(era, 1), ..now }
+        samebox.world.put(mut x, next)
+        samebox.world.save(mut x)
+        (samebox.config.author(next), x.trouble.lookup("settings") ?? "")
+    }
+    if !trouble.is_empty() { fail Gone { why: trouble } }
+    name
+}
+
+pub fn take_up(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, b: samebox.config.Saved) -> samebox.store.Folder
+    needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, samebox.store.Damaged, Gone, std.os.Errno } {
+    let home = w.with_mutex { mut x => x.facts.home.clone() }
+    let folder = samebox.store.open(b.path, samebox.config.author(b), samebox.config.seen(home, b.id))?
+    if folder.restored { folder.device = renew(w, b.id)? }
+    samebox.store.leave_out(mut folder, b.skip)?
+    if folder.restored { folder.restored = false; samebox.store.witness(mut folder)? }
+    folder
+}
+
+priv fn step_aside(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: str, mut f: samebox.store.Folder)
+    needs { std.sys.Fs, std.sys.Random } fails { Gone, std.os.Errno } {
+    if f.seen.aside >= samebox.store.MOST { return }
+    f.seen.aside += 1
+    f.device = renew(w, id)?
+    samebox.store.rest(mut f, true)
+}
+
 priv fn work(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, b: samebox.config.Saved)
-    needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, samebox.store.Damaged, Gone } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, samebox.store.Damaged, Gone, std.os.Errno } {
     let (id, root) = (b.id.clone(), b.path.clone())
     if !std.sys.Fs.exists(root)? { fail Gone { why: "$root is not there; is its drive connected?" } }
     if b.begun && !std.sys.Fs.exists("$root/${samebox.state.META}/index")? { fail Gone { why: "$root is empty or was replaced; nothing was deleted anywhere else. Forget the box and join it again to refill it" } }
     samebox.store.settle_in(root)?
     let .Some(lock) = samebox.config.own("$root/${samebox.state.META}/box")? else { fail Gone { why: "another samebox already looks after $root" } }
     defer std.sys.Fs.Lock.release(move lock)
-    let folder = samebox.store.open(root, b.device)?
-    samebox.store.leave_out(mut folder, b.skip, samebox.config.author(b))?
+    let folder = take_up(w, b)?
     let e = samebox.engine.Engine.new(move folder)?
+    let aside = false
     samebox.engine.on(mut e, .Changed { scope: samebox.store.Scope.all() })?
     w.with_mutex { mut x =>
         if samebox.world.find(x, id) is .Some(now) { if !now.begun { samebox.world.put(mut x, samebox.config.Saved { begun: true, ..now }) } }
@@ -416,7 +448,7 @@ priv fn work(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, b: samebox
     let recount = true
     let worked = std.sys.Clock.now()
     while true {
-        let (open, notes, scope, watched, keep_days) = w.with_mutex { mut x =>
+        let (open, notes, scope, watched, found) = w.with_mutex { mut x =>
             let notes: Vec<samebox.engine.Note> = []
             let scope = samebox.store.Scope { shallow: Set.new(), deep: Set.new() }
             let watched = false
@@ -429,13 +461,17 @@ priv fn work(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, b: samebox
                 l.changed = Set.new()
                 l.rescan = false
             }
-            (samebox.world.alive(x, id), notes, scope, watched, if samebox.world.find(x, id) is .Some(now) { now.keep_days } else { 0 })
+            (samebox.world.alive(x, id), notes, scope, watched, samebox.world.find(x, id))
         }
-        if !open { return }
+        if !open { break }
+        let now = found ?? b
+        let keep_days = now.keep_days
+        if e.folder.device != samebox.config.author(now) { e.folder.device = samebox.config.author(now); samebox.store.rest(mut e.folder, true) }
         for n in notes {
             samebox.engine.on(mut e, n.clone())?
             if n is .Skip { .. } { recount = true; w.with_mutex { mut x => samebox.world.part(mut x, id) } }
         }
+        if e.outrun && !aside { aside = true; step_aside(w, id, mut e.folder)? }
         let now = std.sys.Clock.now()
         if now - scanned > if watched { FULL_SCAN } else { 3 * SECOND } { let _ = scope.deep.insert(""); scanned = now }
         if !scope.shallow.is_empty() || !scope.deep.is_empty() { samebox.engine.on(mut e, .Changed { scope })?; recount = true }
@@ -449,17 +485,19 @@ priv fn work(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, b: samebox
             next_prune = now + 600 * SECOND
         }
         if moved || !notes.is_empty() { worked = now; continue }
-        if (try std.tasks.sleep(std.time.millis(if now - worked < 2 * SECOND { 10 } else { 50 }))).is_err() { return }
+        if (try std.tasks.sleep(std.time.millis(if now - worked < 2 * SECOND { 10 } else { 50 }))).is_err() { break }
     }
+    samebox.store.rest(mut e.folder, (w.with_mutex { mut x => samebox.world.find(x, id) }).is_some())
 }
 
 pub fn look_after(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: str)
-    needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let found = w.with_mutex { mut x => samebox.world.find(x, id) }
     let why = if found is .Some(b) {
         try { work(w, b)?; "" } catch {
             Gone { why } => why,
             samebox.store.Damaged { why } => why,
+            std.os.Errno { code } => "this computer gives no random numbers (error $code)",
             std.sys.IoError { path, kind } => "$path: ${kind.message()}",
         }
     } else { "" }
