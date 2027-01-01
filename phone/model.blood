@@ -104,6 +104,7 @@ pub fn share(mut m: Model) {
 priv fn seconds(m: Model) -> i64 { (m.now / 1_000_000_000).to_i64() }
 
 pub fn knocked(mut m: Model, id: u32, from: str) {
+    let from = if from.contains(":") { "" } else { from.clone() }
     let yes = samebeam.guard.admit(mut m.crowd, from, seconds(m))
     if yes { m.guests.push((id, from.clone())) }
     m.todo.push(.Greet { id, yes })
@@ -246,6 +247,17 @@ test "a stranger who was refused or hung up has to wait, and frees the place" {
     m.todo = []
     asked(mut m, ask(4))
     assert m.asks.is_empty() && m.todo == [Do.Answer { id: 4, yes: false }]
+}
+
+test "a device with many IPv6 addresses counts as one" {
+    let m = Model { now: 5_000_000_000 }
+    for id in 1..4u32 { knocked(mut m, id, "2001:db8::$id") }
+    knocked(mut m, 4, "192.0.2.1")
+    assert m.todo == [Do.Greet { id: 1, yes: true }, .Greet { id: 2, yes: true }, .Greet { id: 3, yes: false }, .Greet { id: 4, yes: true }]
+    for id in [1u32, 2, 4] { left(mut m, id) }
+    assert m.crowd.guests.is_empty()
+    for now in 6..60u64 { m.now = now * 1_000_000_000; for id in 0..50u32 { knocked(mut m, id, "2001:db8::$now:$id"); left(mut m, id) } }
+    assert m.todo.count({ d => d is .Greet { yes: true, .. } }) < 15
 }
 
 test "files on their way can be stopped without a complaint" {

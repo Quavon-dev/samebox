@@ -30,7 +30,10 @@ final class Host: NSObject {
     override private init() {
         let support = URL.applicationSupportDirectory
         try? FileManager.default.createDirectory(atPath: Self.inbox, withIntermediateDirectories: true)
-        for old in (try? FileManager.default.contentsOfDirectory(atPath: Self.temporary)) ?? [] { try? FileManager.default.removeItem(atPath: "\(Self.temporary)/\(old)") }
+        let limit = Date(timeIntervalSinceNow: Bundle.main.bundlePath.hasSuffix(".appex") ? -86400 : 0)
+        for old in (try? FileManager.default.contentsOfDirectory(at: .temporaryDirectory, includingPropertiesForKeys: [.creationDateKey])) ?? [] {
+            if let made = try? old.resourceValues(forKeys: [.creationDateKey]).creationDate, made < limit { try? FileManager.default.removeItem(at: old) }
+        }
         saved = (FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.de.quavon.samebox") ?? support).appending(path: "name")
         screen = BloodViewController(snapshotURL: saved)
         super.init()
@@ -220,10 +223,10 @@ extension Host: PHPickerViewControllerDelegate, UIDocumentPickerDelegate {
     }
 
     private nonisolated static func copy(_ file: URL) throws -> String {
-        let folder = "\(temporary)/out/\(UUID().uuidString)"
+        let folder = "\(temporary)/\(UUID().uuidString)"
         try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
         let to = "\(folder)/\(file.lastPathComponent)"
-        try FileManager.default.copyItem(atPath: file.path, toPath: to)
+        do { try FileManager.default.copyItem(atPath: file.path, toPath: to) } catch { try? FileManager.default.removeItem(atPath: folder); throw error }
         return to
     }
 

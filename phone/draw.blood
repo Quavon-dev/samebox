@@ -9,7 +9,7 @@ priv fn mix(under: ui.Color, over: ui.Color, amount: f32) -> ui.Color { ui.Color
 fn Look.of(dark: bool, veil: f32) -> Look {
     Look {
         paper: rgb(if dark { 0x0E0C0D } else { 0xF8F6F5 })
-        card: rgb(if dark { 0x1C1819 } else { 0xFFFFFF })
+        card: rgb(if dark { 0x191617 } else { 0xFFFFFF })
         line: rgb(if dark { 0x322C2E } else { 0xE4DEDD })
         ink: rgb(if dark { 0xF6F1F0 } else { 0x141112 })
         soft: rgb(if dark { 0xA69C9D } else { 0x6E6466 })

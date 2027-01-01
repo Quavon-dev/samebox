@@ -143,7 +143,7 @@ pub fn event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, now: u64, calm: 
         s.m.now = now
         if kind == CALL {
             heard(mut s.m, a, b.to_u32(), text)
-            s.surf.window.invalidate()
+            if a != 19 && a != 20 { s.surf.window.invalidate() }
         } else if kind == ui.engine.EV_COMMIT || kind == ui.engine.EV_PREEDIT {
             samebox.mobile.update(mut s.m, .Type { text: std.text.from_utf8_lossy(text) })
             s.surf.window.invalidate()

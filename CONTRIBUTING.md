@@ -12,7 +12,7 @@ blood test -k samebox.mobile. --engine native
 blood test samebox.engine -k "no version is lost" --engine native --release --seeds 0:3000
 ```
 
-Folders, test files and packages are named because Blood 0.0.28 refuses a few unused functions in its own `objc` package, which a run over everything includes.
+Folders, test files and packages are named because Blood 0.0.28 refuses a few unused functions in its own `objc` package, which a run over everything includes. On Windows, leave out `phone/` and the line with `samebox.mobile.`: the iPhone app is checked on macOS and Linux only.
 
 If you touch anything that writes files or talks to another computer, also run the real thing:
 
@@ -37,14 +37,14 @@ You need Clang, LLD, the Visual Studio Build Tools and the Windows SDK. Blood 0.
 
 ## The iPhone app
 
-The screens in `phone/` are written in Blood. Swift in `ios/` does what needs Apple's own parts: pickers, preview, sharing, Bonjour, connections and threads. Only this app needs Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen); everything else builds without them.
+The screens in `phone/` are written in Blood. Swift in `ios/` does what needs Apple's own parts: pickers, preview, sharing, Bonjour, connections and threads. Only this app needs Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen); everything else builds without them. It is built with Xcode 27, runs on iOS 17.4 or newer, and its simulator build is for Macs with Apple silicon.
 
 ```sh
 ios/project.sh
 open ios/Samebox.xcodeproj
 ```
 
-To sign it with your own team, replace `de.quavon.samebox` in `ios` with your own name first.
+To sign it with your own team, replace `de.quavon.samebox` in `ios` with your own name first. Then choose the team in Xcode under "Signing & Capabilities", for both targets, `Samebox` and `Share`. `ios/project.sh` writes the project anew, so choose it again after running that.
 
 ## The pictures
 

@@ -23,7 +23,7 @@ aggregateTargets:
         script: |
           case "$PLATFORM_NAME" in iphoneos) target=ios-arm64 ;; *) target=ios-sim-arm64 ;; esac
           cd "$SRCROOT/.." && mkdir -p "dist/$target"
-          env -i HOME="$HOME" BLOOD_PKG_CACHE="${BLOOD_PKG_CACHE:-$HOME/.cache/blood/v1/pkgs}" PATH="$HOME/.blood/bin:/usr/bin:/bin" blood build samebox.mobile.bridge --emit staticlib --target "$target" --emit-header dist/BloodApp.h -o "dist/$target/libsamebox.a"
+          env -i HOME="$HOME" BLOOD_PKG_CACHE="${BLOOD_PKG_CACHE:-$HOME/.cache/blood/v1/pkgs}" PATH="${BLOOD_BIN}:/usr/bin:/bin" blood build samebox.mobile.bridge --emit staticlib --target "$target" --emit-header dist/BloodApp.h -o "dist/$target/libsamebox.a"
 targetTemplates:
   Screens:
     platform: iOS

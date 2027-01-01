@@ -25,7 +25,8 @@ pub fn keep(home: str, from: str) needs { std.sys.Fs } fails { std.sys.IoError }
 }
 
 pub fn land(mut m: Model, id: u32, why: str, from: str) needs { std.sys.Fs } {
-    if arrived(mut m, id, why) { keep(m.home, from) catch { _ => m.note = "The files arrived but could not be saved." } } else if why.is_empty() { let _: Option<()> = try std.sys.Fs.remove_tree(from) }
+    if !arrived(mut m, id, why) && why.is_empty() { m.note = "The files had already arrived." }
+    if why.is_empty() { keep(m.home, from) catch { _ => m.note = "The files arrived but could not be saved." } }
     refresh(mut m)
 }
 
@@ -65,12 +66,13 @@ test "arrived files never replace others, and survive a restart" {
         rescue(home, inbox)
         for d in ["3", "4.part"] { assert std.sys.Fs.exists("$home/kept $d")?; std.sys.Fs.remove("$home/kept $d")? }
         let m = Model { home: home.clone(), receiving: [Ask { id: 4, sender: "a", what: "b", code: "" }] }
-        std.sys.Fs.make_dir_all("$inbox/3/cancelled")?
+        std.sys.Fs.make_dir_all("$inbox/3/late")?
         update(mut m, .Halt)
         land(mut m, 4, "", "$inbox/3")
+        assert std.sys.Fs.exists("$home/late")? && m.note == "The files had already arrived."
         assert std.sys.Fs.read_text("$home/.env")? == "old" && std.sys.Fs.read_text("$home/2 .env")? == "new"
         assert std.sys.Fs.read_text("$home/\u{fc}.jpg")? == "old" && std.sys.Fs.read_text("$home/$long")? == "old"
         assert std.sys.Fs.read_text("$home/2 trip/a")? == "new"
-        assert m.files.len() == 11 && m.files.contains("_.hidden") && !m.files.contains(".Trash") && std.sys.Fs.list(inbox)?.is_empty()
+        assert m.files.len() == 12 && m.files.contains("_.hidden") && !m.files.contains(".Trash") && std.sys.Fs.list(inbox)?.is_empty()
     }
 }
