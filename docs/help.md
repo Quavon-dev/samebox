@@ -124,6 +124,10 @@ Samebox notices this from the hidden folder in the box and from a small note in 
 
 To be safe in these cases, wait until Samebox says that everything is the same before you change files.
 
+Each time, the computer starts to count its changes under a new name. If Samebox cannot save that name because the folder with its settings is full or read-only, the box stops and says so, until saving works again.
+
+A file can carry 64 such names. That takes very many restores, or a box on a drive that two computers use in turn: each change of computer adds one name to the files you then edit. After that the file no longer syncs; all other files go on. The window and `samebox status` name it on at least one of the computers, but another one can keep an older version without a word, so look on all of them. Give the newest version a new name, then delete what is left of the old one on the other computers: they cannot be told that it is gone. Do not use the old name again in this box.
+
 If you want an old version from the backup back, copy that file into the box after everything is the same.
 
 ## Stop using a box, or Samebox

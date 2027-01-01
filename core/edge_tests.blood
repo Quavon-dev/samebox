@@ -504,14 +504,18 @@ test "a long list of files is sent in steps, each one after the last has left" {
 }
 
 test "files beyond every limit cost no memory" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
-        let n = boot(["/a"])?
-        on(mut n.engines[0], .Joined { conn: 7, device: "b", name: "b" })?
-        let crowd: Vec<samebox.state.Tick> = [samebox.state.Tick { device: "${100 + i}", count: 9 } for i in 0..64]
-        let entries: Vec<samebox.state.Entry> = [samebox.state.Entry { clock: crowd.clone(), deleted: true, ..hostile("$i") } for i in 0..10_400]
-        on(mut n.engines[0], .Index { conn: 7, entries })?
-        for _ in 0..55 { let _ = tick(mut n.engines[0], n.now)?; n.now += 1_000_000_000 }
-        assert n.engines[0].offered == 0 && n.engines[0].problems.len() == n.engines[0].folder.refused.len() + 1
+    for names in [63u64, 64] {
+        provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+            let n = boot(["/a"])?
+            if names == 63 { n.engines[0].folder.room = 0 }
+            on(mut n.engines[0], .Joined { conn: 7, device: "b", name: "b" })?
+            let crowd: Vec<samebox.state.Tick> = [samebox.state.Tick { device: "${100 + i}", count: 9 } for i in 0..names]
+            let entries: Vec<samebox.state.Entry> = [samebox.state.Entry { clock: crowd.clone(), deleted: names == 63, ..hostile("$i") } for i in 0..10_400]
+            on(mut n.engines[0], .Index { conn: 7, entries })?
+            for _ in 0..55 { let _ = tick(mut n.engines[0], n.now)?; n.now += 1_000_000_000 }
+            let refused = n.engines[0].folder.refused.len()
+            assert n.engines[0].offered == 0 && refused == (if names == 63 { 10_000 } else { 0 }) && n.engines[0].problems.len() == (if names == 63 { refused + 1 } else { NAMES })
+        }
     }
 }
 

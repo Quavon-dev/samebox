@@ -90,7 +90,7 @@ priv fn grown(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, root: str
     from
 }
 
-test "a worker notes a new name at once, and how long its journal is when it is cancelled" {
+test "a worker notes a new name at once, takes another when others know more, and notes its journal when it is cancelled" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let base = std.r#test.TempDir.with_prefix("samebox")?
         defer std.r#test.TempDir.close_quiet(move base)
@@ -112,9 +112,14 @@ test "a worker notes a new name at once, and how long its journal is when it is 
             let noted = false
             for _ in 0..500 { if samebox.store.seen(samebox.config.seen(home, "b"))? is .Some(s) { noted = s.name == name }; if noted { break }; std.sys.Clock.sleep(std.time.millis(10)) }
             assert noted
+            let ahead = samebox.state.Entry { path: "three", clock: [samebox.state.Tick { device: name.clone(), count: 9 }], chunks: [], size: 0, deleted: true, exec: false, modified: 0 }
+            w.with_mutex { mut x => samebox.world.change(mut x, "b") { mut l => l.inbox.push(.Index { conn: 1, entries: [ahead.clone()] }) } }
+            let other = name.clone()
+            for _ in 0..500 { if (w.with_mutex { mut x => samebox.world.find(x, "b") }) is .Some(now) { other = samebox.config.author(now) }; if other != name { break }; std.sys.Clock.sleep(std.time.millis(10)) }
+            assert other != name
             std.sys.Clock.sleep(std.time.millis(100))
         }
         let .Some(seen) = samebox.store.seen(samebox.config.seen(home, "b"))? else { assert false; return }
-        assert size > 0 && seen.size == std.sys.Fs.lstat(journal)?.len && seen.size == size
+        assert size > 0 && seen.size == std.sys.Fs.lstat(journal)?.len && seen.size > size
     }
 }

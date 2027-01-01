@@ -48,6 +48,7 @@ pub struct Folder {
     priv index_size: u64,
     priv broken: bool,
     priv weight: u64,
+    pub room: u64 = MAX_WEIGHT,
     pub refused: Set<str>,
     pub unreadable: Set<str>,
     pub blocked: Vec<str>,
@@ -162,7 +163,7 @@ priv fn went_back(mut f: Folder) -> bool needs { std.sys.Fs } fails { std.sys.Io
     let now = look(f)?
     let .Some(s) = old else { return !now.index.is_empty() }
     f.seen = s.clone()
-    if s.name != now.name || s.turn != now.turn || now.size < s.size || now.index.is_empty() { return true }
+    if s.name != now.name || s.turn != now.turn || now.size < s.size { return true }
     if (s.index != now.index || s.journal != now.journal) && s.other_ids < MOST { f.seen.other_ids += 1; return true }
     if s.changed != now.changed && s.other_times < MOST { f.seen.other_times += 1; return true }
     false
@@ -203,6 +204,7 @@ pub fn open(root: str, device: str, seen_at: str = "") -> Folder needs { std.sys
         replay(mut folder)?
     }
     if !seen_at.is_empty() { folder.restored = went_back(mut folder)? }
+    if folder.restored { folder.seen.name = ""; write_down(folder) }
     for e in std.sys.Fs.list(meta(root, ""))? {
         if e.name.starts_with("journal-") && e.name != "journal-${folder.turn}" { std.sys.Fs.remove(meta(root, e.name))? }
     }
@@ -635,14 +637,16 @@ pub fn refuse(mut f: Folder, path: str) -> bool {
     f.refused.contains(path)
 }
 
+pub fn too_many_names(f: Folder, remote: samebox.state.Entry) -> bool {
+    let clock = samebox.state.join(remote.clock, [samebox.state.Tick { device: f.device.clone(), count: 1 }])
+    if f.files.get_view(remote.path) is .Some(t) { clock = samebox.state.join(t.entry.clock, clock) }
+    clock.len() > samebox.state.AUTHORS
+}
+
 pub fn admit(mut f: Folder, remote: samebox.state.Entry) -> bool {
     let after = f.weight + samebox.state.weight(remote)
-    let clocks = samebox.state.join(remote.clock, [samebox.state.Tick { device: f.device.clone(), count: 1 }])
-    if f.files.lookup(remote.path) is .Some(t) {
-        after -= samebox.state.weight(t.entry)
-        clocks = samebox.state.join(t.entry.clock, clocks)
-    }
-    if after <= MAX_WEIGHT && clocks.len() <= 64 { return true }
+    if f.files.get_view(remote.path) is .Some(t) { after -= samebox.state.weight(t.entry) }
+    if after <= f.room { return true }
     let _ = refuse(mut f, remote.path)
     false
 }

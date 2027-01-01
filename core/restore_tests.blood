@@ -239,6 +239,164 @@ test "settings restored while the box is looked after do not bring an old name b
     }
 }
 
+priv fn swaps(together: bool) -> Option<str> needs { std.sys.Random } fails { std.sys.IoError, samebox.config.Bad, samebox.store.Damaged, samebox.node.Gone, std.os.Errno } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let all: [Place; 3] = [Place { root: "/a", home: "/ha" }, Place { root: "/a", home: "/hc" }, Place { root: "/b", home: "/hb" }]
+        for p in all { settle_down(p)? }
+        let n = Lan { roots: ["/a", "/b"], engines: [start(all[0])?, start(all[2])?], linked: Set.new(), now: 1_000_000_000 }
+        for i in 0..samebox.state.AUTHORS + 6 {
+            put("/a", "x.txt", "round $i")?
+            put("/a", "other $i.txt", "other $i")?
+            on(mut n.engines[0], .Changed { scope: samebox.store.Scope.all() })?
+            let _ = tick(mut n.engines[0], n.now)?
+            if together { let _ = settle(mut n)?; if !std.sys.Fs.exists("/b/other $i.txt")? { return .Some("stopped in round $i") } }
+            n = Lan { roots: n.roots, engines: [start(all[i % 2])?, start(all[2])?], linked: Set.new(), now: n.now }
+        }
+        put("/a", "new.txt", "new")?
+        let _ = settle(mut n)?
+        if text_at("/b/new.txt")? != "new" { return .Some("a new file did not arrive") }
+        if !(n.engines[0].problems.lookup("x.txt") ?? "").contains("a new name") { return .Some("nobody was told") }
+        std.sys.Fs.rename("/a/x.txt", "/a/y.txt")?
+        if !together { put("/b", "x.txt", "left over")? }
+        let _ = settle(mut n)?
+        if text_at("/b/y.txt")? != "round ${samebox.state.AUTHORS + 5}" || !std.sys.Fs.exists("/b/x.txt")? || std.sys.Fs.exists("/a/x.txt")? { return .Some("the renamed file did not arrive") }
+        if together && n.engines[0].problems.contains("x.txt") { return .Some("the message stayed after the new name") }
+        n = Lan { roots: n.roots, engines: [start(all[0])?, start(all[2])?], linked: Set.new(), now: n.now }
+        let _ = settle(mut n)?
+        if !(n.engines[0].problems.lookup("x.txt") ?? "").contains("delete what is left") { return .Some("nobody was told about the old file") }
+        std.sys.Fs.remove("/b/x.txt")?
+        let _ = settle(mut n)?
+        for e in n.engines { if e.problems.contains("x.txt") || e.left_files > 0 { return .Some("the message stayed: ${e.problems.lookup("x.txt") ?? "files left"}") } }
+        if agree(n.roots)? { .None } else { .Some("folders differ") }
+    }
+}
+
+test "a file changed under too many names stops alone, and a new name brings it back" {
+    provide { std.sys.Random.Live } { for together in [true, false] { std.test.assert_eq("outcome", swaps(together)? ?? "fine", "fine") } }
+}
+
+priv fn wear(mut e: Engine, path: str, names: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(t) = e.folder.files.lookup(path) else { assert false; return }
+    let others: Vec<samebox.state.Tick> = [samebox.state.Tick { device: "old$i", count: 1 } for i in 0..names - t.entry.clock.len()]
+    samebox.store.remember(mut e.folder, samebox.state.Entry { clock: samebox.state.join(t.entry.clock, others), ..t.entry }, t.modified, t.inode, t.private)
+    let _ = samebox.store.commit(mut e.folder)?
+}
+
+priv fn told(n: Lan, at: u64) -> bool { (n.engines[at].problems.lookup("x.txt") ?? "").contains("newest version") }
+
+test "a version that another computer cannot take is named there, and the message goes with the old file" {
+    for offline in [false, true] {
+        provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+            let n = boot(["/a", "/b"])?
+            put("/b", "x.txt", "old")?
+            let _ = settle(mut n)?
+            cut(mut n, 0, 1)?
+            put("/a", "x.txt", "newest")?
+            on(mut n.engines[0], .Changed { scope: samebox.store.Scope.all() })?
+            let _ = tick(mut n.engines[0], n.now)?
+            wear(mut n.engines[0], "x.txt", samebox.state.AUTHORS)?
+            n.engines[1].folder.device = "another"
+            let _ = settle(mut n)?
+            assert told(n, 1) && n.engines[1].left_files == 0 && text_at("/a/x.txt")? == "newest" && text_at("/b/x.txt")? == "old"
+            std.sys.Fs.rename("/a/x.txt", "/a/y.txt")?
+            let _ = settle(mut n)?
+            assert text_at("/b/y.txt")? == "newest" && told(n, 1) && !told(n, 0)
+            if offline { cut(mut n, 0, 1)? }
+            std.sys.Fs.remove("/b/x.txt")?
+            on(mut n.engines[1], .Changed { scope: samebox.store.Scope.all() })?
+            let _ = settle(mut n)?
+            for i in 0..2 { assert n.engines[i].problems.is_empty() && n.engines[i].left_files == 0 }
+            assert agree(n.roots)?
+        }
+    }
+}
+
+test "when both computers have a file with too many names, nothing stays behind once it is gone" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let n = boot(["/a", "/b"])?
+        put("/a", "x.txt", "x")?
+        std.sys.Fs.make_dir_all("/a/d")?
+        let _ = settle(mut n)?
+        for i in 0..2 { for path in ["x.txt", "d"] { wear(mut n.engines[i], path, samebox.state.AUTHORS + 1)? } }
+        cut(mut n, 0, 1)?
+        let _ = settle(mut n)?
+        assert told(n, 0) && told(n, 1)
+        for root in n.roots { std.sys.Fs.remove("$root/x.txt")? }
+        put("/a", "d/new.txt", "new")?
+        for _ in 0..2 { let _ = settle(mut n)? }
+        assert text_at("/b/d/new.txt")? == "new" && agree(n.roots)?
+        for i in 0..2 { assert n.engines[i].problems.is_empty() && n.engines[i].left_files == 0 }
+    }
+}
+
+test "a file with too many names never stays in the queue, and its message goes once nobody has it" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let n = boot(["/a"])?
+        let clock: Vec<samebox.state.Tick> = [samebox.state.Tick { device: "old$i", count: 1 } for i in 0..63]
+        let r = samebox.state.Entry { path: "x.txt", clock: clock.clone(), chunks: [samebox.store.hash("x")], size: 1, deleted: false, exec: false, modified: 0 }
+        for late in [false, true] {
+            on(mut n.engines[0], .Joined { conn: 7, device: "b", name: "b" })?
+            assert !told(n, 0)
+            on(mut n.engines[0], .Index { conn: 7, entries: [r.clone()] })?
+            if late {
+                n.engines[0].folder.device = "another"
+                let _ = samebox.store.put_chunk("/a", std.bytes.of_str("x"))?
+                on(mut n.engines[0], .Stored { conn: 7, piece: samebox.store.hash("x") })?
+                clock.push(samebox.state.Tick { device: "one more", count: 1 })
+                let queued = n.engines[0].offers.lookup("x.txt") ?? []
+                offer(mut n.engines[0], "x.txt", queued.map { o => Offer { entry: samebox.state.Entry { clock: clock.clone(), ..o.entry.clone() }, ..o.clone() } })
+            } else {
+                on(mut n.engines[0], .Index { conn: 7, entries: [samebox.state.Entry { clock: samebox.state.join(clock, [samebox.state.Tick { device: "one more", count: 1 }]), ..r.clone() }] })?
+            }
+            for _ in 0..3 { n.now += 3_000_000_000; let _ = tick(mut n.engines[0], n.now)? }
+            assert told(n, 0) && n.engines[0].left_files == 0 && n.engines[0].folder.refused.is_empty() && !std.sys.Fs.exists("/a/x.txt")?
+            on(mut n.engines[0], .Left { conn: 7 })?
+        }
+    }
+}
+
+test "the message about too many names stays while another computer still has the newest version" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let n = boot(["/a"])?
+        let names: Vec<samebox.state.Tick> = [samebox.state.Tick { device: "old$i", count: 1 } for i in 0..samebox.state.AUTHORS]
+        let newest = samebox.state.Entry { path: "x.txt", clock: names.clone(), chunks: [samebox.store.hash("x")], size: 1, deleted: false, exec: false, modified: 0 }
+        on(mut n.engines[0], .Joined { conn: 7, device: "b", name: "b" })?
+        on(mut n.engines[0], .Index { conn: 7, entries: [newest.clone()] })?
+        on(mut n.engines[0], .Joined { conn: 8, device: "c", name: "c" })?
+        assert told(n, 0)
+        on(mut n.engines[0], .Index { conn: 8, entries: [samebox.state.Entry { deleted: true, chunks: [], size: 0, ..newest.clone() }] })?
+        assert told(n, 0)
+        let _ = samebox.store.put_chunk("/a", std.bytes.of_str("old"))?
+        on(mut n.engines[0], .Index { conn: 8, entries: [samebox.state.Entry { clock: [names[0].clone()], chunks: [samebox.store.hash("old")], size: 3, ..newest }] })?
+        on(mut n.engines[0], .Stored { conn: 8, piece: samebox.store.hash("old") })?
+        for _ in 0..3 { n.now += 3_000_000_000; let _ = tick(mut n.engines[0], n.now)? }
+        assert text_at("/a/x.txt")? == "old" && told(n, 0)
+    }
+}
+
+layer NoSettings(): std.sys.Fs needs { std.sys.Fs } {
+    fn rename(from: str, to: str) fails { std.sys.IoError } { if to.ends_with("/config.json") { fail std.sys.io(.Denied, to) }; std.sys.Fs.rename(from, to)? }
+    ..
+}
+
+test "a restore is noticed again when the new name could not be saved" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live } {
+        let p = places()[0]
+        settle_down(p)?
+        let name = name_after_start(p)?
+        let old: Map<str, str> = Map.new()
+        copy_of(p.root, mut old)?
+        assert name_after_start(p)? == name
+        bring_back(p.root, old, false)?
+        let note = "${p.home}/seen-b"
+        let .Some(s) = samebox.store.seen(note)? else { assert false; return }
+        std.sys.Fs.write_durable(note, std.json.encode(samebox.store.Seen { other_ids: samebox.store.MOST, other_times: samebox.store.MOST, ..s }), .Stable)?
+        provide { NoSettings() } { assert try { let _ = start(p)?; false } catch { samebox.node.Gone { .. } => true, _ => ? } }
+        let .Some(kept) = samebox.store.seen(note)? else { assert false; return }
+        assert kept.other_ids == samebox.store.MOST && name_after_start(p)? != name
+    }
+}
+
 layer NoNotes(): std.sys.Fs needs { std.sys.Fs } {
     fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } { if to.display_safe().ends_with("/seen-b") { fail std.sys.io(.Denied, "seen") }; std.sys.Fs.rename_os(from, to)? }
     ..
@@ -282,7 +440,8 @@ test "other programs that touch the index get only a few new names" {
         assert name_after_start(p)? == name
         let index = "${p.root}/.samebox/index"
         for round in 0..samebox.store.MOST + 2 {
-            {
+            let before = std.sys.Fs.lstat(index)?.changed
+            while std.sys.Fs.lstat(index)?.changed == before {
                 let fd = std.sys.Fs.open(index, .Read)?
                 defer std.sys.Fs.close_quiet(move fd)
                 std.sys.set_file_mode(fd, 0o644)?

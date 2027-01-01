@@ -12,6 +12,7 @@ priv const NAMES: u64 = 1000
 priv const TURN_SIZE: u64 = 67_108_864
 priv const MAX_OFFERS: u64 = 400_000_000
 priv const CROWDED: str = "the rest"
+priv const WORN: str = "changed under too many names, so a file called this no longer syncs; give the newest version a new name, then delete what is left of the old one on the other computers"
 
 pub struct Give { pub piece: str, pub places: Vec<samebox.store.Place> }
 
@@ -107,10 +108,28 @@ priv fn step_for(e: Engine, r: samebox.state.Entry) -> samebox.state.Step {
     }
 }
 
+priv fn worn(entry: samebox.state.Entry) -> bool { entry.clock.len() > samebox.state.AUTHORS }
+
+priv fn say(mut e: Engine, path: str, why: str) { if e.problems.len() < NAMES { e.problems.insert(path.clone(), why.clone()) } }
+
+priv fn hush(mut e: Engine, path: str) { if (e.problems.lookup(path) ?? "") == WORN { let _ = e.problems.remove(path) } }
+
+priv fn clear(mut e: Engine, path: str) { if (e.problems.lookup(path) ?? "") != WORN { let _ = e.problems.remove(path) } }
+
+priv fn here(e: Engine, path: str) -> bool { if e.folder.files.get_view(path) is .Some(t) { !t.entry.deleted } else { false } }
+
+priv fn held_up(mut e: Engine, r: samebox.state.Entry) -> bool {
+    let spent = if e.folder.files.get_view(r.path) is .Some(t) { worn(t.entry) } else { false }
+    if !spent && (step_for(e, r) is .Keep || !samebox.store.too_many_names(e.folder, r)) { return false }
+    if here(e, r.path) || !(r.deleted || r.folder) { say(mut e, r.path, WORN) } else if r.deleted && e.peers.len() == 1 { hush(mut e, r.path) }
+    true
+}
+
 priv fn send_index(mut e: Engine, conn: u64, entries: Vec<samebox.state.Entry>) {
     let batch: Vec<samebox.state.Entry> = []
     let weight: u64 = 0
     for entry in entries {
+        if worn(entry) { continue }
         batch.push(entry.clone())
         weight += samebox.state.weight(entry)
         if weight > BATCH_WEIGHT {
@@ -128,12 +147,16 @@ priv fn go_on(mut e: Engine, conn: u64) {
     let entries: Vec<samebox.state.Entry> = []
     let weight: u64 = 0
     let at = from
+    let left_out: Vec<str> = []
     while at < all.len && weight <= BATCH_WEIGHT {
-        entries.push(all[at].entry.clone())
-        weight += samebox.state.weight(all[at].entry)
+        let entry = all[at].entry.clone()
         at += 1
+        if worn(entry) { if !entry.deleted { left_out.push(entry.path.clone()) }; continue }
+        weight += samebox.state.weight(entry)
+        entries.push(entry)
     }
     let more = at < all.len
+    for path in left_out { say(mut e, path, WORN) }
     if !entries.is_empty() { e.out.push(Out { conn, job: .Index { entries, more } }) }
     if more { e.listed.insert(conn, at); return }
     let _ = e.listed.remove(conn)
@@ -159,6 +182,7 @@ priv fn consider(mut e: Engine, conn: u64, r: samebox.state.Entry) {
         return
     }
     let offers = (e.offers.lookup(r.path) ?? []).filter { o => o.conn != conn }
+    if held_up(mut e, r) { offer(mut e, r.path, offers); return }
     match step_for(e, r) {
         .Keep => {}
         .Adopt => if samebox.store.admit(mut e.folder, r) { samebox.store.adopt(mut e.folder, r) },
@@ -210,6 +234,7 @@ pub fn on(mut e: Engine, move note: Note) needs { std.sys.Fs, std.sys.Clock } fa
         .Joined { conn, device, name } => {
             e.peers.insert(conn, Peer { device, name: name.clone(), busy: 0 })
             let _ = e.problems.remove(CROWDED)
+            if e.peers.len() == 1 { for path in e.problems.keys() { if !here(e, path) { hush(mut e, path) } } }
             e.news.push(News { kind: "connected", path: "", from: name, size: 0 })
             publish(mut e)?
             e.listed.insert(conn, 0)
@@ -279,6 +304,7 @@ priv fn tell_edits(mut e: Engine) {
 priv fn publish(mut e: Engine) needs { std.sys.Fs } fails { std.sys.IoError } {
     let changed = samebox.store.commit(mut e.folder)?
     if changed.is_empty() { return }
+    for entry in changed { if entry.deleted { hush(mut e, entry.path) } else if worn(entry) { say(mut e, entry.path, WORN) } }
     for entry in changed { hold(mut e, entry) }
     for conn in e.peers.keys() { send_index(mut e, conn, changed) }
 }
@@ -334,8 +360,9 @@ priv fn apply(mut e: Engine, offers: Vec<Offer>, now: u64) needs { std.sys.Fs, s
     let stale = false
     for i in 0..offers.len() {
         let r = offers[i].entry.clone()
+        if held_up(mut e, r) { offer(mut e, r.path, []); continue }
         if !samebox.store.admit(mut e.folder, r) {
-            if e.folder.refused.contains(r.path) { e.problems.insert(r.path.clone(), "too many files or computers") } else { e.problems.insert(CROWDED.clone(), "too many files or computers") }
+            if e.folder.refused.contains(r.path) { e.problems.insert(r.path.clone(), "too many files") } else { e.problems.insert(CROWDED.clone(), "too many files") }
             offer(mut e, r.path, [])
             continue
         }
@@ -370,7 +397,7 @@ priv fn apply(mut e: Engine, offers: Vec<Offer>, now: u64) needs { std.sys.Fs, s
         samebox.store.record(mut e.folder, r)
         let path = o.entry.path.clone()
         if r.conflict { let _ = e.folder.again.insert(samebox.state.folder_of(path)) }
-        let _ = e.problems.remove(path)
+        clear(mut e, path)
         let _ = e.later.remove(path)
         let kind = if r.conflict { "conflict" } else if o.entry.deleted { "deleted" } else { "received" }
         let from = if e.peers.lookup(o.conn) is .Some(p) { p.name.clone() } else { "" }
@@ -407,7 +434,7 @@ priv fn progress(mut e: Engine, now: u64) -> bool needs { std.sys.Fs, std.sys.Cl
         if !stuck.is_empty() { passed += 1 }
         let full = passed > 0 && (stuck.len() >= e.peers.len() || passed > PASSED || (e.offers.lookup(path) ?? []).all { o => stuck.contains(o.conn) })
         if full || batch.len() >= TURN || size >= TURN_SIZE { coming.push(path.clone()); continue }
-        let .Some(o) = best(mut e, path) else { let _ = e.later.remove(path); let _ = e.problems.remove(path); continue }
+        let .Some(o) = best(mut e, path) else { let _ = e.later.remove(path); clear(mut e, path); continue }
         if o.entry.deleted { e.going.push(path.clone()); continue }
         if e.folder.refused.contains(path) { for h in o.entry.chunks { drop_piece(mut e, h) }; offer(mut e, path, []); continue }
         if !wait_over(e, path, now) || (o.entry.folder && leaving.contains(path)) { coming.push(path.clone()); continue }
