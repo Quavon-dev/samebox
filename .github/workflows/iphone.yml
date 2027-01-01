@@ -2,7 +2,9 @@ name: iphone
 on:
   push:
     branches: [main]
+    paths: &app [phone/**, beam/**, ios/**, package.lock, workspace.blood, .github/blood.sh, .github/workflows/iphone.yml]
   pull_request:
+    paths: *app
 permissions:
   contents: read
 concurrency:
