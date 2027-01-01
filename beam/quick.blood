@@ -461,7 +461,8 @@ pub fn receive(fd: std.os.Fd, to: str, ask: (str, str, str, u64) -> bool, went: 
         let part = "$to.part"
         std.sys.Fs.create_dir(part)?
         errdefer { let _: Option<()> = try std.sys.Fs.remove_tree(part) }
-        let names = take(fd, out, move talk, move files, part, went, mark)?
+        let names = take(fd, out, move talk, move files, part, { at => went(std.num.min(at, 99)) }, mark)?
+        if !went(100) { fail Broken { why: "cancelled" } }
         let home = if (try std.sys.Fs.rename(part, to)).is_ok() { to.clone() } else { part.clone() }
         let _: Option<()> = try tell(fd, out, offline(6, 7, []))
         farewell(fd)
@@ -624,11 +625,11 @@ test "files go from one side to the other, and nothing stays when the person say
         if !(std.os.target() is .Windows) { std.sys.Fs.write_atomic("$base/trip/Icon\r", [])?; let odd: Option<Vec<Item>> = try samebeam.quick.items(["$base/trip/Icon\r"], { _ => false }); assert odd is .None }
         if std.os.target() is .Windows { std.sys.Fs.write_atomic("$base/direct", big)? } else { std.sys.Fs.symlink("$base/a", "$base/direct")? }
         for i in samebeam.quick.items(["$base/trip", "$base/direct"], { n => n == "none" })? { items.push(i.clone()) }
-        for (case, end) in [("good", ""), ("refused", "refused"), ("stuck", "the other side cancelled"), ("unsure", "the code was not confirmed"), ("stopped", "cancelled"), ("left", "the other side cancelled"), ("early", "the other side cancelled"), ("unreadable", base.clone()), ("blocked", "")] {
+        for (case, end) in [("good", ""), ("refused", "refused"), ("stuck", "the other side cancelled"), ("unsure", "the code was not confirmed"), ("stopped", "cancelled"), ("left", "the other side cancelled"), ("early", "the other side cancelled"), ("empty", "the other side cancelled"), ("unreadable", base.clone()), ("blocked", "")] {
             let (to, good) = ("$base/$case", case == "good")
             let marks = std.sync.Mutex.new(Vec<u64>.new())
             defer { let _ = std.sync.Mutex.into_inner(move marks) }
-            let sending: Vec<Item> = if case == "unreadable" { [Item { path: base.clone(), name: "a", size: 1 }, Item { path: base.clone(), name: "b", size: 1 }] } else if case == "early" { [Item { path: "$base/huge", name: "a", size: 60_000_000 }] } else { items.clone() }
+            let sending: Vec<Item> = if case == "unreadable" { [Item { path: base.clone(), name: "a", size: 1 }, Item { path: base.clone(), name: "b", size: 1 }] } else if case == "early" { [Item { path: "$base/huge", name: "a", size: 60_000_000 }] } else if case == "empty" { [items[1].clone()] } else { items.clone() }
             let door = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
             defer std.sys.Net.close_quiet(move door)
             let port = std.sys.Net.local_port(door)?
@@ -645,7 +646,7 @@ test "files go from one side to the other, and nothing stays when the person say
                 let got: Option<Vec<str>> = try {
                     let fd = std.sys.Net.accept(door)?
                     defer std.sys.Net.close_quiet(move fd)
-                    receive(fd, to, { who, what, code, size => (size == 2 || size > 2 * big.len()) && case != "refused" && who == "Me" && what == (if case == "unreadable" { "2 files" } else if case == "early" { "a" } else { "4 files" }) && code.len() == 4 }, { at => std.sync.Mutex.with(marks) { mut m => m.push(at) }; if case == "blocked" && at == 100 { let _: Option<()> = try std.sys.Fs.make_dir_all("$to/own") }; case != "early" && (case != "left" || at < 50) }) { _ => }?
+                    receive(fd, to, { who, what, code, size => (size == 2 || size > 2 * big.len() || case == "empty") && case != "refused" && who == "Me" && what == (if case == "unreadable" { "2 files" } else if case == "early" { "a" } else if case == "empty" { "ü.png" } else { "4 files" }) && code.len() == 4 }, { at => std.sync.Mutex.with(marks) { mut m => m.push(at) }; if case == "blocked" && at == 100 { let _: Option<()> = try std.sys.Fs.make_dir_all("$to/own") }; case != "early" && case != "empty" && (case != "left" || at < 50) }) { _ => }?
                 }
                 let sent = guest.join_ok()
                 let seen = std.sync.Mutex.with(marks) { mut m => m.clone() }

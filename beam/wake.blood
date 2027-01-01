@@ -28,7 +28,7 @@ fn script(data: str, seconds: i64) -> str {
 
 fn linux(data: str, seconds: i64) -> str {
     let bytes = std.text.join([data[i * 2..i * 2 + 2].clone() for i in 2..data.len() / 2], " 0x")
-    "command -v bluetoothctl >/dev/null && ls -d /sys/class/bluetooth/hci* >/dev/null 2>&1 || exit 9; { printf 'agent off\\nmenu advertise\\nclear\\nservice 0xfe2c 0x$bytes\\nback\\nadvertise broadcast\\n'; sleep $seconds; printf 'advertise off\\nquit\\n'; } | XDG_CACHE_HOME=/dev/null bluetoothctl >/dev/null 2>&1"
+    "command -v bluetoothctl >/dev/null && ls -d /sys/class/bluetooth/hci* >/dev/null 2>&1 || exit 9; { sleep 1; printf 'agent off\\nmenu advertise\\nservice 0xfe2c 0x$bytes\\nback\\nadvertise broadcast\\n'; sleep $seconds; printf 'advertise off\\nquit\\n'; } | XDG_CACHE_HOME=/dev/null timeout --foreground ${seconds + 10} bluetoothctl >/dev/null 2>&1"
 }
 
 pub fn phones(seconds: i64, going: () -> bool) -> bool needs { std.sys.Process, std.sys.Random, std.sys.Clock, std.tasks.Tasks } {
@@ -44,5 +44,5 @@ test "the signal is the one that Android listens for" {
     let data = signal(Vec.filled(10, 7u8))
     assert data == "2cfefc128e0142000000000000000000${"07".repeat(10)}"
     assert script(data, 20).contains("$$h='$data';") && script(data, 20).contains(";Start-Sleep 20;$$p.Stop()")
-    assert linux(data, 20).contains("service 0xfe2c 0xfc 0x12 0x8e 0x01 0x42 0x00 ") && linux(data, 20).contains(" 0x07\\nback") && linux(data, 20).contains("sleep 20;") && linux(data, 20).ends_with(" bluetoothctl >/dev/null 2>&1")
+    assert linux(data, 20).contains("service 0xfe2c 0xfc 0x12 0x8e 0x01 0x42 0x00 ") && linux(data, 20).contains(" 0x07\\nback") && linux(data, 20).contains("sleep 20;") && linux(data, 20).ends_with(" timeout --foreground 30 bluetoothctl >/dev/null 2>&1")
 }

@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- While you look for devices nearby, Linux also calls Android phones over Bluetooth, as Windows does. They can then show up without opening Quick Share, but not every time. It needs `bluetoothctl`
+- An iPhone app that sends to and receives from Android phones and computers nearby. For now you build it yourself, see [CONTRIBUTING.md](CONTRIBUTING.md#the-iphone-app)
+- Cancelling no longer deletes files after the sending device was told that they have arrived. This could happen in the last moment with a device nearby, and after a crash with a code
+- While you look for devices nearby, Linux also calls Android phones over Bluetooth, as Windows does. They can then show up without opening Quick Share, but not every time. It needs `bluetoothctl` and is not tested yet with a real Bluetooth adapter
 
 ## 1.0.0
 
@@ -18,7 +20,7 @@ The first release.
 - An optional notice about new versions, off until you switch it on
 - Pause, speed limits, ignore rules, addresses outside your network, starting with the computer
 - Send files or folders once to another computer on your network without sharing a box: choose "Send or receive" in the app, or use `samebox send` and `samebox get`. On a Mac the app also hands files to AirDrop
-- Two Macs can send to each other over Wi-Fi without a shared network, router or internet
+- Two Macs next to each other are meant to reach each other over Wi-Fi without a shared network. This is not tested between two real Macs yet
 - Send files to a phone and get photos from it by scanning a QR code; the phone needs no app. In a terminal: `samebox phone`
 - Send to Android phones with Quick Share and to other computers nearby without a code: choose them under "Nearby". A computer appears there, and can receive, once "Let devices nearby send to this computer" is switched on; you are asked each time. In a terminal: `samebox nearby`, `samebox give` and `samebox accept`
 - Choosing a synced folder for what you receive is possible; Samebox tells you that it then goes to your other computers too

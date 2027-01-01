@@ -557,9 +557,9 @@ priv fn collect(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std
     }
     build(staging, whole) catch { std.sys.IoError { path, kind } => fail disk(path, kind), _ => ? }
     begin_placing(w, e.id, whole)?
+    std.sys.Fs.write_atomic("$staging/given", "") catch { std.sys.IoError { path, kind } => fail disk(path, kind) }
     say(fd, mut k, 'F', "")?
     if hear(w, e.id, 0, fd, mut k, SMALL)?[0] != 'A' { fail bad() }
-    let _ = try std.sys.Fs.write_atomic("$staging/given", "")
 }
 
 priv fn reach(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, way: Way) -> std.os.Fd needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout } {

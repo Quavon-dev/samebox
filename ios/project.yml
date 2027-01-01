@@ -1,0 +1,88 @@
+name: Samebox
+options:
+  bundleIdPrefix: de.quavon
+  deploymentTarget:
+    iOS: "17.4"
+settings:
+  SWIFT_VERSION: "5.0"
+  MARKETING_VERSION: "0.1.0"
+  CURRENT_PROJECT_VERSION: "1"
+  TARGETED_DEVICE_FAMILY: "1,2"
+  ENABLE_USER_SCRIPT_SANDBOXING: NO
+  EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
+  CODE_SIGN_ENTITLEMENTS: App/Samebox.entitlements
+  SWIFT_OBJC_BRIDGING_HEADER: App/Blood.h
+  HEADER_SEARCH_PATHS: ["../dist", "${BLOOD_UI}", "${BLOOD_UI}/ios"]
+  LIBRARY_SEARCH_PATHS[sdk=iphoneos*]: ../dist/ios-arm64
+  LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]: ../dist/ios-sim-arm64
+aggregateTargets:
+  Library:
+    buildScripts:
+      - name: Build the Blood library
+        basedOnDependencyAnalysis: false
+        script: |
+          case "$PLATFORM_NAME" in iphoneos) target=ios-arm64 ;; *) target=ios-sim-arm64 ;; esac
+          cd "$SRCROOT/.." && mkdir -p "dist/$target"
+          env -i HOME="$HOME" BLOOD_PKG_CACHE="${BLOOD_PKG_CACHE:-$HOME/.cache/blood/v1/pkgs}" PATH="${BLOOD_BIN}:/usr/bin:/bin" blood build samebox.mobile.bridge --emit staticlib --target "$target" --emit-header dist/BloodApp.h -o "dist/$target/libsamebox.a"
+targetTemplates:
+  Screens:
+    platform: iOS
+    sources:
+      - App/Host.swift
+      - App/Network.swift
+      - path: ${BLOOD_UI}/ios/BloodViewController.m
+      - path: ${BLOOD_UI}/mac/metal_mac.m
+        compilerFlags: [-fobjc-arc, -std=c23]
+    settings:
+      OTHER_LDFLAGS: -lsamebox
+    dependencies:
+      - target: Library
+targets:
+  Samebox:
+    templates: [Screens]
+    type: application
+    sources:
+      - App/App.swift
+      - App/Assets.xcassets
+    settings:
+      ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+      PRODUCT_BUNDLE_IDENTIFIER: de.quavon.samebox
+    dependencies:
+      - target: Share
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Samebox
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        NSLocalNetworkUsageDescription: &network Samebox sends files to devices near you and receives files from them over your Wi-Fi.
+        NSPhotoLibraryAddUsageDescription: Samebox saves a received picture or video to your photos when you choose "Save".
+        NSBonjourServices: &services [_FC9F5ED42C8A._tcp]
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+  Share:
+    templates: [Screens]
+    type: app-extension
+    sources:
+      - Share
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: de.quavon.samebox.share
+    info:
+      path: Share.plist
+      properties:
+        CFBundleDisplayName: Samebox
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSLocalNetworkUsageDescription: *network
+        NSBonjourServices: *services
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: Share
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsImageWithMaxCount: 100
+              NSExtensionActivationSupportsMovieWithMaxCount: 100
+              NSExtensionActivationSupportsFileWithMaxCount: 100

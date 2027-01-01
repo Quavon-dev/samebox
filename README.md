@@ -57,8 +57,8 @@ The computers find each other by themselves. The code works once and expires aft
 Not everything belongs in a shared folder. Choose *Send or receive*:
 
 - **An Android phone** with Quick Share appears under *Nearby*. If it is missing, open Quick Share on it. Computers with Samebox appear too, once *Let devices nearby send to this computer* is switched on there. Switch it on here to receive. Nothing arrives before you say yes.
-- **An iPhone, or any other phone,** scans a QR code. On the same Wi-Fi, it opens a small page in the browser, for both directions. From a Mac you can also send with AirDrop.
-- **Any computer with Samebox** gets it with a code that works once. Two Macs close together do not even need a network.
+- **An iPhone, or any other phone,** scans a QR code. On the same Wi-Fi, it opens a small page in the browser, for both directions. From a Mac you can also send with AirDrop. There is an iPhone app too, which appears under *Nearby* like any other device; for now you [build it yourself](CONTRIBUTING.md#the-iphone-app).
+- **Any computer with Samebox** gets it with a code that works once.
 
 The files go straight from one device to the other, encrypted. With *Nearby*, compare the four digits on both devices. Use the QR code only on a network you trust; [SECURITY.md](SECURITY.md) says why. [How to use all of it](docs/help.md#send-something-once).
 
@@ -115,7 +115,7 @@ The files go straight from one device to the other, encrypted. With *Nearby*, co
 | 7 bytes changed in that file | 3 to 6 s, most of it reading the file again |
 | 10,000 small files | 20 s, each one safely on disk |
 
-Measured with both sides on one Apple silicon Mac, so this is what Samebox can do and your network decides the rest. Run it yourself with [`tools/bench.blood`](tools/bench.blood).
+Measured with both sides on one Apple silicon Mac, so this is what Samebox can do; your network and your disks decide the rest. On a nearly full disk it was much slower. Run it yourself with [`tools/bench.blood`](tools/bench.blood).
 
 ## Can I trust it with my files?
 
@@ -169,7 +169,7 @@ $ samebox phone                    # from a phone, into Downloads
 
 ## Why is it written in Blood?
 
-Because a sync program is mostly things going wrong at the wrong moment, and Blood makes those testable. Files, clocks, networks and randomness are passed in, so the test can swap the disk for one that loses power whenever it likes, and run the same history again from its number. The window, the service, the terminal command, the tests, the benchmark and the program that draws the animation at the top are all Blood. The one exception is the page a phone opens, because browsers only speak their own languages. [How it works](docs/how-it-works.md) goes through it.
+Because a sync program is mostly things going wrong at the wrong moment, and Blood makes those testable. Files, clocks, networks and randomness are passed in, so the test can swap the disk for one that loses power whenever it likes, and run the same history again from its number. The window, the service, the terminal command, the tests, the benchmark and the program that draws the animation at the top are all Blood. There are two exceptions: the page a phone opens, because browsers only speak their own languages, and the parts of the iPhone app that only Apple's own tools can reach, which are in Swift. [How it works](docs/how-it-works.md) goes through it.
 
 ## Build it
 
