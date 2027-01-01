@@ -145,3 +145,14 @@ test "when only a part could be put in place, the message says so" {
         assert samebox.parcel.rescue("${t.path()}/note", "${t.path()}/unplugged/in", 2, "full").why == "the files arrived and are in ${t.path()}/unplugged/in. Move them within an hour$check. The reason: full"
     }
 }
+
+test "once everything has arrived, a cancel comes too late" {
+    for (part, late) in [(99u64, false), (100, true)] {
+        let x = world()
+        x.transfers.insert(1, samebox.control.Transfer { id: 1, sending: false, state: "moving", name: "a", bytes: 200 })
+        let w = std.sync.Shared.new_mutex<samebox.world.World>(move x)
+        defer std.sync.Shared.release_mutex(move w)
+        assert came(w, 1, part) && w.with_mutex({ mut y => samebox.parcel.cancel(mut y, 1) }) != late
+        assert came(w, 1, 100) == late
+    }
+}
