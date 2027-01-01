@@ -581,6 +581,48 @@ priv fn nearby(d: samebox.tools.rig.Computer, e: samebox.tools.rig.Computer)
 
 priv fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("- $line\n") }
 
+priv fn looking(host: samebox.tools.rig.Computer, guest: samebox.tools.rig.Computer, old: bool)
+    needs { std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+    fails { std.sys.IoError, std.os.Errno, samebox.tools.rig.Broken } {
+    say("looking into a box copies nothing and changes nothing")
+    let into = "${guest.root}/Downloads"
+    fill(host.folder())?
+    write(host.file("zeros.bin"), Vec.filled<u8>(5_000_000, 0u8))?
+    let code = samebox.tools.rig.code_in(host.say(["share", host.folder()])?)?
+    let before = samebox.tools.rig.tree(host.folder())?
+    let seen = guest.look(code, host.address())?
+    check(seen.contains("many/") && seen.contains("photo.raw") && seen.contains("on "), "the list is wrong: $seen")?
+    check(!std.sys.Fs.exists(guest.folder())?, "looking made a folder")?
+    let b = host.box()?
+    check(b.state == (if old { "same" } else { "alone" }) && (old || (b.lookers.len() == 1 && b.computers.is_empty())), "the host says ${b.state} about somebody who only looks")?
+    check(guest.say(["look", "Box", "many/folder 1/"])?.contains("file 1.txt"), "a folder is not listed")?
+    check(guest.say(["look", "Box", "--find", "漢字"])?.contains("Grüße/naïve 漢字 🎁.txt"), "a file was not found by name")?
+
+    say("one file, one folder and a file of zeros are fetched, and a second copy replaces nothing")
+    for name in ["photo.raw", "photo.raw", "zeros.bin", "run.sh", "empty", "many/"] { let _ = guest.say(["fetch", "Box", name.clone(), into.clone()])? }
+    for name in ["photo.raw", "zeros.bin", "run.sh", "empty"] { check(std.sys.Fs.read("$into/$name")? == std.sys.Fs.read(host.file(name))?, "$name arrived damaged")? }
+    check(std.sys.Fs.read("$into/photo 2.raw")? == std.sys.Fs.read(host.file("photo.raw"))?, "the second copy is wrong")?
+    check(samebox.tools.rig.tree("$into/many")? == samebox.tools.rig.tree(host.file("many"))?, "the folder is not the same")?
+    check(samebox.config.windows() || std.sys.Fs.lstat("$into/run.sh")?.mode & 0o100 != 0, "the program can no longer be run")?
+    check(!names(into)?.any { n => n.starts_with(".samebox") }, "something was left behind")?
+    guest.refuses(["look", "Box", "not there"], "no folder called not there")?
+    guest.refuses(["look", "Box", "--find", ""], "say what to look for")?
+    guest.refuses(["fetch", "Box", "not there", into.clone()], "there is no not there")?
+    guest.refuses(["fetch", "Box", "../photo.raw", into.clone()], "not the name of something")?
+
+    say("the list follows changes, and the box on the other computer stays as it was")
+    check(samebox.tools.rig.tree(host.folder())? == before, "looking changed the box")?
+    write(host.file("fresh.txt"), "just written")?
+    std.sys.Fs.remove(host.file("photo.raw"))?
+    let now = ""
+    for _ in 0..50 { now = guest.say(["look", "Box"])?; if now.contains("fresh.txt") && !now.contains("photo.raw") { break }; std.sys.Clock.sleep(std.time.millis(100)) }
+    check(now.contains("fresh.txt") && !now.contains("photo.raw"), "the list stayed old: $now")?
+    let _ = host.say(["stop"])?
+    guest.refuses(["look", "Box"], "no computer with this box is on right now")?
+    let _ = guest.say(["forget", "Box"])?
+    guest.refuses(["look", "Box"], "you do not look into a box called Box")?
+}
+
 priv fn kill(c: samebox.tools.rig.Computer) needs { std.sys.Process } fails { std.sys.IoError, samebox.tools.rig.Broken } {
     let said = c.say(["doctor"])?
     let at = std.text.find(said, "running as process ") ?? { fail samebox.tools.rig.Broken { why: "no process in: $said" } }
@@ -592,15 +634,17 @@ priv fn kill(c: samebox.tools.rig.Computer) needs { std.sys.Process } fails { st
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let args = std.os.args()
-        if args.len() < 2 { std.sys.Stdio.eprintln("usage: e2e PROGRAM EMPTY-FOLDER [quick]"); return 2 }
+        if args.len() < 2 { std.sys.Stdio.eprintln("usage: e2e PROGRAM EMPTY-FOLDER [quick | OLD-PROGRAM]"); return 2 }
+        let old = args.len() > 2 && args[2] != "quick"
         let all = [
             samebox.tools.rig.Computer.new(args[0], args[1], "a", 47520), samebox.tools.rig.Computer.new(args[0], args[1], "b", 47620),
             samebox.tools.rig.Computer.new(args[0], args[1], "c", 47720), samebox.tools.rig.Computer.new(args[0], args[1], "d", 47820),
             samebox.tools.rig.Computer.new(args[0], args[1], "e", 47920).near(47821),
+            samebox.tools.rig.Computer.new(if old { args[2] } else { args[0] }, args[1], "f", 48020), samebox.tools.rig.Computer.new(args[0], args[1], "g", 48120),
         ]
         let why = ""
-        for part in 0..2u64 {
-            let wrong = try { for c in all { std.sys.Fs.make_dir_all(c.root)? }; if part == 0 { meet(all[3], all[4])?; hand_over(all[4], all[3], all[0])?; by_phone(all[3])?; nearby(all[3], all[4])? } else if args.len() == 2 { play(all[0], all[1], all[2])? }; "" } catch {
+        for part in 0..3u64 {
+            let wrong = try { for c in all { std.sys.Fs.make_dir_all(c.root)? }; if part == 2 { looking(all[5], all[6], old && args[2] != args[0])? } else if old { } else if part == 0 { meet(all[3], all[4])?; hand_over(all[4], all[3], all[0])?; by_phone(all[3])?; nearby(all[3], all[4])? } else if args.len() == 2 { play(all[0], all[1], all[2])? }; "" } catch {
                 samebox.tools.rig.Broken { why } => why,
                 std.sys.IoError { path, kind } => "$path: ${kind.message()}",
                 std.os.Errno { .. } => "no random numbers",

@@ -166,6 +166,13 @@ $ samebox phone                    # from a phone, into Downloads
 $ samebox phone --text             # text from a phone
 ```
 
+Or look into a box without copying it:
+
+```console
+$ samebox look new                 # then type the pairing code
+$ samebox fetch Work Photos/2026   # into Downloads
+```
+
 `samebox help` lists the rest. On a server or NAS, use the terminal alone or [the container](docs/help.md#a-computer-that-is-always-on).
 
 ## Why is it written in Blood?

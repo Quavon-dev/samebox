@@ -61,11 +61,11 @@ pub fn locate(address: str) -> Vec<std.sys.SocketAddr> needs { std.sys.Dns } {
     out ?? []
 }
 
-pub fn introduce(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std.os.Fd, mut k: samebox.session.Keys) -> Hello
+pub fn introduce(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std.os.Fd, mut k: samebox.session.Keys, looks: bool = false) -> Hello
     needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout, samebox.session.Refused } {
-    let addresses = locals()
+    let addresses = if looks { [] } else { locals() }
     let mine = w.with_mutex { mut x =>
-        Hello { instance: x.instance.clone(), device: x.config.device.clone(), name: x.config.name.clone(), port: x.port.to_u64(), addresses, version: samebox.control.VERSION.clone() }
+        Hello { instance: x.instance.clone(), device: x.config.device.clone(), name: x.config.name.clone(), port: x.port.to_u64(), addresses, version: samebox.control.VERSION.clone(), looks }
     }
     greet(fd, mut k, mine)?
 }
@@ -207,7 +207,7 @@ priv fn listen_on(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: s
     }
 }
 
-priv fn reason(e: std.sys.IoError) -> str { if e.kind is .UnexpectedEof { "" } else { "${e.path} ${e.kind.message()}".trim() } }
+pub fn reason(e: std.sys.IoError) -> str { if e.kind is .UnexpectedEof { "" } else { "${e.path} ${e.kind.message()}".trim() } }
 
 priv fn hear(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std.os.Fd, from: samebox.session.Lane, conn: u64, id: str, root: str) -> str
     needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
@@ -311,19 +311,19 @@ priv fn give(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std.os
     let .Some(b) = gift else { fail samebox.session.Refused { why: "that pairing code was already used" } }
     samebox.session.send(fd, mut k.send, 'P', std.json.encode(Gift { key: b.key.clone(), name: b.name.clone() }), 0)?
     let address = reach(h, "")
-    w.with_mutex { mut x => samebox.world.acquaint(mut x, id, samebox.config.Known { device: h.device.clone(), name: h.name.clone(), address, seen: now }) }
+    if !h.looks { w.with_mutex { mut x => samebox.world.acquaint(mut x, id, samebox.config.Known { device: h.device.clone(), name: h.name.clone(), address, seen: now }) } }
     let _ = samebox.session.recv(fd, mut k.recv)?
 }
 
 pub struct Taken { pub key: str, pub name: str, pub host: samebox.config.Known }
 
-pub fn take(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, at: std.sys.SocketAddr, key: [u8; 32]) -> Taken
+pub fn take(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, at: std.sys.SocketAddr, key: [u8; 32], looks: bool) -> Taken
     needs { std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.tasks.Tasks }
     fails { std.sys.IoError, std.tasks.Timeout, std.os.Errno, samebox.session.Refused } {
     let fd = std.sys.Net.connect(at, .Some(std.os.Timespec { sec: 5, nsec: 0 }))?
     defer std.sys.Net.close_quiet(move fd)
     let k = with_timeout(std.time.seconds(DOORSTEP)) { samebox.session.call(fd, key)? }
-    let h = introduce(w, fd, mut k)?
+    let h = introduce(w, fd, mut k, looks)?
     if h.instance == (w.with_mutex { mut x => x.instance.clone() }) { fail samebox.session.Refused { why: "that code was made on this computer; type it on the other one" } }
     let gift = try { std.json.decode<Gift>(text_of(samebox.session.recv(fd, mut k.recv)?, 'P')?)? } catch { std.json.Bad { .. } => fail bad(), _ => ? }
     if gift.key.len() != 64 || !std.enc.is_lower_hex(gift.key) { fail bad() }
@@ -333,12 +333,17 @@ pub fn take(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, at: std.sys
 
 pub fn dial(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, t: Target)
     needs { std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    if (w.with_mutex { mut x => samebox.shelf.find(x, t.box) }) is .Some(looked) { samebox.shelf.visit(w, looked, t.address); return }
     let .Some(b) = w.with_mutex { mut x => if samebox.world.alive(x, t.box) { samebox.world.find(x, t.box) } else { Option<samebox.config.Saved>.None } } else { return }
+    let line = w.with_mutex { mut x => samebox.world.line(mut x, t.box, t.address, samebox.world.TRIES) }
+    if line == 0 { return }
+    defer w.with_mutex { mut x => let _ = x.lines.remove(line) }
     for at in locate(t.address) {
         let device: Option<str> = try {
             let fd = std.sys.Net.connect(at, .Some(std.os.Timespec { sec: 5, nsec: 0 }))?
             defer std.sys.Net.close_quiet(move fd)
             let k = with_timeout(std.time.seconds(DOORSTEP)) { samebox.session.call(fd, samebox.config.key_of(b))? }
+            w.with_mutex { mut x => let _ = x.lines.remove(line) }
             linked(w, fd, mut k, t.box, t.address)?
         }
         let .Some(who) = device else { continue }

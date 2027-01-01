@@ -539,7 +539,7 @@ priv fn kept(staging: str) -> Vec<Item> needs { std.sys.Fs } {
     if acceptable(items) { items } else { [] }
 }
 
-priv fn begin_placing(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64, items: Vec<Item>) fails { Stop } {
+fn begin_placing(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64, items: Vec<Item>) fails { Stop } {
     let (files, bytes) = weigh(items)
     if !(update(w, id) { mut t => t.state = "placing"; t.name = title(items); t.files = files; t.bytes = bytes; t.moved = bytes }) { fail Stop { why: "cancelled" } }
 }

@@ -1,0 +1,322 @@
+namespace samebox.shelf
+
+priv const SECOND: u64 = 1_000_000_000
+priv const INTEREST: u64 = 30_000_000_000
+priv const AHEAD: u64 = 8
+priv const PATIENCE: u64 = 300_000_000_000
+priv const IMPATIENCE: u64 = 60_000_000_000
+priv const LINES: u64 = 8
+priv const RETURN: u64 = 6_000_000_000
+priv const ENTRIES: u64 = 100_000
+pub const PAGE: u64 = 500
+
+pub struct View { pub until: u64, pub catalog: samebox.look.Catalog = samebox.look.Catalog.new() }
+
+pub struct Guest {
+    pub box: str,
+    pub device: str,
+    pub name: str,
+    pub instance: str,
+    pub address: str,
+    pub ready: bool = false,
+    pub wish: Vec<str> = [],
+    pub due: Set<str> = Set.new(),
+    pub got: Map<str, Vec<u8>> = Map.new(),
+    pub answers: u64 = 0,
+}
+
+pub struct Order { pub id: u64, pub box: str, pub path: str, pub into: str }
+
+pub fn find(x: samebox.world.World, id: str) -> Option<samebox.config.Saved> {
+    for b in x.config.looks { if b.id == id { return .Some(b.clone()) } }
+    .None
+}
+
+pub fn care(mut x: samebox.world.World, id: str, now: u64) {
+    if find(x, id) is .None { return }
+    let until = now + INTEREST
+    if !x.views.contains(id) { x.views.insert(id.clone(), View { until }) }
+    if x.views.index_of_opt(id) is .Some(at) { x.views.with_value_mut(at) { mut v => { v.until = until } } }
+}
+
+fn alter(mut x: samebox.world.World, conn: u64, f: |mut Guest| -> ()) { if x.guests.index_of_opt(conn) is .Some(at) { x.guests.with_value_mut(at, f) } }
+
+fn shelve(mut x: samebox.world.World, id: str, f: |mut samebox.look.Catalog| -> ()) { if x.views.index_of_opt(id) is .Some(at) { x.views.with_value_mut(at) { mut v => f(mut v.catalog) } } }
+
+priv fn about(b: samebox.config.Saved) -> str { "looking into ${b.name}" }
+
+pub fn leave(mut x: samebox.world.World, id: str) {
+    if find(x, id) is .Some(b) { let _ = x.trouble.remove(about(b)) }
+    let _ = x.views.remove(id)
+    for conn in x.guests.keys() { if x.guests.get_view(conn) is .Some(g) && g.box == id { let _ = x.guests.remove(conn) } }
+}
+
+pub fn expire(mut x: samebox.world.World, now: u64) {
+    for id in x.views.keys() { if (if x.views.get_view(id) is .Some(v) { v.until <= now } else { false }) { leave(mut x, id) } }
+}
+
+pub fn met(x: samebox.world.World, id: str, address: str, device: str) -> bool {
+    x.guests.values_view().any { g => g.box == id && (g.address == address || (!device.is_empty() && g.device == device)) }
+}
+
+priv fn seat(mut x: samebox.world.World, id: str, address: str, device: str, name: str, instance: str, seen: i64) -> u64 {
+    if !x.views.contains(id) || instance == x.instance { return 0 }
+    for old in x.guests.keys() { if x.guests.get_view(old) is .Some(g) && g.box == id && g.device == device { let _ = x.guests.remove(old); shelve(mut x, id) { mut c => samebox.look.gone(mut c, old) } } }
+    let name_of_try = "$id $address"
+    let t = x.tries.lookup(name_of_try) ?? samebox.world.Try { next: 0, wait: SECOND, device: "" }
+    x.tries.insert(name_of_try, samebox.world.Try { device: device.clone(), ..t })
+    let conn = samebox.world.next_id(mut x)
+    x.guests.insert(conn, Guest { box: id.clone(), device: device.clone(), name: name.clone(), instance: instance.clone(), address: address.clone() })
+    for i in 0..x.config.looks.len() {
+        if x.config.looks[i].id != id { continue }
+        x.config.looks[i].known.retain { k => k.device != device }
+        x.config.looks[i].known.push(samebox.config.Known { device: device.clone(), name: name.clone(), address: address.clone(), seen })
+        if x.config.looks[i].known.len() > 64 { let _ = try x.config.looks[i].known.remove(0) }
+        x.dirty = true
+    }
+    conn
+}
+
+priv fn listen(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, d: std.sync.Shared<std.sync.Mutex<samebox.look.Desk>>, at: std.sys.SocketAddr, b: samebox.config.Saved)
+    needs { std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let (instance, device, name) = w.with_mutex { mut x => (x.instance.clone(), x.config.device.clone(), x.config.name.clone()) }
+    let why = try {
+        let fd = std.sys.Net.connect(at, .Some(std.os.Timespec { sec: 5, nsec: 0 }))?
+        defer std.sys.Net.close_quiet(move fd)
+        samebox.look.follow(d, fd, samebox.config.key_of(b), instance, device, name)?
+    } catch { samebox.session.Refused { why } => why, _ => "" }
+    samebox.look.tell(d, .Over { why })
+}
+
+priv fn take_in(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: str, address: str, conn: u64, h: samebox.look.Heard, seen: i64) -> u64 {
+    w.with_mutex { mut x =>
+        match h {
+            .Met { device, name, instance } => return seat(mut x, id, address, device, name, instance, seen),
+            .Listed { entries } => shelve(mut x, id) { mut c => samebox.look.take_in(mut c, conn, entries) },
+            .Ready => alter(mut x, conn) { mut g => g.ready = true },
+            .Piece { piece, bytes } => alter(mut x, conn) { mut g => g.answers += 1; if g.due.remove(piece) { g.got.insert(piece.clone(), bytes.clone()) } },
+            .Missing { piece } => alter(mut x, conn) { mut g => g.answers += 1; if g.due.remove(piece) { g.got.insert(piece.clone(), []) } },
+            .Over { .. } => {}
+        }
+        conn
+    }
+}
+
+priv fn take_line(mut x: samebox.world.World, id: str, address: str) -> u64 {
+    let name = "$id $address"
+    let ticket = samebox.world.line(mut x, id, address, LINES)
+    if ticket == 0 && !x.lines.values().contains(name) && x.tries.lookup(name) is .Some(t) { x.tries.insert(name, samebox.world.Try { next: 0, ..t }) }
+    ticket
+}
+
+pub fn visit(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, b: samebox.config.Saved, address: str)
+    needs { std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let ticket = w.with_mutex { mut x => take_line(mut x, b.id, address) }
+    if ticket == 0 { return }
+    defer w.with_mutex { mut x => let _ = x.lines.remove(ticket) }
+    for at in samebox.node.locate(address) {
+        let d = std.sync.Shared.new_mutex<samebox.look.Desk>(samebox.look.Desk.new())
+        defer std.sync.Shared.release_mutex(move d)
+        let conn: u64 = 0
+        scope {
+            let line = fork { listen(w, d, at, b) }
+            let over = false
+            while !over {
+                let all = samebox.look.take(d)
+                for h in all {
+                    if h is .Over { why } { over = true; w.with_mutex { mut x => if !why.is_empty() && x.views.contains(b.id) { samebox.world.complain(mut x, about(b), why) } } }
+                    if h is .Met { .. } { w.with_mutex { mut x => let _ = x.trouble.remove(about(b)); x.lines.insert(ticket, "${b.id} ") } }
+                    if h is .Met { .. } || conn != 0 { conn = take_in(w, b.id, address, conn, h, std.sys.Clock.wall().ns / 1_000_000_000) }
+                    if h is .Met { .. } && conn == 0 { samebox.look.close(d) }
+                }
+                let (stay, wish) = w.with_mutex { mut x => let wish: Vec<str> = []; alter(mut x, conn) { mut g => wish = std.mem.take(mut g.wish) }; (!x.closing && x.views.contains(b.id) && (conn == 0 || x.guests.contains(conn)), wish) }
+                if !stay { samebox.look.close(d) }
+                if !wish.is_empty() { samebox.look.want(d, wish) }
+                if all.is_empty() && wish.is_empty() && (try std.tasks.sleep(std.time.millis(10))).is_err() { samebox.look.close(d); break }
+            }
+            let _ = line.join_ok()
+        }
+        if conn == 0 { continue }
+        w.with_mutex { mut x => let _ = x.guests.remove(conn); shelve(mut x, b.id) { mut c => samebox.look.gone(mut c, conn) } }
+        return
+    }
+}
+
+priv fn lists(x: samebox.world.World, id: str) -> (bool, bool) {
+    let (ready, waiting) = (false, false)
+    for g in x.guests.values_view() { if g.box == id { if g.ready { ready = true } else { waiting = true } } }
+    (ready, waiting)
+}
+
+pub fn page(mut x: samebox.world.World, id: str, folder: str, search: str, from: u64, now: u64) -> samebox.control.Page {
+    let p = samebox.control.Page {}
+    let (ready, waiting) = lists(x, id)
+    p.ready = ready && !waiting
+    for g in x.guests.values_view() { if g.box == id { p.hosts.push(g.name.clone()) } }
+    shelve(mut x, id) { mut c =>
+        let (rows, total) = samebox.look.rows(mut c, folder, search, from, PAGE, now, waiting)
+        p.rows = rows
+        p.total = total
+        p.crowded = c.crowded
+        p.missing = total == 0 && search.is_empty() && !folder.is_empty() && samebox.look.below(c, folder).is_empty()
+    }
+    p
+}
+
+priv fn stop(why: str) -> samebox.parcel.Stop { samebox.parcel.Stop { why: why.clone() } }
+
+priv const LEFT: str = "no computer with this box is on right now"
+
+fn plan(all: Vec<samebox.look.Copy>, path: str) -> (Vec<samebox.parcel.Item>, Vec<samebox.look.Copy>) fails { samebox.parcel.Stop } {
+    let (items, copies): (Vec<samebox.parcel.Item>, Vec<samebox.look.Copy>) = ([], [])
+    let above = samebox.state.folder_of(path)
+    let cut = if above.is_empty() { 0u64 } else { above.len() + 1 }
+    let folders: Set<str> = Set.new()
+    let sorted = all.clone()
+    sorted.sort_by { (one: samebox.look.Copy, two: samebox.look.Copy) -> Ordering => one.entry.path.cmp(two.entry.path) }
+    for c in sorted {
+        let to = c.entry.path[cut..c.entry.path.len()].clone()
+        if samebox.config.windows() && !samebox.state.windows_name(to) { fail stop("Windows cannot store a file called ${samebox.state.leaf(to)}") }
+        for i in 0..to.len() + 1 {
+            if !(i < to.len() && to.byte(i) == '/') && !(i == to.len() && c.entry.folder) { continue }
+            if !folders.insert(to[0..i].clone()) { continue }
+            items.push(samebox.parcel.Item { path: to[0..i].clone(), size: 0, modified: 0, exec: false, private: false, folder: true })
+            copies.push(c.clone())
+        }
+        if !c.entry.folder { items.push(samebox.parcel.Item { path: to, size: c.entry.size, modified: c.entry.modified, exec: c.entry.exec, private: c.entry.private, folder: false }); copies.push(c.clone()) }
+        if items.len() > ENTRIES { fail stop("that is more than $ENTRIES files; get the folders in it one after the other") }
+    }
+    if items.is_empty() { fail stop("there is no ${samebox.state.leaf(path)} in this box any more") }
+    if !samebox.parcel.acceptable(items) { fail stop("the names in this folder do not work here") }
+    (items, copies)
+}
+
+priv fn request(mut x: samebox.world.World, conn: u64, pieces: Vec<str>) {
+    for other in x.guests.keys() {
+        alter(mut x, other) { mut g =>
+            for p in g.got.keys() { if !pieces.contains(p) { let _ = g.got.remove(p) } }
+            for p in g.due.items() { if !pieces.contains(p) { let _ = g.due.remove(p) } }
+        }
+    }
+    alter(mut x, conn) { mut g => for p in pieces { if !g.got.contains(p) && g.due.insert(p.clone()) { g.wish.push(p.clone()) } } }
+}
+
+priv fn alive(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, o: Order, now: u64) fails { samebox.parcel.Stop } {
+    let fine = w.with_mutex { mut x =>
+        if x.closing || find(x, o.box) is .None || (if x.transfers.get_view(o.id) is .Some(t) { t.over() } else { true }) { return false }
+        care(mut x, o.box, now)
+        true
+    }
+    if !fine { fail stop("cancelled") }
+}
+
+priv fn piece(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, o: Order, conn: u64, pieces: Vec<str>, patience: u64) -> Option<Vec<u8>>
+    needs { std.sys.Clock, std.tasks.Tasks } fails { samebox.parcel.Stop } {
+    let (until, answers) = (std.sys.Clock.now() + patience, 0u64)
+    w.with_mutex { mut x => request(mut x, conn, pieces) }
+    while std.sys.Clock.now() < until {
+        alive(w, o, std.sys.Clock.now())?
+        let (there, bytes, count) = w.with_mutex { mut x =>
+            let (got, count): (Option<Vec<u8>>, u64) = (.None, 0)
+            alter(mut x, conn) { mut g => got = g.got.remove(pieces[0]); count = g.answers }
+            (x.guests.contains(conn), got, count)
+        }
+        if count != answers { answers = count; until = std.sys.Clock.now() + patience }
+        if bytes is .Some(b) { return if b.is_empty() { .None } else { .Some(b) } }
+        if !there { return .None }
+        if (try std.tasks.sleep(std.time.millis(5))).is_err() { fail stop("samebox is stopping") }
+    }
+    .None
+}
+
+priv fn pour(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, o: Order, c: samebox.look.Copy, part: str, mut slow: Set<u64>)
+    needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, samebox.parcel.Stop } {
+    let fd = samebox.parcel.open_part(part)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let at = 0u64
+    for n in 0..c.entry.chunks.len() {
+        let bytes: Option<Vec<u8>> = .None
+        let (tried, until): (Set<u64>, u64) = (Set.new(), std.sys.Clock.now() + RETURN)
+        while bytes is .None {
+            alive(w, o, std.sys.Clock.now())?
+            let (next, changed, alone, arriving) = w.with_mutex { mut x =>
+                let now = if x.views.get_view(o.box) is .Some(v) { samebox.look.find(v.catalog, c.entry.path) } else { Option<samebox.look.Copy>.None }
+                let same = now is .Some(copy) && copy.entry.chunks == c.entry.chunks
+                let left: Vec<u64> = if now is .Some(copy) && same { copy.hosts.filter { h => !tried.contains(h) } } else { [] }
+                (left, now is .Some(_) && !same, !(x.guests.values_view().any { g => g.box == o.box }), lists(x, o.box).1)
+            }
+            if next.is_empty() {
+                if changed || std.sys.Clock.now() > until + (if arriving { IMPATIENCE } else { 0 }) { fail stop(if alone { LEFT } else { "${samebox.state.leaf(c.entry.path)} changed while it was being fetched; try again" }) }
+                if (try std.tasks.sleep(std.time.millis(50))).is_err() { fail stop("samebox is stopping") }
+                continue
+            }
+            let quick = next.filter { h => !slow.contains(h) }
+            let host = if quick.is_empty() { next[0] } else { quick[0] }
+            let _ = tried.insert(host)
+            bytes = piece(w, o, host, c.entry.chunks.slice(n, std.num.min(n + AHEAD, c.entry.chunks.len())), if next.len() > 1 { IMPATIENCE } else { PATIENCE })?
+            if bytes is .None { let _ = slow.insert(host) }
+            until = std.sys.Clock.now() + RETURN
+        }
+        let .Some(body) = bytes else { fail stop(LEFT) }
+        if at + body.len() > c.entry.size { fail stop("the other computer sent something unexpected") }
+        let done: u64 = 0
+        while done < body.len() { done += std.sys.Fs.write_at(fd, at + done, body.view_of()[done..body.len()])? }
+        at += body.len()
+        let _ = samebox.parcel.update(w, o.id) { mut t => t.moved = std.num.min(t.bytes, t.moved + body.len()) }
+    }
+    if at != c.entry.size { fail stop("the other computer sent something unexpected") }
+    let _ = try std.sys.set_file_mode(fd, (if c.entry.private { 0o600 } else { 0o644 }) | (if c.entry.exec { if c.entry.private { 0o100 } else { 0o111 } } else { 0 }))
+    let _ = try std.sys.Fs.set_times_fd(fd, .Omit, .At(std.time.Timestamp { ns: c.entry.modified }))
+    std.sys.Fs.sync(fd, .Ordered)?
+}
+
+priv fn ready(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, o: Order) -> Vec<samebox.look.Copy>
+    needs { std.sys.Clock, std.tasks.Tasks } fails { samebox.parcel.Stop } {
+    let until = std.sys.Clock.now() + 15 * SECOND
+    loop {
+        alive(w, o, std.sys.Clock.now())?
+        let late = std.sys.Clock.now() > until
+        let (found, waiting) = w.with_mutex { mut x =>
+            let (ready, waiting) = lists(x, o.box)
+            let found: Vec<samebox.look.Copy> = if ready && (late || !waiting) && x.views.get_view(o.box) is .Some(v) { samebox.look.below(v.catalog, o.path) } else { [] }
+            if ready && !waiting && found.is_empty() { fail stop("there is no ${samebox.state.leaf(o.path)} in this box any more") }
+            (found, waiting)
+        }
+        if !found.is_empty() { return found }
+        if late { fail stop(if waiting { "the list of this box is still arriving; try again in a moment" } else { LEFT }) }
+        if (try std.tasks.sleep(std.time.millis(50))).is_err() { fail stop("samebox is stopping") }
+    }
+}
+
+priv fn bring(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, o: Order, staging: str)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError, samebox.parcel.Stop } {
+    let (items, copies) = plan(ready(w, o)?, o.path)?
+    let (files, bytes) = samebox.parcel.weigh(items)
+    let with = w.with_mutex { mut x => if copies[0].hosts.is_empty() { "" } else if x.guests.get_view(copies[0].hosts[0]) is .Some(g) { g.name.clone() } else { "" } }
+    let _ = samebox.parcel.update(w, o.id) { mut t => t.state = "moving"; t.with = with.clone(); t.files = files; t.bytes = bytes }
+    let slow: Set<u64> = Set.new()
+    for n in 0..items.len() { if !items[n].folder { pour(w, o, copies[n], "$staging/$n", mut slow)? } }
+    samebox.parcel.build(staging, items)?
+    samebox.parcel.begin_placing(w, o.id, items)?
+    let to = samebox.parcel.put(staging, o.into, items)?
+    let _ = samebox.parcel.update(w, o.id) { mut t => t.state = "done"; t.path = to.clone() }
+}
+
+pub fn fetch(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, o: Order) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.tasks.Tasks } {
+    let notes = "${w.with_mutex { mut x => x.facts.home.clone() }}/parcels"
+    let note = ""
+    defer w.with_mutex { mut x => let _ = x.receiving.remove(note); for conn in x.guests.keys() { alter(mut x, conn) { mut g => g.wish = []; g.due = Set.new(); g.got = Map.new() } } }
+    let why = try {
+        let key = samebox.session.array32(std.sys.Random.bytes(32)?)
+        note = samebox.parcel.note_name(key, o.into)
+        w.with_mutex { mut x => let _ = x.receiving.insert(note.clone()) }
+        bring(w, o, samebox.parcel.staging(notes, samebox.parcel.Errand { id: o.id, key, address: "", into: o.into.clone() })?)?
+        ""
+    } catch {
+        samebox.parcel.Stop { why, .. } => why,
+        std.sys.IoError { path, kind } => samebox.parcel.disk(path, kind).why,
+        std.os.Errno { .. } => "no secure random numbers available",
+    }
+    if !note.is_empty() { samebox.parcel.drop_note("$notes/$note") }
+    if !why.is_empty() { let _ = samebox.parcel.update(w, o.id) { mut t => t.state = "failed"; t.why = why.clone() } }
+}

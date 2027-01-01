@@ -7,12 +7,15 @@ priv const ROOM: u64 = 400_000_000
 
 pub struct Desk { priv wish: Vec<str> = [], priv asked: Set<str> = Set.new(), priv ready: bool = false, priv bytes: u64 = 0, priv closing: bool = false, priv heard: Vec<Heard> = [] }
 
+pub fn Desk.new() -> Desk { Desk {} }
+
 pub enum Heard {
-    Met { device: str, name: str },
+    Met { device: str, name: str, instance: str },
     Listed { entries: Vec<samebox.state.Entry> },
     Ready,
     Piece { piece: str, bytes: Vec<u8> },
     Missing { piece: str },
+    Over { why: str },
 }
 
 pub fn want(d: std.sync.Shared<std.sync.Mutex<Desk>>, pieces: Vec<str>) { d.with_mutex { mut x => for p in pieces { x.wish.push(p.clone()) } } }
@@ -32,7 +35,7 @@ priv fn expected(d: std.sync.Shared<std.sync.Mutex<Desk>>, piece: str) fails { s
     if !(d.with_mutex { mut x => x.asked.remove(piece) }) { fail samebox.node.bad() }
 }
 
-priv fn tell(d: std.sync.Shared<std.sync.Mutex<Desk>>, h: Heard) { d.with_mutex { mut x => x.heard.push(h.clone()) } }
+pub fn tell(d: std.sync.Shared<std.sync.Mutex<Desk>>, h: Heard) { d.with_mutex { mut x => x.heard.push(h.clone()) } }
 
 priv fn hear(d: std.sync.Shared<std.sync.Mutex<Desk>>, fd: std.os.Fd, mut lane: samebox.session.Lane)
     needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout, samebox.session.Refused, std.tasks.Cancelled } {
@@ -87,13 +90,13 @@ priv fn speak(d: std.sync.Shared<std.sync.Mutex<Desk>>, fd: std.os.Fd, mut lane:
 
 priv fn heeding(d: std.sync.Shared<std.sync.Mutex<Desk>>, fd: std.os.Fd, from: samebox.session.Lane, host: samebox.node.Hello) -> str needs { std.sys.Net, std.tasks.Tasks } {
     let lane = from.clone()
-    tell(d, .Met { device: host.device.clone(), name: host.name.clone() })
-    try { hear(d, fd, mut lane)?; "" } catch { samebox.session.Refused { why } => why, std.tasks.Timeout {} => "stopped answering", std.tasks.Cancelled { .. } => "", _ => "the connection was lost" }
+    tell(d, .Met { device: host.device.clone(), name: host.name.clone(), instance: host.instance.clone() })
+    try { hear(d, fd, mut lane)?; "" } catch { samebox.session.Refused { why } => why, std.tasks.Timeout {} => "stopped answering", std.tasks.Cancelled { .. } => "", std.sys.IoError { path, kind } => samebox.node.reason(std.sys.IoError { path, kind }) }
 }
 
 priv fn speaking(d: std.sync.Shared<std.sync.Mutex<Desk>>, fd: std.os.Fd, from: samebox.session.Lane) -> str needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
     let lane = from.clone()
-    try { speak(d, fd, mut lane)?; "" } catch { samebox.session.Refused { why } => why, std.tasks.Timeout {} => "stopped answering", std.tasks.Cancelled { .. } => "", _ => "the connection was lost" }
+    try { speak(d, fd, mut lane)?; "" } catch { samebox.session.Refused { why } => why, std.tasks.Timeout {} => "stopped answering", std.tasks.Cancelled { .. } => "", std.sys.IoError { path, kind } => samebox.node.reason(std.sys.IoError { path, kind }) }
 }
 
 pub fn follow(d: std.sync.Shared<std.sync.Mutex<Desk>>, fd: std.os.Fd, key: [u8; 32], instance: str, device: str, name: str) -> str
@@ -102,17 +105,23 @@ pub fn follow(d: std.sync.Shared<std.sync.Mutex<Desk>>, fd: std.os.Fd, key: [u8;
     d.with_mutex { mut x => x = Desk { closing: x.closing } }
     let k = with_timeout(std.time.seconds(samebox.node.DOORSTEP)) { samebox.session.call(fd, key)? }
     let mine = samebox.node.Hello { instance: instance.clone(), device: device.clone(), name: name.clone(), port: samebox.config.PORT.to_u64(), addresses: [], version: samebox.control.VERSION.clone(), looks: true }
-    let theirs = samebox.node.greet(fd, mut k, mine)?
+    let (theirs, k) = with_timeout(std.time.seconds(20)) { let after = k.clone(); let h = samebox.node.greet(fd, mut after, mine)?; (h, after) }
     race { heeding(d, fd, k.recv, theirs), speaking(d, fd, k.send) }
 }
 
 pub struct Copy { pub entry: samebox.state.Entry, pub hosts: Vec<u64> }
 
-pub struct Catalog { priv files: Map<str, Vec<Copy>> = Map.new(), priv load: u64 = 0, pub room: u64 = ROOM, pub crowded: bool = false }
+priv struct Kept { folder: str = "", search: str = "", stamp: u64 = 0, made: u64 = 0, rows: Vec<Row> = [] }
 
+pub struct Catalog { priv files: Map<str, Vec<Copy>> = Map.new(), priv load: u64 = 0, priv stamp: u64 = 0, priv kept: Kept = Kept {}, pub room: u64 = ROOM, pub crowded: bool = false }
+
+pub fn Catalog.new() -> Catalog { Catalog {} }
+
+@derive(std.Json)
 pub struct Row { pub name: str, pub path: str, pub folder: bool, pub size: u64, pub modified: i64 }
 
 priv fn put(mut c: Catalog, path: str, copies: Vec<Copy>) {
+    c.stamp += 1
     for o in c.files.lookup(path) ?? [] { c.load -= samebox.state.weight(o.entry) }
     for o in copies { c.load += samebox.state.weight(o.entry) }
     if copies.is_empty() { let _ = c.files.remove(path) } else { c.files.insert(path.clone(), copies.clone()) }
@@ -129,10 +138,10 @@ pub fn take_in(mut c: Catalog, host: u64, entries: Vec<samebox.state.Entry>) {
         let before = c.files.lookup(e.path) ?? []
         let copies = without(before, host)
         let known = false
-        for i in 0..copies.len() { if samebox.state.order(copies[i].entry.clock, e.clock) is .Same && samebox.state.same_content(copies[i].entry, e) { copies[i].hosts.push(host); known = true; break } }
+        for i in 0..copies.len() { if samebox.state.order(copies[i].entry.clock, e.clock) is .Same && samebox.state.same_content(copies[i].entry, e) { copies[i].hosts.push(host); copies[i].entry.private = copies[i].entry.private || e.private; known = true; break } }
         if !known { copies.push(Copy { entry: e.clone(), hosts: [host] }) }
         put(mut c, e.path, copies)
-        if c.load > c.room && (!e.deleted || before.is_empty()) { c.crowded = true; put(mut c, e.path, before) }
+        if c.load > c.room { c.crowded = true; put(mut c, e.path, if e.deleted { [] } else { before }) }
     }
 }
 
@@ -153,35 +162,54 @@ pub fn find(c: Catalog, path: str) -> Option<Copy> {
     if best.entry.deleted { .None } else { .Some(best) }
 }
 
+pub fn below(c: Catalog, path: str) -> Vec<Copy> {
+    let out: Vec<Copy> = []
+    for copies in c.files.values_view() {
+        let at = copies[0].entry.path.clone()
+        if at != path && !at.starts_with("$path/") { continue }
+        let best = copies[newest(copies)].clone()
+        if !best.entry.deleted { out.push(best) }
+    }
+    out
+}
+
 priv fn add(mut folders: Map<str, Row>, path: str, size: u64) {
     let was: u64 = if folders.get_view(path) is .Some(r) { r.size } else { 0 }
     folders.insert(path.clone(), Row { name: samebox.state.leaf(path), path: path.clone(), folder: true, size: was.saturating_add(size), modified: 0 })
 }
 
-pub fn rows(c: Catalog, folder: str, search: str, from: u64, count: u64) -> (Vec<Row>, u64) {
+priv fn place(e: samebox.state.Entry, folder: str, top: str, term: str, mut folders: Map<str, Row>, mut found: Vec<Row>) {
+    if e.deleted || !e.path.starts_with(top) { return }
+    if !term.is_empty() {
+        let name = samebox.state.leaf(e.path)
+        if !e.folder && std.text.lower(name).contains(term) { found.push(Row { name, path: e.path.clone(), folder: false, size: e.size, modified: e.modified }) }
+        let path = if e.folder { e.path.clone() } else { samebox.state.folder_of(e.path) }
+        while path.len() > folder.len() {
+            if std.text.lower(samebox.state.leaf(path)).contains(term) { add(mut folders, path, e.size) }
+            path = samebox.state.folder_of(path)
+        }
+        return
+    }
+    let rest = e.path[top.len()..e.path.len()]
+    let end = std.text.find(rest, "/") ?? rest.len()
+    if end == rest.len() && !e.folder { found.push(Row { name: rest.clone(), path: e.path.clone(), folder: false, size: e.size, modified: e.modified }); return }
+    add(mut folders, "$top${rest[0..end]}", e.size)
+}
+
+priv fn every(c: Catalog, folder: str, search: str) -> Vec<Row> {
     let (top, term) = (if folder.is_empty() { "" } else { "$folder/" }, std.text.lower(search))
     let (folders, found): (Map<str, Row>, Vec<Row>) = (Map.new(), [])
-    for copies in c.files.values_view() {
-        let e = copies[newest(copies)].entry.clone()
-        if e.deleted || !e.path.starts_with(top) { continue }
-        let rest = e.path[top.len()..e.path.len()]
-        if !term.is_empty() {
-            let name = samebox.state.leaf(e.path)
-            if !e.folder && std.text.lower(name).contains(term) { found.push(Row { name, path: e.path.clone(), folder: false, size: e.size, modified: e.modified }) }
-            let path = if e.folder { e.path.clone() } else { samebox.state.folder_of(e.path) }
-            while path.len() > folder.len() {
-                if std.text.lower(samebox.state.leaf(path)).contains(term) { add(mut folders, path, e.size) }
-                path = samebox.state.folder_of(path)
-            }
-            continue
-        }
-        let end = std.text.find(rest, "/") ?? rest.len()
-        if end == rest.len() && !e.folder { found.push(Row { name: rest.clone(), path: e.path.clone(), folder: false, size: e.size, modified: e.modified }); continue }
-        add(mut folders, "$top${rest[0..end]}", e.size)
-    }
+    for copies in c.files.values_view() { place(copies[newest(copies)].entry, folder, top, term, mut folders, mut found) }
     for r in folders.values() { found.push(r.clone()) }
     found.sort_by { (one: Row, two: Row) -> Ordering => if one.folder != two.folder { two.folder.cmp(one.folder) } else { std.text.lower(one.path).cmp(std.text.lower(two.path)) } }
-    let total = found.len()
+    found
+}
+
+pub fn rows(mut c: Catalog, folder: str, search: str, from: u64, count: u64, now: u64 = 0, arriving: bool = false) -> (Vec<Row>, u64) {
+    if c.kept.folder != folder || c.kept.search != search || (c.kept.stamp != c.stamp && !(arriving && now < c.kept.made + 2 * SECOND)) {
+        c.kept = Kept { folder: folder.clone(), search: search.clone(), stamp: c.stamp, made: now, rows: every(c, folder, search) }
+    }
+    let total = c.kept.rows.len()
     let start = std.num.min(from, total)
-    (found.view_of()[start..std.num.min(total, start.saturating_add(count))].to_vec(), total)
+    (c.kept.rows.view_of()[start..std.num.min(total, start.saturating_add(count))].to_vec(), total)
 }

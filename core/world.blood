@@ -109,7 +109,10 @@ pub struct World {
     pub phone_port: u16,
     pub receiving: Set<str>,
     pub texts: Vec<samebox.texts.Text> = [],
+    pub views: Map<str, samebox.shelf.View> = Map.new(),
+    pub guests: Map<u64, samebox.shelf.Guest> = Map.new(),
     pub tries: Map<str, Try>,
+    pub lines: Map<u64, str> = Map.new(),
     pub seeking: Vec<[u8; 32]>,
     pub sought: Map<str, Vec<str>>,
     pub looking: u64,
@@ -216,6 +219,14 @@ pub fn leave(mut w: World, conn: u64) {
     tell(mut w, l.box, .Left { conn })
 }
 
+pub fn line(mut w: World, box: str, address: str, most: u64) -> u64 {
+    let names = w.lines.values()
+    if names.contains("$box $address") || names.filter({ n => w.config.looks.any { b => n.starts_with("${b.id} ") } }).len() >= most * 2 || names.filter({ n => n.starts_with("$box ") }).len() >= most { return 0 }
+    let id = next_id(mut w)
+    w.lines.insert(id, "$box $address")
+    id
+}
+
 pub fn acquaint(mut w: World, id: str, who: samebox.config.Known) {
     let .Some(b) = find(w, id) else { return }
     b.known.retain { k => k.device != who.device }
@@ -244,7 +255,7 @@ pub fn gossip(mut w: World, id: str, known: Vec<samebox.config.Known>, now: i64)
     for k in known {
         if k.device == w.config.device || k.device.len() != 16 || !std.enc.is_lower_hex(k.device) || k.address.len() > 260 || k.seen < 0 || k.seen > now + 86400 || now - k.seen > FORGOTTEN { continue }
         let mine = b.known.filter { o => o.device == k.device }
-        if (if mine.is_empty() { b.known.len() >= MEMBERS } else { mine[0].seen >= k.seen || mine[0].address == k.address }) { continue }
+        if (if mine.is_empty() { k.address.is_empty() || b.known.len() >= MEMBERS } else { mine[0].seen >= k.seen || mine[0].address == k.address }) { continue }
         b.known.retain { o => o.device != k.device }
         b.known.push(samebox.config.Known { name: samebox.config.plain(k.name), ..k.clone() })
         news = true

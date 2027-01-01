@@ -41,8 +41,10 @@ test "a question without the right password is not answered" {
         defer std.sync.Channel.release(move errands)
         let gifts = std.sync.Channel.new<samebox.near.Gift>(1)
         defer std.sync.Channel.release(move gifts)
-        for pass in ["", "wrong", "right "] { assert reply_to(w, errands, gifts, std.json.encode(samebox.control.Ask { verb: "events", box: "", path: "", value: "0", pass: pass.clone() })).error == "not allowed" }
-        assert reply_to(w, errands, gifts, std.json.encode(samebox.control.Ask { verb: "events", box: "", path: "", value: "0", pass: "right" })).error.is_empty()
+        let orders = std.sync.Channel.new<samebox.shelf.Order>(1)
+        defer std.sync.Channel.release(move orders)
+        for pass in ["", "wrong", "right "] { assert reply_to(w, errands, gifts, orders, std.json.encode(samebox.control.Ask { verb: "events", box: "", path: "", value: "0", pass: pass.clone() })).error == "not allowed" }
+        assert reply_to(w, errands, gifts, orders, std.json.encode(samebox.control.Ask { verb: "events", box: "", path: "", value: "0", pass: "right" })).error.is_empty()
     }
 }
 
@@ -165,4 +167,13 @@ test "older settings do not bring an old name back" {
         let .Some(now) = w.with_mutex { mut x => samebox.world.find(x, "b") } else { assert false; return }
         assert now.limit == 5 && samebox.config.author(now) == name
     }
+}
+
+test "one caller cannot keep more than a few lines busy, however many addresses it claims" {
+    let x = samebox.world.World.new(samebox.world.Facts { home: "/h", user: "/u", search: 1, unit: "" }, samebox.config.Config { device: "aaaaaaaaaaaaaaaa", name: "me", boxes: [] }, "5555555555555555")
+    let let_in = 0u64
+    for i in 0..50 { if fresh(mut x, "box", "9999999999999999", "10.0.0.$i:1", 5) { let_in += 1 } }
+    assert let_in == ECHOES && fresh(mut x, "box", "8888888888888888", "10.0.0.1:1", 5)
+    assert !fresh(mut x, "box", "9999999999999999", "10.0.0.9:1", CALLING) && fresh(mut x, "box", "9999999999999999", "10.0.0.1:1", 3 * SECOND)
+    assert fresh(mut x, "box", "9999999999999999", "10.0.0.9:1", CALLING + 5)
 }
