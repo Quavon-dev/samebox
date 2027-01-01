@@ -295,3 +295,42 @@ test "files that are complete stay for a second try when putting them in place f
         assert std.sys.Fs.exists("$place/0")? || std.sys.Fs.exists("$place/tree/a")?
     }
 }
+
+priv fn sender(listener: std.os.Fd, place: str) -> bool needs { std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Clock, std.tasks.Tasks } {
+    let w = std.sync.Shared.new_mutex<samebox.world.World>(samebox.world.World.new(samebox.world.Facts { home: "/h", user: "/u", search: 1, unit: "" }, samebox.config.Config { device: "bbbbbbbbbbbbbbbb", name: "other", boxes: [] }, "6666666666666666"))
+    defer std.sync.Shared.release_mutex(move w)
+    w.with_mutex { mut x => x.port = 1; list(mut x, samebox.control.Transfer { id: 1, sending: true, state: "moving", name: "n" }) }
+    try {
+        let fd = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move fd)
+        let (_, k) = greet(w, fd, samebox.session.answer(fd, [("one", [7u8; 32])])?.1)?
+        say(fd, mut k, 'O', std.json.encode([folder("Trip")].to_vec()))?
+        hear(w, 1, 0, fd, mut k, SMALL)?[0] == 'F' && std.sys.Fs.exists("$place/given")?
+    } catch { _ => false }
+}
+
+test "files are marked as handed over before the sender hears that they are" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        for blocked in [false, true] {
+            let base = std.r#test.TempDir.with_prefix("samebox")?
+            defer { let _ = try base.close() }
+            let place = "${base.path()}/s"
+            std.sys.Fs.make_dir_all(if blocked { "$place/given/x" } else { place.clone() })?
+            let x = world()
+            x.port = 1
+            list(mut x, samebox.control.Transfer { id: 1, sending: false, state: "moving", name: "n" })
+            let w = std.sync.Shared.new_mutex<samebox.world.World>(move x)
+            defer std.sync.Shared.release_mutex(move w)
+            let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+            defer std.sys.Net.close_quiet(move listener)
+            let at = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, std.sys.Net.local_port(listener)?)
+            let whole: Vec<Item> = []
+            let told = scope {
+                let peer = fork { sender(listener, place) }
+                let _: Option<()> = try visit(w, .Net { at }, Errand { id: 1, key: [7u8; 32], address: "", into: "" }, place, mut whole)
+                peer.join_ok()
+            }
+            assert told != blocked && whole.len() == 1
+        }
+    }
+}

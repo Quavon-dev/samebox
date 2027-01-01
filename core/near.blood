@@ -203,6 +203,10 @@ fn put_away(note: str, staging: str, into: str) -> str needs { std.sys.Fs, std.s
     fail samebox.parcel.rescue(note, home, (all ?? []).len(), why)
 }
 
+fn came(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64, part: u64) -> bool {
+    samebox.parcel.update(w, id) { mut t => t.moved = t.bytes / 100 * part; if part == 100 { t.state = "placing" } } && !stopped(w, id)
+}
+
 priv fn ready(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64, into: str, notes: str, note: str, staging: str) -> bool needs { std.sys.Fs } {
     samebox.parcel.open_staging(notes, note, staging) catch { std.sys.IoError { kind, .. } => {
         let _ = samebox.parcel.update(w, id) { mut t => t.state = "failed"; t.why = samebox.config.sentence(samebox.parcel.disk(into, kind).why) }
@@ -218,8 +222,7 @@ priv fn take(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std.os
         let (notes, name, staging) = (w.with_mutex { mut x => "${x.facts.home}/parcels" }, samebox.parcel.note_name(key, into), samebox.parcel.hidden(into)?)
         w.with_mutex { mut x => let _ = x.receiving.insert(name.clone()) }
         defer { if !safe { samebox.parcel.drop_note("$notes/$name") }; w.with_mutex { mut x => let _ = x.receiving.remove(name) } }
-        let _ = samebeam.quick.receive(fd, "$staging/in", { sender, what, code, bytes => ask(w, fd, into, id, from, sender, what, code, bytes) && ready(w, id, into, notes, "$notes/$name", staging) }, { part => let _ = samebox.parcel.update(w, id) { mut t => t.moved = t.bytes / 100 * part }; !stopped(w, id) }) { f => let _ = samebeam.radio.from_outside(f) }?
-        if !samebox.parcel.update(w, id, { mut t => t.state = "placing" }) { return }
+        let _ = samebeam.quick.receive(fd, "$staging/in", { sender, what, code, bytes => ask(w, fd, into, id, from, sender, what, code, bytes) && ready(w, id, into, notes, "$notes/$name", staging) }, { part => came(w, id, part) }) { f => let _ = samebeam.radio.from_outside(f) }?
         let to = put_away("$notes/$name", staging, into) catch { err => { safe = true; fail err } }
         let _ = samebox.parcel.update(w, id) { mut t => t.state = "done"; t.moved = t.bytes; t.path = to.clone() }
     } catch {
