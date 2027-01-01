@@ -108,8 +108,11 @@ test "files that arrived but cannot be put in place are kept, and the message sa
             let why = ""
             put_away("$notes/n", staging, into) catch { samebox.parcel.Stop { why: said, .. } => { why = said; "" } }
             assert why.starts_with("the files arrived and are in $staging/in. The reason: ")
-            samebox.parcel.drop_note("$notes/n")
             for n in names { assert std.sys.Fs.read_text("$staging/in/$n")? == n }
+            std.sys.Fs.remove(into)?
+            std.sys.Fs.make_dir_all(into)?
+            assert std.sys.Fs.exists("$notes/n")? && put_away("$notes/n", staging, into)? == (if count == 1 { "$into/a" } else { into.clone() })
+            for n in names { assert std.sys.Fs.read_text("$into/$n")? == n }
         }
     }
 }
@@ -141,6 +144,11 @@ test "when only a part could be put in place, the message says so" {
         assert samebox.parcel.rescue("${t.path()}/note", t.path(), 2, "full").why == "only a part was put in place; the rest is in ${t.path()}. The reason: full"
         assert !std.sys.Fs.exists("${t.path()}/note")?
         assert samebox.parcel.rescue("${t.path()}/note", "${t.path()}/gone", 2, "full").why == "full"
+        std.sys.Fs.make_dir_all("${t.path()}/kept/in/a")?
+        std.sys.Fs.write("${t.path()}/note", [])?
+        assert samebox.parcel.rescue("${t.path()}/note", "${t.path()}/kept/in", 1, "full").why == "the files arrived and are in ${t.path()}/kept/in. The reason: full"
+        assert std.sys.Fs.exists("${t.path()}/note")?
+        std.sys.Fs.remove("${t.path()}/note")?
         let check = if std.os.target() is .MacOs { ". Your Mac does not know that they came from another computer, so check them before opening" } else { "" }
         assert samebox.parcel.rescue("${t.path()}/note", "${t.path()}/unplugged/in", 2, "full").why == "the files arrived and are in ${t.path()}/unplugged/in. Move them within an hour$check. The reason: full"
     }
@@ -154,5 +162,104 @@ test "once everything has arrived, a cancel comes too late" {
         defer std.sync.Shared.release_mutex(move w)
         assert came(w, 1, part) && w.with_mutex({ mut y => samebox.parcel.cancel(mut y, 1) }) != late
         assert came(w, 1, 100) == late
+    }
+}
+
+test "a cancel after the sender was told does not take the files away" {
+    provide { std.sys.Host, std.sys.FsSys, samebeam.radio.Radio, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let into = "${t.path()}/into"
+        std.sys.Fs.make_dir_all(into)?
+        std.sys.Fs.write("${t.path()}/a", std.bytes.of_str("a"))?
+        let x = world()
+        x.facts.home = t.path().clone()
+        x.config.near = into.clone()
+        let _ = x.near.accepted.insert(1)
+        let w = std.sync.Shared.new_mutex<samebox.world.World>(move x)
+        defer std.sync.Shared.release_mutex(move w)
+        let door = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move door)
+        let to = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, std.sys.Net.local_port(door)?)
+        let items = samebeam.quick.items(["${t.path()}/a"], { _ => false })?
+        let cancelled = true
+        scope {
+            let host = fork { let _: Option<()> = try { let fd = std.sys.Net.accept(door)?; defer std.sys.Net.close_quiet(move fd); take(w, fd, into, 1, "1") } }
+            let _: Option<()> = try {
+                let fd = std.sys.Net.connect(to, .None)?
+                defer std.sys.Net.close_quiet(move fd)
+                samebeam.quick.send(fd, "Me", 1, items, { => true }, { _ => true }) { _ => }?
+                cancelled = w.with_mutex { mut y => samebox.parcel.cancel(mut y, 1) }
+            }
+            host.join_ok()
+        }
+        assert !cancelled
+        assert std.sys.Fs.read_text("$into/a")? == "a" && std.sys.Fs.list(into)?.len() == 1
+        assert w.with_mutex({ mut y => y.transfers.lookup(1) }) is .Some(it) && it.state == "done" && it.path == "$into/a"
+    }
+}
+
+test "files from a device nearby that were complete before a crash are put in place, others go away" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let (home, past) = (t.path().clone(), std.time.Timestamp { ns: std.sys.Clock.wall().ns - 7_200_000_000_000 })
+        for (name, inside) in [("whole", "in"), ("busy", "in"), ("half", "in.part"), ("fresh", "in.part"), ("empty", "in")] {
+            samebox.parcel.open_staging("$home/parcels", "$home/parcels/$name", "$home/.samebox-$name.partial")?
+            std.sys.Fs.make_dir_all("$home/.samebox-$name.partial/$inside")?
+            std.sys.Fs.write("$home/.samebox-$name.partial/$inside/${if name == "empty" { ".DS_Store" } else { name }}", std.bytes.of_str(name))?
+            if name != "fresh" { std.sys.Fs.set_times("$home/parcels/$name", .Omit, .At(past))? }
+        }
+        let x = world()
+        x.facts.home = home.clone()
+        let _ = x.receiving.insert("busy")
+        let w = std.sync.Shared.new_mutex<samebox.world.World>(move x)
+        defer std.sync.Shared.release_mutex(move w)
+        if !samebox.config.windows() {
+            std.sys.Fs.make_dir_all("$home/private")?
+            std.sys.Fs.write("$home/private/secret", [])?
+            for name in ["inner", "outer"] { samebox.parcel.open_staging("$home/parcels", "$home/parcels/$name", "$home/.samebox-$name.partial")? }
+            std.sys.Fs.symlink("$home/private", "$home/.samebox-inner.partial/in")?
+            std.sys.Fs.make_dir_all("$home/private/in")?
+            std.sys.Fs.write("$home/private/in/secret", [])?
+            std.sys.Fs.remove_tree("$home/.samebox-outer.partial")?
+            std.sys.Fs.symlink("$home/private", "$home/.samebox-outer.partial")?
+            for name in ["inner", "outer"] { std.sys.Fs.set_times("$home/parcels/$name", .Omit, .At(past))? }
+        }
+        for _ in 0..2 { samebox.parcel.tidy(w) }
+        if !samebox.config.windows() {
+            assert std.sys.Fs.exists("$home/private/secret")? && std.sys.Fs.exists("$home/private/in/secret")?
+            std.sys.Fs.remove_tree("$home/private")?
+        }
+        assert std.sys.Fs.read_text("$home/whole")? == "whole"
+        let left = [e.name.clone() for e in std.sys.Fs.list(home)?]
+        left.sort()
+        assert left == [".samebox-busy.partial", ".samebox-fresh.partial", "parcels", "whole"] && std.sys.Fs.list("$home/parcels")?.len() == 2
+        let all = w.with_mutex { mut y => assert y.receiving.len() == 1; y.transfers.values() }
+        assert all.len() == 1 && all[0].state == "done" && all[0].near && all[0].path == "$home/whole"
+    }
+}
+
+test "files that others could have changed stay where they are, and every start says so once" {
+    if samebox.config.windows() { return }
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let (home, staging) = (t.path().clone(), "${t.path()}/.samebox-open.partial")
+        samebox.parcel.open_staging("$home/parcels", "$home/parcels/open", staging)?
+        std.sys.Fs.remove_tree(staging)?
+        std.sys.Fs.create_dir_mode(staging, 0o755)?
+        std.sys.Fs.make_dir_all("$staging/in/a")?
+        std.sys.Fs.set_times("$home/parcels/open", .Omit, .At(std.time.Timestamp { ns: std.sys.Clock.wall().ns - 7_200_000_000_000 }))?
+        for _ in 0..2 {
+            let x = world()
+            x.facts.home = home.clone()
+            let w = std.sync.Shared.new_mutex<samebox.world.World>(move x)
+            defer std.sync.Shared.release_mutex(move w)
+            for _ in 0..2 { samebox.parcel.tidy(w) }
+            let all = w.with_mutex { mut y => y.transfers.values() }
+            assert all.len() == 1 && all[0].state == "failed" && all[0].why.starts_with("the files arrived and are in $staging/in. ")
+            assert std.sys.Fs.exists("$staging/in/a")?
+        }
     }
 }

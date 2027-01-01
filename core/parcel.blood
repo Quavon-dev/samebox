@@ -471,12 +471,14 @@ fn staging(notes: str, e: Errand) -> str needs { std.sys.Fs, std.sys.Random } fa
     let old = noted(note)
     if !old.is_empty() {
         let st: Option<std.sys.Stat> = try std.sys.Fs.lstat(old)
-        if st is .Some(is) { if is.kind is .Dir && (samebox.config.windows() || is.mode & 0o077 == 0) { return old } }
+        if st is .Some(is) { if is.kind is .Dir && closed(is) { return old } }
     }
     let path = hidden(e.into)?
     open_staging(notes, note, path)?
     path
 }
+
+fn closed(st: std.sys.Stat) -> bool { samebox.config.windows() || st.mode & 0o077 == 0 }
 
 fn hidden(into: str) -> str needs { std.sys.Random } fails { std.os.Errno } { "$into/.samebox-${std.enc.hex_str(std.sys.Random.bytes(8)?)}.partial" }
 
@@ -500,7 +502,7 @@ fn rescue(note: str, folder: str, had: u64, why: str) -> Stop needs { std.sys.Fs
     let some = if left is .Some(l) { l.len() < had } else { false }
     let there = std.sys.Fs.exists(folder) ?? true
     if !there && (std.sys.Fs.exists(std.path.parent(folder) ?? "/") ?? false) { return Stop { why: why.clone(), disk: true } }
-    let late = (try std.sys.Fs.remove(note)).is_err()
+    let late = !(folder.ends_with("/in") && samebox.near.complete(std.path.parent(folder) ?? "/")) && (try std.sys.Fs.remove(note)).is_err()
     let bare = (try mark(folder)).is_err()
     Stop { why: "${if some { "only a part was put in place; the rest is" } else { "the files arrived and are" }} in $folder${if late { ". Move them within an hour" } else { "" }}${if bare { ". Your Mac does not know that they came from another computer, so check them before opening" } else { "" }}. The reason: ${samebox.config.sentence(why)}", disk: true }
 }
@@ -509,7 +511,7 @@ fn whole(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64, place
     !kept(place).is_empty() && !(w.with_mutex { mut x => if x.transfers.get_view(id) is .Some(t) { t.state == "cancelled" } else { false } })
 }
 
-pub fn tidy(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>) needs { std.sys.Fs, std.sys.Clock } {
+pub fn tidy(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
     let (notes, busy) = w.with_mutex { mut x => ("${x.facts.home}/parcels", x.receiving.clone()) }
     let all: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(notes)
     for e in all ?? [] {
@@ -517,8 +519,13 @@ pub fn tidy(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>) needs { std
         let st: Option<std.sys.Stat> = try std.sys.Fs.lstat(note)
         let .Some(is) = st else { continue }
         if busy.contains(e.name) { let _ = try std.sys.Fs.set_times(note, .Omit, .Now); continue }
-        if wall() - is.modified.ns / 1_000_000_000 <= LEFTOVER || !(w.with_mutex { mut x => x.receiving.insert(e.name.clone()) }) { continue }
-        drop_note(note)
+        let old = wall() - is.modified.ns / 1_000_000_000 > LEFTOVER
+        if (!old && !samebox.near.complete(noted(note))) || !(w.with_mutex { mut x => x.receiving.insert(e.name.clone()) }) { continue }
+        let place = noted(note)
+        if samebox.near.complete(place) {
+            samebox.near.recover(w, note, place)
+            if std.sys.Fs.exists(note) ?? true { continue }
+        } else if old { drop_note(note) }
         w.with_mutex { mut x => let _ = x.receiving.remove(e.name) }
     }
 }

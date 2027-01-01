@@ -203,6 +203,29 @@ fn put_away(note: str, staging: str, into: str) -> str needs { std.sys.Fs, std.s
     fail samebox.parcel.rescue(note, home, (all ?? []).len(), why)
 }
 
+priv fn folder(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.lstat(path)) is .Ok(it) && it.kind is .Dir }
+
+fn complete(staging: str) -> bool needs { std.sys.Fs } {
+    if staging.is_empty() || !folder(staging) || !folder("$staging/in") { return false }
+    let all: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list("$staging/in")
+    if all is .Some(it) { it.any { e => !samebox.store.litter(e.name) } } else { true }
+}
+
+fn recover(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, note: str, staging: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let into = std.path.parent(staging) ?? "/"
+    let t = samebox.control.Transfer { id: 0, sending: false, state: "done", name: "Files", with: "a device nearby", near: true }
+    let st: Option<std.sys.Stat> = try std.sys.Fs.lstat(staging)
+    t.path = try {
+        if !(st is .Some(it) && samebox.parcel.closed(it)) { fail samebox.parcel.Stop { why: "the files arrived and are in $staging/in. Others can change that folder, so check the files and move them yourself", disk: true } }
+        put_away(note, staging, into)?
+    } catch { samebox.parcel.Stop { why, .. } => { t.state = "failed"; t.why = why; "" } }
+    if t.state == "done" {
+        samebox.parcel.drop_note(note)
+        if t.path != into { t.name = samebox.state.leaf(t.path) }
+    }
+    w.with_mutex { mut x => t.id = samebox.world.next_id(mut x); samebox.parcel.list(mut x, t) }
+}
+
 fn came(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64, part: u64) -> bool {
     samebox.parcel.update(w, id) { mut t => t.moved = t.bytes / 100 * part; if part == 100 { t.state = "placing" } } && !stopped(w, id)
 }
@@ -221,7 +244,7 @@ priv fn take(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std.os
         let key = samebox.session.array32(std.sys.Random.bytes(32)?)
         let (notes, name, staging) = (w.with_mutex { mut x => "${x.facts.home}/parcels" }, samebox.parcel.note_name(key, into), samebox.parcel.hidden(into)?)
         w.with_mutex { mut x => let _ = x.receiving.insert(name.clone()) }
-        defer { if !safe { samebox.parcel.drop_note("$notes/$name") }; w.with_mutex { mut x => let _ = x.receiving.remove(name) } }
+        defer if !safe { samebox.parcel.drop_note("$notes/$name"); w.with_mutex { mut x => let _ = x.receiving.remove(name) } }
         let _ = samebeam.quick.receive(fd, "$staging/in", { sender, what, code, bytes => ask(w, fd, into, id, from, sender, what, code, bytes) && ready(w, id, into, notes, "$notes/$name", staging) }, { part => came(w, id, part) }) { f => let _ = samebeam.radio.from_outside(f) }?
         let to = put_away("$notes/$name", staging, into) catch { err => { safe = true; fail err } }
         let _ = samebox.parcel.update(w, id) { mut t => t.state = "done"; t.moved = t.bytes; t.path = to.clone() }
