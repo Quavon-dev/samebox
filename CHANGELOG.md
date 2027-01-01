@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.1
 
 - An iPhone app that sends to and receives from Android phones and computers nearby. For now you build it yourself, see [CONTRIBUTING.md](CONTRIBUTING.md#the-iphone-app)
 - Cancelling no longer deletes files after the sending device was told that they have arrived. This could happen in the last moment with a device nearby, and after a crash with a code
