@@ -6,13 +6,13 @@ You need [Blood 0.0.28](https://blood-lang.org). Before you send a change:
 
 ```sh
 blood check core/ beam/ cli/ app/ tools/ film/ phone/
-for file in beam/aes.blood beam/apple.blood beam/archive.blood beam/cert.blood beam/ask.blood beam/code.blood beam/plist.blood beam/quick.blood beam/wake.blood beam/wire.blood beam/words.blood core/*_tests.blood cli/*_tests.blood app/*_tests.blood; do blood test $file --engine native; done
-blood test "samebeam.guard.nobody can try connections until the four digits fit" "samebeam.guard.one device that keeps trying does not shut out the others" "samebeam.guard.one device cannot take every seat" "samebeam.mdns.an offer that is written can be read, and broken packets are refused" "samebeam.mdns.an offer ends on time" --engine native
-blood test "samebox.mobile.the name a device announces cannot take over a button" "samebox.mobile.arrived files never replace others, and survive a restart" "samebox.mobile.a question is answered once, and only accepted files are awaited" "samebox.mobile.a stranger who was refused or hung up has to wait, and frees the place" "samebox.mobile.files on their way can be stopped without a complaint" "samebox.mobile.only the running transfer changes the screen" "samebox.mobile.nobody has scanned a code that does not exist, and late files are thrown away" "samebox.mobile.a phone that hides its name is shown with the name it had before" "samebox.mobile.sharing from another app ends with the sheet" "samebox.mobile.a scanned phone's name is kept only after the files were sent" --engine native
+for file in core/*_tests.blood cli/*_tests.blood app/*_tests.blood; do blood test $file --engine native; done
+blood test -k samebeam. --engine native
+blood test -k samebox.mobile. --engine native
 blood test samebox.engine -k "no version is lost" --engine native --release --seeds 0:3000
 ```
 
-Folders and test files are named because Blood 0.0.28 refuses a few unused functions in its own `objc` package, which a run over everything includes.
+Folders, test files and packages are named because Blood 0.0.28 refuses a few unused functions in its own `objc` package, which a run over everything includes.
 
 If you touch anything that writes files or talks to another computer, also run the real thing:
 

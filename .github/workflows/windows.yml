@@ -38,8 +38,8 @@ jobs:
           path: out/*.zip
       - run: |
           bad=0
-          for file in beam/aes.blood beam/apple.blood beam/archive.blood beam/cert.blood beam/ask.blood beam/code.blood beam/plist.blood beam/quick.blood beam/wake.blood beam/wire.blood beam/words.blood core/*_tests.blood cli/*_tests.blood app/*_tests.blood; do blood test $file --engine native || bad=1; done
-          blood test "samebeam.guard.nobody can try connections until the four digits fit" "samebeam.guard.one device that keeps trying does not shut out the others" "samebeam.guard.one device cannot take every seat" "samebeam.mdns.an offer that is written can be read, and broken packets are refused" "samebeam.mdns.an offer ends on time" --engine native || bad=1
+          for file in core/*_tests.blood cli/*_tests.blood app/*_tests.blood; do blood test $file --engine native || bad=1; done
+          blood test -k samebeam. --engine native || bad=1
           blood test samebox.engine -k "no version is lost" --engine native --release --seeds 0:2000 || bad=1
           exit $bad
       - if: ${{ !cancelled() && steps.build.outcome == 'success' }}
