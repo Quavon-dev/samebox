@@ -75,7 +75,7 @@ pub struct Visit {
     pub told: Vec<str> = [],
 }
 
-pub struct Try { pub next: u64, pub wait: u64, pub device: str }
+pub struct Try { pub next: u64, pub wait: u64, pub device: str, pub idle: bool = false }
 
 pub struct Facts { pub home: str, pub user: str, pub search: u16, pub unit: str, pub pass: str = "" }
 

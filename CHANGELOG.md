@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Sending to a device nearby says that the files went there only after that device has confirmed it. If it just ends the connection or stays silent for a minute, Samebox says that they probably arrived and asks you to check there. What a phone confirms is the end of the transfer, see [the help](docs/help.md#send-something-once)
+- A computer whose remembered address once belonged to another of your computers is called there again. Before, this stopped for as long as that other computer was connected
 
 ## 1.1.0
 
