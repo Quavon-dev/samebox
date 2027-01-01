@@ -9,7 +9,7 @@ priv const FOLDERS: u64 = 50_000_000
 priv const FRIENDS: u64 = 1000
 priv const LARGE: i64 = 150
 
-pub struct Desk { priv wish: Vec<str> = [], priv asked: Set<str> = Set.new(), priv ready: bool = false, priv bytes: u64 = 0, priv closing: bool = false, priv heard: Vec<Heard> = [], priv large: bool = false, priv turn: bool = false }
+pub struct Desk { priv wish: Vec<str> = [], priv asked: Set<str> = Set.new(), priv ready: bool = false, priv bytes: u64 = 0, priv closing: bool = false, priv heard: Vec<Heard> = [], priv seated: bool = false, priv large: bool = false, priv turn: bool = false }
 
 pub fn Desk.new() -> Desk { Desk {} }
 
@@ -26,6 +26,8 @@ pub enum Heard {
 pub fn want(d: std.sync.Shared<std.sync.Mutex<Desk>>, pieces: Vec<str>) { d.with_mutex { mut x => for p in pieces { x.wish.push(p.clone()) } } }
 
 pub fn take(d: std.sync.Shared<std.sync.Mutex<Desk>>) -> Vec<Heard> { d.with_mutex { mut x => std.mem.take(mut x.heard) } }
+
+pub fn welcome(d: std.sync.Shared<std.sync.Mutex<Desk>>) { d.with_mutex { mut x => x.seated = true } }
 
 pub fn close(d: std.sync.Shared<std.sync.Mutex<Desk>>) { d.with_mutex { mut x => x.closing = true } }
 
@@ -91,8 +93,10 @@ priv fn hear(d: std.sync.Shared<std.sync.Mutex<Desk>>, fd: std.os.Fd, mut lane: 
     }
 }
 
-priv fn speak(d: std.sync.Shared<std.sync.Mutex<Desk>>, fd: std.os.Fd, mut lane: samebox.session.Lane)
+priv fn speak(d: std.sync.Shared<std.sync.Mutex<Desk>>, fd: std.os.Fd, mut lane: samebox.session.Lane, mine: samebox.node.Hello)
     needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout, samebox.session.Refused, std.tasks.Cancelled } {
+    while !(d.with_mutex { mut x => x.seated }) { if (d.with_mutex { mut x => x.closing }) { return }; std.tasks.sleep(std.time.millis(5))? }
+    samebox.session.send(fd, mut lane, 'H', std.json.encode(mine), 0)?
     let (last, worked, told) = (std.sys.Clock.now(), 0u64, false)
     while true {
         let (closing, ready, bytes, pieces) = d.with_mutex { mut x => (x.closing, x.ready, x.bytes, next(mut x)) }
@@ -122,9 +126,9 @@ priv fn heeding(d: std.sync.Shared<std.sync.Mutex<Desk>>, fd: std.os.Fd, from: s
     try { hear(d, fd, mut lane)?; "" } catch { samebox.session.Refused { why } => why, std.tasks.Timeout {} => "stopped answering", std.tasks.Cancelled { .. } => "", std.sys.IoError { path, kind } => samebox.node.reason(std.sys.IoError { path, kind }) }
 }
 
-priv fn speaking(d: std.sync.Shared<std.sync.Mutex<Desk>>, fd: std.os.Fd, from: samebox.session.Lane) -> str needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
+priv fn speaking(d: std.sync.Shared<std.sync.Mutex<Desk>>, fd: std.os.Fd, from: samebox.session.Lane, mine: samebox.node.Hello) -> str needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
     let lane = from.clone()
-    try { speak(d, fd, mut lane)?; "" } catch { samebox.session.Refused { why } => why, std.tasks.Timeout {} => "stopped answering", std.tasks.Cancelled { .. } => "", std.sys.IoError { path, kind } => samebox.node.reason(std.sys.IoError { path, kind }) }
+    try { speak(d, fd, mut lane, mine)?; "" } catch { samebox.session.Refused { why } => why, std.tasks.Timeout {} => "stopped answering", std.tasks.Cancelled { .. } => "", std.sys.IoError { path, kind } => samebox.node.reason(std.sys.IoError { path, kind }) }
 }
 
 pub fn follow(d: std.sync.Shared<std.sync.Mutex<Desk>>, fd: std.os.Fd, key: [u8; 32], instance: str, device: str, name: str) -> str
@@ -135,8 +139,8 @@ pub fn follow(d: std.sync.Shared<std.sync.Mutex<Desk>>, fd: std.os.Fd, key: [u8;
         _ => ?,
     }
     let mine = samebox.node.Hello { instance: instance.clone(), device: device.clone(), name: name.clone(), port: samebox.config.PORT.to_u64(), addresses: [], version: samebox.control.VERSION.clone(), looks: true }
-    let (theirs, k) = with_timeout(std.time.seconds(20)) { let after = k.clone(); let h = samebox.node.greet(fd, mut after, mine)?; (h, after) }
-    race { heeding(d, fd, k.recv, theirs), speaking(d, fd, k.send) }
+    let (theirs, k) = with_timeout(std.time.seconds(20)) { let after = k.clone(); let h = samebox.node.greeting(fd, mut after, mine)?; (h, after) }
+    race { heeding(d, fd, k.recv, theirs), speaking(d, fd, k.send, mine) }
 }
 
 pub struct Copy { pub entry: samebox.state.Entry, pub hosts: Vec<u64> }

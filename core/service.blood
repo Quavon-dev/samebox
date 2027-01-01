@@ -239,11 +239,14 @@ priv fn plan(mut x: samebox.world.World, now: u64, mut starts: Vec<str>, mut cal
         if !x.views.contains(b.id) { continue }
         let to: Vec<(str, str, samebox.world.Try)> = []
         for a in b.addresses { to.push((a.clone(), "", attempt(x, b.id, a))) }
-        for k in b.known { if !k.address.is_empty() && !b.addresses.contains(k.address) { to.push((k.address.clone(), k.device.clone(), attempt(x, b.id, k.address))) } }
+        for k in b.known { if !k.address.is_empty() && !(to.any { o => o.0 == k.address }) { to.push((k.address.clone(), k.device.clone(), attempt(x, b.id, k.address))) } }
         to.sort_by { (one: (str, str, samebox.world.Try), two: (str, str, samebox.world.Try)) -> Ordering => one.2.next.cmp(two.2.next) }
         for (address, device, t) in to {
             let name = "${b.id} $address"
-            if now < t.next || samebox.shelf.met(x, b.id, address, if t.device.is_empty() { device } else { t.device }) { continue }
+            if samebox.shelf.met(x, b.id, address, "") { continue }
+            let busy = samebox.shelf.met(x, b.id, address, if t.device.is_empty() { device } else { t.device })
+            let (call, next, idle) = samebox.shelf.rest(busy, t.next, t.idle, now)
+            if !call { if idle != t.idle { x.tries.insert(name, samebox.world.Try { next, wait: t.wait, device: t.device.clone(), idle }) }; continue }
             let wait = std.num.min(t.wait * 2, LOOK_WAIT)
             x.tries.insert(name, samebox.world.Try { next: now + wait, wait, device: t.device.clone() })
             calls.push(samebox.node.Target { box: b.id.clone(), address: address.clone() })
@@ -803,7 +806,7 @@ priv fn obey(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, errands: s
             let gone = "there is no such box"
             if (w.with_mutex { mut x => samebox.shelf.find(x, a.box) }) is .None { fail No { why: gone } }
             let root = place(w, a.path)?
-            let trouble = w.with_mutex { mut x => if samebox.shelf.find(x, a.box) is .Some(b) { let _ = samebox.world.learn(x.config.device, mut b.known, samebox.shelf.hints(x, a.box), wall()); take_in(mut x, samebox.config.Saved { path: root, ..b }) } else { gone.clone() } }
+            let trouble = w.with_mutex { mut x => if samebox.shelf.find(x, a.box) is .Some(b) { let known = samebox.shelf.members(x, b, wall()); take_in(mut x, samebox.config.Saved { path: root, known, ..b }) } else { gone.clone() } }
             if !trouble.is_empty() { fail No { why: trouble } }
             samebox.shelf.clear(w.with_mutex { mut x => x.facts.home.clone() }, wall(), a.box)
             r.value = a.box.clone()

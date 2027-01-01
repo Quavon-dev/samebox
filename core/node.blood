@@ -72,6 +72,10 @@ pub fn introduce(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: st
 
 fn greet(fd: std.os.Fd, mut k: samebox.session.Keys, mine: Hello) -> Hello needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout, samebox.session.Refused } {
     samebox.session.send(fd, mut k.send, 'H', std.json.encode(mine), 0)?
+    greeting(fd, mut k, mine)?
+}
+
+fn greeting(fd: std.os.Fd, mut k: samebox.session.Keys, mine: Hello) -> Hello needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout, samebox.session.Refused } {
     let theirs = try { std.json.decode<Hello>(text_of(samebox.session.recv(fd, mut k.recv)?, 'H')?)? } catch { std.json.Bad { .. } => fail bad(), _ => ? }
     if theirs.device.len() != 16 || !std.enc.is_lower_hex(theirs.device) || theirs.instance.len() != 16 || theirs.port == 0 || theirs.port > 65535 { fail bad() }
     if theirs.device == mine.device && theirs.instance != mine.instance {

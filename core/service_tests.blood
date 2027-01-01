@@ -196,6 +196,38 @@ test "a computer another one names is called, and one that never answers waits b
     }
 }
 
+test "an address of a connected computer is tried again after a minute, and another one that answers there is let in" {
+    let b = samebox.config.Saved { addresses: ["10.0.0.1:1"], ..blank(std.enc.hex_str(Vec.filled<u8>(32, 1u8)), "Work", "", "0000000000000001") }
+    let x = samebox.world.World.new(samebox.world.Facts { home: "/h", user: "/u", search: 1, unit: "" }, samebox.config.Config { device: "aaaaaaaaaaaaaaaa", name: "me", boxes: [], looks: [b.clone()] }, "5555555555555555")
+    samebox.shelf.care(mut x, b.id, 0)
+    x.tries.insert("${b.id} 10.0.0.1:1", samebox.world.Try { next: 0, wait: SECOND, device: "bbbbbbbbbbbbbbbb" })
+    x.guests.insert(1, samebox.shelf.Guest { box: b.id.clone(), device: "bbbbbbbbbbbbbbbb", name: "b", instance: "1", address: "10.0.0.3:1" })
+    let (starts, calls): (Vec<str>, Vec<samebox.node.Target>) = ([], [])
+    for at in 5..65 { plan(mut x, at * SECOND, mut starts, mut calls) }
+    assert calls.is_empty()
+    plan(mut x, 65 * SECOND, mut starts, mut calls)
+    assert calls.len() == 1
+    plan(mut x, 90 * SECOND, mut starts, mut calls)
+    assert calls.len() == 1
+    x.guests = Map.new()
+    plan(mut x, 91 * SECOND, mut starts, mut calls)
+    assert calls.len() == 2
+}
+
+priv fn of(device: str, address: str) -> samebox.config.Known { samebox.config.Known { device: device.clone(), name: "n", address: address.clone(), seen: 1 } }
+
+test "an address saved for two computers is one address, and one in use is left alone" {
+    let b = samebox.config.Saved { known: [of("bbbbbbbbbbbbbbbb", "10.0.0.1:1"), of("bbbbbbbbbbbbbbbb", "10.0.0.3:1"), of("cccccccccccccccc", "10.0.0.1:1")], ..blank(std.enc.hex_str(Vec.filled<u8>(32, 1u8)), "Work", "", "0000000000000001") }
+    let x = samebox.world.World.new(samebox.world.Facts { home: "/h", user: "/u", search: 1, unit: "" }, samebox.config.Config { device: "aaaaaaaaaaaaaaaa", name: "me", boxes: [], looks: [b.clone()] }, "5555555555555555")
+    samebox.shelf.care(mut x, b.id, 0)
+    x.guests.insert(1, samebox.shelf.Guest { box: b.id.clone(), device: "bbbbbbbbbbbbbbbb", name: "b", instance: "1", address: "10.0.0.3:1" })
+    let (starts, calls): (Vec<str>, Vec<samebox.node.Target>) = ([], [])
+    for at in 5..65 { plan(mut x, at * SECOND, mut starts, mut calls) }
+    assert calls.is_empty()
+    for at in 65..69 { plan(mut x, at * SECOND, mut starts, mut calls) }
+    assert calls.map({ c => c.address.clone() }).all({ a => a == "10.0.0.1:1" }) && calls.len() == 1
+}
+
 test "somebody who only looks does not stop the call to that computer, and syncing a box ends looking into it" {
     let b = samebox.config.Saved { addresses: ["10.0.0.2:1"], ..blank(std.enc.hex_str(Vec.filled<u8>(32, 1u8)), "Work", "/w", "0000000000000001") }
     let x = samebox.world.World.new(samebox.world.Facts { home: "/h", user: "/u", search: 1, unit: "" }, samebox.config.Config { device: "aaaaaaaaaaaaaaaa", name: "me", boxes: [b.clone()], looks: [b.clone()] }, "5555555555555555")

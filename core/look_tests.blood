@@ -60,6 +60,7 @@ priv fn visit(last: u8) -> (str, str, str) needs { std.os.Libc, std.sys.Net, std
     defer std.sync.Shared.release_mutex(move d)
     scope {
         let hosting = fork { serve(listener, key, [entry("a", 1, "hello"), entry("b", 1, "hello")], last) }
+        welcome(d)
         let visiting = fork { look_in(d, at, key) }
         let (said, turns) = ("", 0u64)
         while !said.contains("missing") && turns < 1000 {
@@ -229,6 +230,7 @@ priv fn hear_one(kind: u8, text: str, turn: bool) -> (str, bool, bool) needs { s
     defer std.sync.Shared.release_mutex(move d)
     scope {
         let hosting = fork { shout(listener, key, kind, text) }
+        welcome(d)
         let visiting = fork { look_in(d, at, key) }
         let (listed, waited) = (false, false)
         for _ in 0..200 {
@@ -277,7 +279,8 @@ test "every large list needs a turn of its own" {
         let large = std.json.encode([entry("${std.text.repeat("${std.text.repeat("x", 200)}/", 5)}$i", 1, "a") for i in 0..4000])
         scope {
             let hosting = fork { shout(listener, key, 'I', large, 2) }
-            let visiting = fork { look_in(d, at, key) }
+            welcome(d)
+        let visiting = fork { look_in(d, at, key) }
             let listed = false
             for _ in 0..400 {
                 if waits(d) { give_turn(d) }
@@ -292,6 +295,25 @@ test "every large list needs a turn of its own" {
             let _ = visiting.join_ok()
             let _ = hosting.join_ok()
             assert listed && !kept && ended && again
+        }
+    }
+}
+
+test "nobody learns that we look before they have a seat" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let key = samebox.session.array32(Vec.filled<u8>(32, 1u8))
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let at = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, std.sys.Net.local_port(listener)?)
+        let d = std.sync.Shared.new_mutex<Desk>(Desk {})
+        defer std.sync.Shared.release_mutex(move d)
+        scope {
+            let hosting = fork { serve(listener, key, [entry("a", 1, "hello")], 0) }
+            let visiting = fork { look_in(d, at, key) }
+            let met = false
+            for _ in 0..400 { if take(d).any({ h => h is .Met { .. } }) { met = true; break }; let _ = try std.tasks.sleep(std.time.millis(5)) }
+            close(d)
+            assert (visiting.join_ok(), hosting.join_ok(), met) == ("", "", true)
         }
     }
 }

@@ -33,7 +33,7 @@ test "a computer is seated only while somebody looks, and never ourselves" {
     care(mut x, "box", 100)
     assert seat(mut x, "box", "10.0.0.2:1", "bbbbbbbbbbbbbbbb", "b", "5555555555555555", 9) == 0
     let first = seat(mut x, "box", "10.0.0.2:1", "bbbbbbbbbbbbbbbb", "b", "1", 9)
-    let conn = seat(mut x, "box", "10.0.0.3:1", "bbbbbbbbbbbbbbbb", "b", "1", 9)
+    let conn = seat(mut x, "box", "10.0.0.3:1", "bbbbbbbbbbbbbbbb", "b", "2", 9)
     assert first != 0 && conn != 0 && x.guests.keys() == [conn]
     for address in ["10.0.0.2:1", "10.0.0.3:1"] { assert x.tries.lookup("box $address") is .Some(t) && met(x, "box", address, t.device) }
     assert x.config.looks[0].known.len() == 1 && x.config.boxes.is_empty()
@@ -209,7 +209,7 @@ priv fn come_back(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, old: 
         if (w.with_mutex { mut x => if x.guests.get_view(old) is .Some(g) { !g.due.is_empty() } else { false } }) { break }
         let _ = try std.tasks.sleep(std.time.millis(5))
     }
-    let conn = w.with_mutex { mut x => seat(mut x, "box", "10.0.0.3:1", "bbbbbbbbbbbbbbbb", "b", "1", 9) }
+    let conn = w.with_mutex { mut x => let _ = x.guests.remove(old); shelve(mut x, "box") { mut c => samebox.look.gone(mut c, old) }; seat(mut x, "box", "10.0.0.3:1", "bbbbbbbbbbbbbbbb", "b", "1", 9) }
     let _ = try std.tasks.sleep(std.time.millis((RETURN / 1_000_000 + 500).to_i64()))
     w.with_mutex { mut x => alter(mut x, conn) { mut g => g.ready = true }; shelve(mut x, "box") { mut c => samebox.look.take_in(mut c, conn, [entry("a.txt", "hello", false)]) } }
     let _ = answer_all(w, conn, ["hello"])
@@ -401,15 +401,123 @@ test "computers one member names take only a few lines and push out nobody" {
     assert x.told.len() == LINES && x.told.contains("box bbbbbbbbbbbbbbbb")
 }
 
-test "a computer that answers at an address listed for another one keeps its newer connection" {
+test "a computer that is connected keeps its connection when it answers at a second address" {
     for hinted in [true, false] {
         let x = world("/h")
         care(mut x, "box", 9)
         if hinted { hear_of(mut x, "box", "eeeeeeeeeeeeeeee", [member(1, 9)], 90) } else { x.config.looks[0].known = [member(1, 9)] }
         let first = seat(mut x, "box", "10.0.0.2:1", "bbbbbbbbbbbbbbbb", "b", "1", 9)
-        let second = seat(mut x, "box", "10.0.1.1:1", "bbbbbbbbbbbbbbbb", "b", "1", 9, hinted)
-        assert first != 0 && second != 0 && x.guests.keys() == [second]
+        assert first != 0 && seat(mut x, "box", "10.0.1.1:1", "bbbbbbbbbbbbbbbb", "b", "1", 9, hinted) == 0 && x.guests.keys() == [first]
         assert guide(mut x, "box", 100, 5).is_empty() && x.tries.lookup("box 10.0.1.1:1") is .Some(t) && t.device == "bbbbbbbbbbbbbbbb"
+        assert guide(mut x, "box", 100 + MINUTE, 5).len() == (if hinted { 1 } else { 0 })
+        assert guide(mut x, "box", 200 + MINUTE, 5).is_empty()
+        let _ = x.guests.remove(first)
+        assert guide(mut x, "box", 300 + MINUTE, 5).len() == (if hinted { 1 } else { 0 })
+        assert seat(mut x, "box", "10.0.0.2:1", "bbbbbbbbbbbbbbbb", "b", "1", 9) != 0 && seat(mut x, "box", "10.0.0.2:1", "bbbbbbbbbbbbbbbb", "b", "2", 9) != 0 && x.guests.len() == 1
+    }
+}
+
+test "a computer with two addresses keeps the connection it has" {
+    let x = world("/h")
+    care(mut x, "box", 9)
+    let first = seat(mut x, "box", "10.0.0.2:1", "bbbbbbbbbbbbbbbb", "b", "1", 9)
+    assert seat(mut x, "box", "10.0.0.3:1", "bbbbbbbbbbbbbbbb", "b", "1", 9) == 0 && x.guests.keys() == [first]
+}
+
+test "a computer that moved is saved at its new address too, and syncing takes the new one" {
+    let x = world("/h")
+    care(mut x, "box", 9)
+    x.config.looks[0].known = [samebox.config.Known { address: "10.0.9.9:1", ..member(1, 5) }]
+    for address in ["10.0.1.1:1", "10.0.1.2:1"] {
+        assert seat(mut x, "box", address, member(1, 9).device, "n", address, 9, true) != 0
+        x.guests = Map.new()
+        assert x.config.looks[0].known.map({ k => k.address.clone() }) == ["10.0.9.9:1", address.clone()]
+    }
+    let real = seat(mut x, "box", "10.0.9.9:1", member(1, 9).device, "n", "1", 9)
+    x.config.looks[0].known = [samebox.config.Known { address: "10.0.9.9:1", ..member(1, 5) }, samebox.config.Known { address: "10.0.1.2:1", ..member(1, 5) }]
+    assert seat(mut x, "box", "10.0.1.2:1", member(1, 9).device, "n", "2", 9) == 0 && x.guests.keys() == [real]
+    x.guests = Map.new()
+    assert seat(mut x, "box", "10.0.1.2:1", member(1, 9).device, "n", "2", 9) != 0 && x.config.looks[0].known.len() == 2
+    assert members(x, x.config.looks[0], 10).map({ k => k.address.clone() }) == ["10.0.1.2:1"]
+}
+
+test "the address a named computer is connected at is not called again" {
+    let x = world("/h")
+    care(mut x, "box", 9)
+    x.config.looks[0].known = [member(n, 5) for n in 1..4]
+    hear_of(mut x, "box", "eeeeeeeeeeeeeeee", [member(9, 9)], 90)
+    assert seat(mut x, "box", member(9, 9).address, member(9, 9).device, "n", "1", 9, true) != 0
+    for at in 1u64..5 { assert guide(mut x, "box", at * 2 * MINUTE, 5).is_empty() }
+    x.guests = Map.new()
+    assert guide(mut x, "box", 10 * MINUTE, 5).len() == 1
+}
+
+test "a second address pushes no other computer out of a full list" {
+    let x = world("/h")
+    care(mut x, "box", 9)
+    x.config.looks[0].known = [member(n, 5) for n in 1..65]
+    assert seat(mut x, "box", "10.0.9.9:1", member(3, 9).device, "n", "1", 9, true) != 0
+    assert x.config.looks[0].known.map({ k => k.device.clone() }) == [member(n, 5).device.clone() for n in 1..65]
+}
+
+test "a computer that refuses is a trouble only while no other one answers" {
+    let x = world("/h")
+    care(mut x, "box", 9)
+    let b = x.config.looks[0].clone()
+    let conn = seat(mut x, "box", "10.0.0.2:1", "bbbbbbbbbbbbbbbb", "b", "1", 9)
+    blame(mut x, b, 0, "paused")
+    assert x.trouble.is_empty()
+    blame(mut x, b, conn, "paused")
+    assert x.trouble.len() == 1
+}
+
+test "a list that changed while it was searched is searched again" {
+    let x = world("/h")
+    care(mut x, "box", 9)
+    let s = samebox.look.Search.new("", "f9")
+    shelve(mut x, "box") { mut c =>
+        samebox.look.take_in(mut c, 2, [entry("g", "x", false)])
+        samebox.look.take_in(mut c, 1, [entry("f$n", "x", false) for n in 0..10])
+        let _ = samebox.look.step(mut c, mut s, 5)
+        samebox.look.gone(mut c, 2)
+    }
+    let w = std.sync.Shared.new_mutex<samebox.world.World>(move x)
+    defer std.sync.Shared.release_mutex(move w)
+    assert settle(w, "box", move s, 0, 9).total == 1
+}
+
+layer Sluggish: std.sys.Fs needs { std.sys.Fs, std.sys.Clock } {
+    fn create_dir_mode(path: str, mode: u32) fails { std.sys.IoError } { std.sys.Fs.create_dir_mode(path, mode)?; if path.contains("/opened/") { std.sys.Clock.sleep(std.time.millis(300)) } }
+    ..
+}
+
+priv fn forget_late(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>) needs { std.tasks.Tasks } {
+    for _ in 0..2000 {
+        if (w.with_mutex { mut x => if x.transfers.get_view(7) is .Some(t) && t.state == "placing" { x.config.looks = []; leave(mut x, "box"); true } else { false } }) { return }
+        let _ = try std.tasks.sleep(std.time.millis(2))
+    }
+}
+
+test "a box forgotten while its file is put in place leaves no copy behind" {
+    provide { std.sys.Host, std.sys.FsSys, samebeam.radio.Radio, std.tasks.PoolTasks, Sluggish } {
+        let base = std.r#test.TempDir.with_prefix("samebox")?
+        defer std.r#test.TempDir.close_quiet(move base)
+        let home = std.r#test.TempDir.path(base).clone()
+        std.sys.Fs.make_dir_all("$home/opened")?
+        let x = world(home)
+        care(mut x, "box", std.sys.Clock.now())
+        let conn = seat(mut x, "box", "10.0.0.2:1", "bbbbbbbbbbbbbbbb", "b", "1", 9)
+        alter(mut x, conn) { mut g => g.ready = true }
+        shelve(mut x, "box") { mut c => samebox.look.take_in(mut c, conn, [entry("a.txt", "hello", false)]) }
+        let w = std.sync.Shared.new_mutex<samebox.world.World>(move x)
+        defer std.sync.Shared.release_mutex(move w)
+        scope {
+            let a = fork { forget_late(w) }
+            let t = opening(w, conn, "a.txt", "$home/opened", true)
+            let _ = a.join_ok()
+            assert t.state == "failed" && t.why == "cancelled" && (w.with_mutex { mut y => y.config.looks.is_empty() })
+        }
+        assert opened_in(home)?.is_empty()
     }
 }
 
