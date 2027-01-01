@@ -177,7 +177,7 @@ priv fn sweep(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>) needs { s
 }
 
 priv fn mind(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, starts: std.sync.Channel<str>)
-    needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     loop {
         let next: Option<str> = try starts.recv()
         let .Some(id) = next else { return }
@@ -223,12 +223,6 @@ priv fn old_events(home: str) -> Vec<samebox.control.Event> needs { std.sys.Fs }
     got ?? []
 }
 
-priv fn save(mut x: samebox.world.World) needs { std.sys.Fs } {
-    if !x.dirty { return }
-    let done = try samebox.config.store(x.facts.home, x.config)
-    if done is .Ok(_) { x.dirty = false; let _ = x.trouble.remove("settings") } else { x.trouble.insert("settings", "cannot save settings in ${x.facts.home}") }
-}
-
 priv fn manage(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, starts: std.sync.Channel<str>, calls: std.sync.Channel<samebox.node.Target>)
     needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let measured = std.sys.Clock.now()
@@ -242,7 +236,7 @@ priv fn manage(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, starts: 
             x.pairings.retain { p => p.until > today }
             samebox.parcel.expire(mut x, today)
             plan(mut x, now, mut new_starts, mut new_calls)
-            save(mut x)
+            samebox.world.save(mut x)
             if now - kept >= 30 * SECOND { keep_events(mut x) }
             if now - measured >= SECOND {
                 for b in x.config.boxes {
@@ -361,8 +355,16 @@ priv fn place(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, path: str
 }
 
 priv fn keep(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, b: samebox.config.Saved) needs { std.sys.Fs } fails { No } {
-    let trouble = w.with_mutex { mut x => samebox.world.put(mut x, b); save(mut x); x.trouble.lookup("settings") ?? "" }
+    let trouble = w.with_mutex { mut x =>
+        samebox.world.put(mut x, samebox.config.Saved { era: if samebox.world.find(x, b.id) is .Some(now) { now.era } else { b.era }, ..b.clone() })
+        samebox.world.save(mut x)
+        x.trouble.lookup("settings") ?? ""
+    }
     if !trouble.is_empty() { fail No { why: trouble } }
+}
+
+priv fn forget_seen(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: str) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.remove(samebox.config.seen(w.with_mutex { mut x => x.facts.home.clone() }, id))
 }
 
 priv fn blank(key: str, name: str, path: str, device: str) -> samebox.config.Saved {
@@ -472,7 +474,7 @@ priv fn report(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, since: u
     }
 }
 
-priv fn doctor(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>) -> str needs { std.sys.Net, std.sys.Process } {
+priv fn doctor(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Process } {
     let me = std.sys.Process.pid()
     let mine = std.text.join(samebox.node.locals(), ", ")
     w.with_mutex { mut x =>
@@ -481,6 +483,10 @@ priv fn doctor(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>) -> str n
             let online: u64 = 0
             for l in x.links.values() { if l.box == b.id && !l.closing { online += 1 } }
             lines.push("${b.name}: $online of ${b.known.len()} known computers connected")
+            if (try samebox.store.seen(samebox.config.seen(x.facts.home, b.id))) is .Ok(.Some(s)) {
+                if s.other_ids >= samebox.store.MOST || s.other_times >= samebox.store.MOST { lines.push("note: ${b.name}: something changes its hidden folder between starts, so a restored backup may go unnoticed") }
+                if s.aside >= samebox.store.MOST { lines.push("note: ${b.name}: it went back to an older state too often, so the next time may go unnoticed; forget the box and join it again to start fresh") }
+            }
         }
         for key in x.trouble.keys() {
             let name = key.clone()
@@ -735,21 +741,24 @@ priv fn obey(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, errands: s
             }
             else if next.len() == b.skip.len() { fail No { why: "$folder is not turned off" } }
             if next.len() > PARTS { fail No { why: "too many folders are turned off" } }
-            let after = samebox.config.Saved { skip: next.clone(), era: if a.value == "on" { b.era + 1 } else { b.era }, ..b.clone() }
-            keep(w, after)?
+            if a.value == "on" { let _ = samebox.node.renew(w, b.id) catch { samebox.node.Gone { why } => fail No { why }, _ => ? } }
+            keep(w, samebox.config.Saved { skip: next.clone(), ..b.clone() })?
             let ticket = fresh_ticket(w)
-            if (w.with_mutex { mut x => samebox.world.alive(x, b.id) }) { wait_for(w, b.id, ticket, .Skip { ticket, folders: next, device: samebox.config.author(after) })? }
+            if (w.with_mutex { mut x => samebox.world.alive(x, b.id) }) { wait_for(w, b.id, ticket, .Skip { ticket, folders: next })? }
         }
-        "forget" => w.with_mutex { mut x =>
-            samebox.world.part(mut x, b.id)
-            x.config.boxes.retain { o => o.id != b.id }
-            x.pairings.retain { p => p.box != b.id }
-            let _ = x.live.remove(b.id)
-            x.events.retain { e => e.box != b.id }
-            x.noted = true
-            x.dirty = true
-            save(mut x)
-        },
+        "forget" => {
+            w.with_mutex { mut x =>
+                samebox.world.part(mut x, b.id)
+                x.config.boxes.retain { o => o.id != b.id }
+                x.pairings.retain { p => p.box != b.id }
+                let _ = x.live.remove(b.id)
+                x.events.retain { e => e.box != b.id }
+                x.noted = true
+                x.dirty = true
+                samebox.world.save(mut x)
+            }
+            forget_seen(w, b.id)
+        }
         "reset" => {
             let fresh = blank(std.enc.hex_str(std.sys.Random.bytes(32)?), b.name, b.path, b.device)
             fresh.begun = b.begun
@@ -759,6 +768,7 @@ priv fn obey(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, errands: s
             fresh.era = b.era
             w.with_mutex { mut x => samebox.world.part(mut x, b.id); x.config.boxes.retain { o => o.id != b.id }; x.pairings.retain { p => p.box != b.id }; let _ = x.live.remove(b.id) }
             keep(w, fresh)?
+            forget_seen(w, b.id)
             r.value = fresh.id.clone()
         }
         "history" => {
@@ -960,8 +970,8 @@ pub fn run(home: str)
         guests.close()
         phones.close()
         asks.close()
-        w.with_mutex { mut x => save(mut x); keep_events(mut x) }
+        w.with_mutex { mut x => samebox.world.save(mut x); keep_events(mut x) }
         Vec.drain_with<std.tasks.Task<(), std.tasks.NoError>>(move helpers) { move t => t.cancel() }
     }
-    w.with_mutex { mut x => save(mut x); keep_events(mut x) }
+    w.with_mutex { mut x => samebox.world.save(mut x); keep_events(mut x) }
 }

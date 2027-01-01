@@ -42,7 +42,9 @@ test "a box that another samebox looks after is left alone until it is free" {
         let _ = samebox.store.open(root, "left")?
         let before = std.sys.Fs.read_text("$root/.samebox/index")?
         let b = samebox.config.Saved { id: "b", name: "Box", path: root.clone(), key: "", device: "left", begun: true, paused: false, keep_days: 0, limit: 0, addresses: [], known: [] }
-        let world = samebox.world.World.new(samebox.world.Facts { home: "/h", user: "/u", search: 1, unit: "" }, samebox.config.Config { device: "left", name: "me", boxes: [] }, "5555555555555555")
+        let home = std.r#test.TempDir.with_prefix("samebox")?
+        defer std.r#test.TempDir.close_quiet(move home)
+        let world = samebox.world.World.new(samebox.world.Facts { home: home.path().clone(), user: "/u", search: 1, unit: "" }, samebox.config.Config { device: "left", name: "me", boxes: [b.clone()] }, "5555555555555555")
         let w = std.sync.Shared.new_mutex<samebox.world.World>(move world)
         defer std.sync.Shared.release_mutex(move w)
         let .Some(lock) = std.sys.Fs.try_lock_path("$root/.samebox/box")? else { assert false; return }
@@ -50,5 +52,74 @@ test "a box that another samebox looks after is left alone until it is free" {
         std.sys.Fs.Lock.release(move lock)
         assert why.contains("another samebox") && std.sys.Fs.read_text("$root/.samebox/index")? == before
         assert (try { work(w, b)?; "" } catch { _ => "failed" }).is_empty() && std.sys.Fs.read_text("$root/.samebox/index")? != before
+        let seen = samebox.config.seen(home.path(), "b")
+        assert std.sys.Fs.exists(seen)?
+        let .Some(now) = w.with_mutex { mut x => let found = samebox.world.find(x, "b"); x.config.boxes = []; found } else { assert false; return }
+        work(w, now)?
+        assert !std.sys.Fs.exists(seen)?
+    }
+}
+
+test "a new name is saved before it is used, and other computers can only force a few" {
+    provide { std.sys.MemFs, std.sys.Random.Live } {
+        let b = samebox.config.Saved { id: "b", name: "Box", path: "/a", key: "", device: "left", begun: true, paused: false, keep_days: 0, limit: 0, addresses: [], known: [] }
+        let w = std.sync.Shared.new_mutex<samebox.world.World>(samebox.world.World.new(samebox.world.Facts { home: "/h", user: "/u", search: 1, unit: "" }, samebox.config.Config { device: "left", name: "me", boxes: [b.clone()] }, "5555555555555555"))
+        defer std.sync.Shared.release_mutex(move w)
+        std.sys.Fs.make_dir_all("/a")?
+        let _ = samebox.store.open("/a", "left")?
+        assert (try { let _ = take_up(w, b)?; "" } catch { Gone { why } => why, _ => "something else" }).contains("cannot save settings")
+        std.sys.Fs.make_dir_all("/h")?
+        let f = take_up(w, b)?
+        let names: Set<str> = Set.new()
+        assert f.device != "left" && std.sys.Fs.read_text("/h/config.json")?.contains(f.device[5..f.device.len()])
+        for _ in 0..samebox.store.MOST + 3 { step_aside(w, "b", mut f)?; let _ = names.insert(f.device.clone()) }
+        assert names.len() == samebox.store.MOST
+        let .Some(now) = w.with_mutex { mut x => samebox.world.find(x, "b") } else { assert false; return }
+        let again = take_up(w, now)?
+        assert again.device == f.device && again.seen.aside == samebox.store.MOST
+    }
+}
+
+priv fn grown(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, root: str, name: str, journal: str, from: u64) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Fs.write("$root/$name", std.bytes.of_str(name))?
+    for _ in 0..500 {
+        w.with_mutex { mut x => samebox.world.change(mut x, "b") { mut l => l.rescan = true } }
+        std.sys.Clock.sleep(std.time.millis(10))
+        if std.sys.Fs.exists(journal)? { let size = std.sys.Fs.lstat(journal)?.len; if size > from { return size } }
+    }
+    from
+}
+
+test "a worker notes a new name at once, takes another when others know more, and notes its journal when it is cancelled" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let base = std.r#test.TempDir.with_prefix("samebox")?
+        defer std.r#test.TempDir.close_quiet(move base)
+        let (root, home) = (samebox.config.slashes(base.join("box")?), samebox.config.slashes(base.join("home")?))
+        for dir in [root.clone(), home.clone()] { std.sys.Fs.make_dir_all(dir)? }
+        let b = samebox.config.Saved { id: "b", name: "Box", path: root.clone(), key: "", device: "left", begun: false, paused: false, keep_days: 0, limit: 0, addresses: [], known: [] }
+        let world = samebox.world.World.new(samebox.world.Facts { home: home.clone(), user: "/u", search: 1, unit: "" }, samebox.config.Config { device: "left", name: "me", boxes: [b] }, "5555555555555555")
+        samebox.world.change(mut world, "b") { mut l => l.running = true }
+        let w = std.sync.Shared.new_mutex<samebox.world.World>(move world)
+        defer std.sync.Shared.release_mutex(move w)
+        let journal = "$root/.samebox/journal-1"
+        let size: u64 = 0
+        scope {
+            let worker = fork { look_after(w, "b") }
+            defer (move worker).cancel()
+            size = grown(w, root, "one", journal, 0)?
+            size = grown(w, root, "two", journal, size)?
+            let name = renew(w, "b")?
+            let noted = false
+            for _ in 0..500 { if samebox.store.seen(samebox.config.seen(home, "b"))? is .Some(s) { noted = s.name == name }; if noted { break }; std.sys.Clock.sleep(std.time.millis(10)) }
+            assert noted
+            let ahead = samebox.state.Entry { path: "three", clock: [samebox.state.Tick { device: name.clone(), count: 9 }], chunks: [], size: 0, deleted: true, exec: false, modified: 0 }
+            w.with_mutex { mut x => samebox.world.change(mut x, "b") { mut l => l.inbox.push(.Index { conn: 1, entries: [ahead.clone()] }) } }
+            let other = name.clone()
+            for _ in 0..500 { if (w.with_mutex { mut x => samebox.world.find(x, "b") }) is .Some(now) { other = samebox.config.author(now) }; if other != name { break }; std.sys.Clock.sleep(std.time.millis(10)) }
+            assert other != name
+            std.sys.Clock.sleep(std.time.millis(100))
+        }
+        let .Some(seen) = samebox.store.seen(samebox.config.seen(home, "b"))? else { assert false; return }
+        assert size > 0 && seen.size == std.sys.Fs.lstat(journal)?.len && seen.size > size
     }
 }

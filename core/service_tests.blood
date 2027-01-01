@@ -153,3 +153,16 @@ test "a folder that was not checked in time says so, and old answers end with th
     learn(mut x, [], found, 8)
     assert x.looked == 7 && x.notes.is_empty() && x.look == ["/a"]
 }
+
+test "older settings do not bring an old name back" {
+    provide { std.sys.MemFs, std.sys.Random.Live } {
+        std.sys.Fs.make_dir_all("/h")?
+        let b = samebox.config.Saved { id: "b", name: "Box", path: "/a", key: "", device: "left", begun: true, paused: false, keep_days: 0, limit: 0, addresses: [], known: [] }
+        let w = std.sync.Shared.new_mutex<samebox.world.World>(samebox.world.World.new(samebox.world.Facts { home: "/h", user: "/u", search: 1, unit: "" }, samebox.config.Config { device: "left", name: "me", boxes: [b.clone()] }, "5555555555555555"))
+        defer std.sync.Shared.release_mutex(move w)
+        let name = samebox.node.renew(w, "b")?
+        keep(w, samebox.config.Saved { limit: 5, ..b }) catch { No { .. } => assert false }
+        let .Some(now) = w.with_mutex { mut x => samebox.world.find(x, "b") } else { assert false; return }
+        assert now.limit == 5 && samebox.config.author(now) == name
+    }
+}

@@ -5,6 +5,8 @@
 - An iPhone app that sends to and receives from Android phones and computers nearby. For now you build it yourself, see [CONTRIBUTING.md](CONTRIBUTING.md#the-iphone-app)
 - Cancelling no longer deletes files after the sending device was told that they have arrived. This could happen in the last moment with a device nearby, and after a crash with a code
 - Files from a device nearby that had arrived and been saved completely before a crash are put in place at the next start instead of being deleted after an hour. If that fails, Samebox keeps them and the window says where
+- Samebox notices when a computer was restored from a backup. A file you change there before it has caught up no longer replaces a newer version from another computer, or is replaced by it; you get both. See [the help](docs/help.md#restored-a-computer-from-a-backup) for the cases it cannot see at once
+- A file that was changed under more than 64 names, for example after very many restores, stops alone and Samebox names it. It no longer holds up the whole box
 
 ## 1.0.0
 

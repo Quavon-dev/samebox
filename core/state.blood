@@ -5,6 +5,7 @@ pub const MAX_CHUNK: u64 = 4194304
 pub const META: str = ".samebox"
 pub const MAX_NAME: u64 = 255
 pub const MAX_DATE: i64 = 4_611_686_018_427_387_904
+pub const AUTHORS: u64 = 64
 priv const MAX_RULES: u64 = 1000
 priv const MARK: str = " (conflict "
 
@@ -203,7 +204,7 @@ pub fn is_hash(text: str) -> bool {
 }
 
 pub fn valid(entry: Entry) -> bool {
-    if !safe_path(entry.path) || entry.clock.is_empty() || entry.clock.len() > 64 { return false }
+    if !safe_path(entry.path) || entry.clock.is_empty() || entry.clock.len() > AUTHORS { return false }
     if entry.modified > MAX_DATE || entry.modified < 0 - MAX_DATE { return false }
     for t in entry.clock {
         if t.device.is_empty() || t.device.len() > 32 || t.count == 0 { return false }
