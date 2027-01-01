@@ -142,6 +142,8 @@ priv fn settle(mut x: samebox.world.World, id: u64, over: bool) -> Option<bool> 
     let asker = x.near.asker.clone()
     samebeam.guard.answered(mut x.near.crowd, asker, yes, ticks())
     t.state = if yes { "moving" } else { "cancelled" }
+    let it = "the file "
+    if t.name.starts_with(it) { t.name = t.name[it.len()..t.name.len()].clone() }
     x.transfers.insert(id, t)
     .Some(yes)
 }

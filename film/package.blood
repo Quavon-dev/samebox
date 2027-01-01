@@ -1,6 +1,6 @@
 Package {
     name: "samebox.film"
-    version: "1.0.1"
+    version: "1.1.0"
     entry: "samebox.film.main"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [

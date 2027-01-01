@@ -34,10 +34,10 @@ test "a question ends once, by an answer, by time or when it is taken back" {
         let x = world()
         for (id, state, yes, over, ends, pause) in [(1u64, "asking", false, false, "asking", false), (2, "asking", true, false, "moving", false), (3, "asking", true, true, "moving", false), (4, "cancelled", true, false, "cancelled", true), (5, "asking", false, true, "cancelled", true)] {
             x.near = State { asking: id, asker: "7" }
-            x.transfers.insert(id, samebox.control.Transfer { id, sending: false, state: state.clone(), name: "" })
+            x.transfers.insert(id, samebox.control.Transfer { id, sending: false, state: state.clone(), name: "the file the file a.jpg" })
             if yes { let _ = x.near.accepted.insert(id) }
             let said = settle(mut x, id, over)
-            assert x.transfers.get_view(id) is .Some(t) && t.state == ends
+            assert x.transfers.get_view(id) is .Some(t) && t.state == ends && t.name == if ends == "asking" { "the file the file a.jpg" } else { "the file a.jpg" }
             assert (said is .None) == (ends == "asking") && (said ?? false) == (ends == "moving")
             assert (x.near.asking == 0) == (ends != "asking") && x.near.crowd.shy.contains("7") == pause && x.near.crowd.quiet <= ticks()
         }
