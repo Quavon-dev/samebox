@@ -1,6 +1,6 @@
 Package {
     name: "samebox.tools"
-    version: "1.0.1"
+    version: "1.1.0"
     caps: [.Fs, .Net, .Stdio, .Env, .Clock, .Random, .Scheduler, .Process]
     deps: [Dep { name: "samebox", caps: [.Fs, .Net, .Stdio, .Env, .Clock, .Random, .Scheduler, .Process], allow_ffi: true }]
 }
