@@ -5,13 +5,14 @@ Bug reports with the output of `samebox doctor` help the most. For a bigger chan
 You need [Blood 0.0.28](https://blood-lang.org). Before you send a change:
 
 ```sh
-blood check core/ beam/ cli/ app/ tools/ film/
-for file in beam/aes.blood beam/apple.blood beam/archive.blood beam/cert.blood beam/ask.blood beam/code.blood beam/plist.blood beam/quick.blood beam/wake.blood beam/wire.blood beam/words.blood core/*_tests.blood cli/*_tests.blood app/*_tests.blood; do blood test $file --engine native; done
-blood test "samebeam.guard.nobody can try connections until the four digits fit" "samebeam.mdns.an offer that is written can be read, and broken packets are refused" "samebeam.mdns.an offer ends on time" --engine native
+blood check core/ beam/ cli/ app/ tools/ film/ phone/
+for file in core/*_tests.blood cli/*_tests.blood app/*_tests.blood; do blood test $file --engine native; done
+blood test -k samebeam. --engine native
+blood test -k samebox.mobile. --engine native
 blood test samebox.engine -k "no version is lost" --engine native --release --seeds 0:3000
 ```
 
-Folders and test files are named because Blood 0.0.28 refuses a few unused functions in its own `objc` package, which a run over everything includes.
+Folders, test files and packages are named because Blood 0.0.28 refuses a few unused functions in its own `objc` package, which a run over everything includes. On Windows, leave out `phone/` and the line with `samebox.mobile.`: the iPhone app is checked on macOS and Linux only.
 
 If you touch anything that writes files or talks to another computer, also run the real thing:
 
@@ -33,6 +34,17 @@ It needs clang 19 or newer, the development packages of Wayland, xkbcommon, XCB,
 ## The window on Windows
 
 You need Clang, LLD, the Visual Studio Build Tools and the Windows SDK. Blood 0.0.28 cannot build one of its own packages there as a dependency. `sh .github/windows.sh` in Git Bash copies it into the workspace first. It changes files in your checkout, so run it once and do not commit them.
+
+## The iPhone app
+
+The screens in `phone/` are written in Blood. Swift in `ios/` does what needs Apple's own parts: pickers, preview, sharing, Bonjour, connections and threads. Only this app needs Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen); everything else builds without them. It is built with Xcode 27, runs on iOS 17.4 or newer, and its simulator build is for Macs with Apple silicon.
+
+```sh
+ios/project.sh
+open ios/Samebox.xcodeproj
+```
+
+To sign it with your own team, replace `de.quavon.samebox` in `ios` with your own name first. Then choose the team in Xcode under "Signing & Capabilities", for both targets, `Samebox` and `Share`. `ios/project.sh` writes the project anew, so choose it again after running that.
 
 ## The pictures
 

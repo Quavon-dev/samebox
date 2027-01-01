@@ -312,8 +312,8 @@ priv fn nearby(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, path: st
     w.with_mutex { mut x =>
         if value.is_empty() { x.near.until = samebox.near.ticks() + NEARBY } else {
             x.config.near = into.clone()
-            x.near.shy = Map.new()
-            x.near.quiet = 0
+            x.near.crowd.shy = Map.new()
+            x.near.crowd.quiet = 0
             x.dirty = true
             if into.is_empty() { if x.transfers.lookup(x.near.asking) is .Some(t) { t.state = "cancelled"; x.transfers.insert(t.id, t) } }
         }

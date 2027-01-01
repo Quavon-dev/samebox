@@ -29,11 +29,13 @@ In the app, choose "Send or receive" on both computers. Pick the files on one, t
 
 To receive the same way, switch on "Let devices nearby send to this computer". Until you switch it off, everyone on your network can see the name of this computer and offer files. Nothing arrives before you accept. If you decline, that device has to wait a little before it can ask again, longer each time. Without an open window, the question appears as a small dialog; on Linux that needs the program `zenity`. In a terminal: `samebox nearby on`, then `samebox status` shows an offer, and `samebox accept` or `samebox decline` answers it. A script can answer with `samebox accept CODE`. To send: `samebox give "NAME" FILE`. Links, empty folders and the old versions of a box are left out, and on a Mac or Linux a received program has to be made executable again.
 
+The iPhone app, which for now you have to [build yourself](../CONTRIBUTING.md#the-iphone-app), is found and chosen under "Nearby" like any other device. While it is open, everyone on your Wi-Fi can see its name and offer files, and it asks you each time. Close it and it is gone. iOS does not let an app call Android phones over Bluetooth: if one is missing, open Quick Share on it, or tap "QR code" in the app, pick the files, and scan the code with it.
+
 With any other phone, use the QR code. To send to it, pick the files and choose "For a phone". To get photos or files from it, choose "From a phone". Scan the code with the phone's camera and open the link; there is nothing to install. The phone must be on the same Wi-Fi as the computer. If the page does not open, press "Not opening?" to try the computer's next address, check the firewall, and switch off a VPN on the phone. Guest networks often keep devices apart.
 
 On an iPhone, "Save" puts a file in the Files app. To add a picture to Photos, hold it and choose "Save to Photos". A phone can take up to 500 files at once, each up to 2 GB; large ones may be too much for its browser. Keep the page open and the phone unlocked until it is done.
 
-If files arrive from a phone or a device nearby but cannot be put into your folder, for example because the folder can no longer be changed, Samebox keeps them and says where.
+If files arrive from a phone or a device nearby but cannot be put into your folder, for example because the folder can no longer be changed, Samebox on the computer keeps them and says where.
 
 In a terminal, `samebox phone FILE` shows a code for sending to a phone and `samebox phone` one for getting files from it.
 

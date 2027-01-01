@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- An iPhone app that sends to and receives from Android phones and computers nearby. For now you build it yourself, see [CONTRIBUTING.md](CONTRIBUTING.md#the-iphone-app)
+
 ## 1.0.0
 
 The first release.

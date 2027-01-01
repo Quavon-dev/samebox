@@ -3,8 +3,22 @@ namespace samebeam.guard
 priv const FREE: u64 = 3
 priv const LONGEST: i64 = 60
 priv const FORGET: i64 = 600
+priv const SEATS: u64 = 4
+priv const EACH: u64 = 2
+priv const SHY: i64 = 300
+priv const GRUDGE: i64 = 600
+priv const MINUTE: i64 = 60
+priv const HOUR: i64 = 3600
+priv const TRIES: u64 = 24
+priv const HOURLY: u64 = 150
+priv const NOES: u64 = 20
+priv const CALLERS: u64 = 64
 
 pub struct Guard { pub tries: u64 = 0, pub last: i64 = 0, pub next: i64 = 0 }
+
+pub struct Shy { pub refused: i64, pub quiet: i64 }
+
+pub struct Crowd { pub guests: Vec<str> = [], pub guards: Map<str, Guard> = Map.new(), pub tries: Vec<i64> = [], pub noes: Vec<i64> = [], pub shy: Map<str, Shy> = Map.new(), pub quiet: i64 = 0 }
 
 pub fn enter(mut g: Guard, now: i64) -> bool {
     if now < g.next { return false }
@@ -16,6 +30,43 @@ pub fn enter(mut g: Guard, now: i64) -> bool {
 
 pub fn asked(mut g: Guard) { if g.tries > 0 { g.tries -= 1 } }
 
+pub fn admit(mut c: Crowd, from: str, now: i64) -> bool {
+    if c.guests.len() >= SEATS || c.guests.count({ g => g == from }) >= EACH { return false }
+    c.tries.retain { at => at > now - HOUR }
+    if c.tries.len() >= HOURLY || c.tries.count({ at => at > now - MINUTE }) >= TRIES { return false }
+    if c.guards.len() >= CALLERS && !c.guards.contains(from) {
+        let oldest = from.clone()
+        let at = std.i64.MAX
+        for (who, g) in c.guards.entries() { if g.last < at { oldest = who.clone(); at = g.last } }
+        let _ = c.guards.remove(oldest)
+    }
+    let g = c.guards.lookup(from) ?? Guard {}
+    let good = enter(mut g, now)
+    c.guards.insert(from.clone(), g)
+    if good { c.tries.push(now); c.guests.push(from.clone()) }
+    good
+}
+
+pub fn left(mut c: Crowd, from: str) { for i in 0..c.guests.len() { if c.guests[i] == from { let _ = c.guests.try_remove(i); return } } }
+
+pub fn may_ask(mut c: Crowd, from: str, now: i64) -> bool {
+    if c.quiet > now || (if c.shy.lookup(from) is .Some(it) { it.quiet > now } else { false }) { return false }
+    let _ = try c.tries.pop()
+    if c.guards.lookup(from) is .Some(g) { asked(mut g); c.guards.insert(from.clone(), g) }
+    true
+}
+
+pub fn answered(mut c: Crowd, from: str, yes: bool, now: i64) {
+    c.shy.retain { _, it => it.quiet + GRUDGE > now }
+    if yes { let _ = c.shy.remove(from); c.quiet = 0; return }
+    let refused = std.num.min((c.shy.lookup(from) ?? Shy { refused: 0, quiet: 0 }).refused + 1, 10)
+    c.shy.insert(from.clone(), Shy { refused, quiet: now + std.num.min(SHY, 5 * refused * refused) })
+    c.noes.retain { at => at > now - HOUR }
+    c.noes.push(now)
+    let others = if c.noes.len() > NOES { 10 } else { std.num.min(c.shy.len().to_i64() - 1, 10) }
+    c.quiet = now + std.num.min(SHY, 5 * others * others)
+}
+
 test "nobody can try connections until the four digits fit" {
     let g = Guard {}
     for now in 1000..1100i64 { assert enter(mut g, now); asked(mut g) }
@@ -23,4 +74,34 @@ test "nobody can try connections until the four digits fit" {
     for now in 2000..2060i64 { for _ in 0..200 { if enter(mut g, now) { passed += 1 } } }
     assert passed > FREE && passed < 12
     assert enter(mut g, 3000) && g.tries == 1
+}
+
+test "one device that keeps trying does not shut out the others" {
+    let c = Crowd {}
+    let (pest, all) = (0u64, 0u64)
+    for now in 1000..1060i64 { for _ in 0..50 { if admit(mut c, "1", now) { pest += 1; left(mut c, "1") } } }
+    assert pest < 12 && admit(mut c, "2", 1059)
+    left(mut c, "2")
+    for now in 2000..2060i64 { for who in 0..500 { if admit(mut c, "$who", now) { all += 1; left(mut c, "$who") } } }
+    assert all == TRIES && c.guards.len() <= CALLERS
+    for now in 2060..5000i64 { for who in 0..64 { if admit(mut c, "$who", now) { all += 1; left(mut c, "$who") } } }
+    assert all <= HOURLY + TRIES && c.guests.is_empty()
+    for now in 9000..9100i64 { assert admit(mut c, "3", now) && may_ask(mut c, "3", now); left(mut c, "3") }
+    for (who, times) in [("1", 4u64), ("2", 1), ("3", 1)] { for _ in 0..times { answered(mut c, who, false, 15000) } }
+    assert c.shy.lookup("1") is .Some(it) && it.quiet == 15080 && c.quiet == 15020
+    assert !may_ask(mut c, "4", 15019) && may_ask(mut c, "4", 15020) && !may_ask(mut c, "1", 15079)
+    answered(mut c, "1", false, 19000)
+    assert c.quiet == 19000 && c.shy.len() == 1
+    answered(mut c, "1", true, 19001)
+    assert c.shy.is_empty() && may_ask(mut c, "1", 19001)
+    for who in 0..25 { c.shy = Map.new(); answered(mut c, "$who", false, 30000) }
+    assert c.quiet == 30000 + SHY
+}
+
+test "one device cannot take every seat" {
+    let c = Crowd {}
+    assert admit(mut c, "1", 1000) && admit(mut c, "1", 1000) && !admit(mut c, "1", 1000)
+    assert admit(mut c, "2", 1000) && admit(mut c, "3", 1000) && !admit(mut c, "4", 1000)
+    left(mut c, "1")
+    assert admit(mut c, "4", 1000)
 }

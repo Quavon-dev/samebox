@@ -1,0 +1,350 @@
+namespace samebox.mobile
+
+struct Look { paper: ui.Color, card: ui.Color, line: ui.Color, ink: ui.Color, soft: ui.Color, brand: ui.Color, on_brand: ui.Color, warn: ui.Color, veil: f32 }
+
+priv fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+
+priv fn mix(under: ui.Color, over: ui.Color, amount: f32) -> ui.Color { ui.Color.over_srgb(under, over, amount) }
+
+fn Look.of(dark: bool, veil: f32) -> Look {
+    Look {
+        paper: rgb(if dark { 0x0E0C0D } else { 0xF8F6F5 })
+        card: rgb(if dark { 0x191617 } else { 0xFFFFFF })
+        line: rgb(if dark { 0x322C2E } else { 0xE4DEDD })
+        ink: rgb(if dark { 0xF6F1F0 } else { 0x141112 })
+        soft: rgb(if dark { 0xA69C9D } else { 0x6E6466 })
+        brand: rgb(if dark { 0xE5233F } else { 0xD91C37 })
+        on_brand: rgb(0xFFFFFF)
+        warn: rgb(if dark { 0xF2B03D } else { 0x9A6200 })
+        veil
+    }
+}
+
+priv fn font(pt: f32, face: u8) -> ui.Font { ui.Font.sized(pt, face) }
+
+priv fn words(mut v: ui.View<Msg>, key: str, it: str, f: ui.Font, ink: ui.Color) {
+    let st = v.style(ui.Style { font: f, color: .Some(ink) })
+    v.text_box(key, it, .Fill, .Hug, st)
+}
+
+priv fn cut(it: str, n: u64) -> str { "${it[0..it.floor_char_boundary(n)]}…${it[it.floor_char_boundary(it.len() - n)..it.len()]}" }
+
+priv fn fit(mut v: ui.View<Msg>, it: str, f: ui.Font, room: f32) -> str {
+    if v.measure_text(it, f) <= room { return it.clone() }
+    let (lo, hi): (u64, u64) = (0, it.len() / 2)
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2
+        if v.measure_text(cut(it, mid), f) <= room { lo = mid } else { hi = mid - 1 }
+    }
+    cut(it, lo)
+}
+
+@derive(Copy, Eq) priv enum Kind { Main, Plain, Quiet }
+
+priv fn button(mut v: ui.View<Msg>, l: Look, key: str, label: str, kind: Kind, w: ui.Sizing, move msg: Msg) {
+    let bg = match kind { .Main => l.brand, .Plain => l.card, .Quiet => ui.Color.clear() }
+    let ink = match kind { .Main => l.on_brand, .Plain => l.ink, .Quiet => l.brand }
+    let st = v.style(ui.Style {
+        font: ui.Font.aligned(16.0, ui.FACE_SEMIBOLD, .Center)
+        bg: .Some(bg)
+        pressed_bg: .Some(mix(if kind == .Quiet { l.card } else { bg }, l.ink, 0.12))
+        color: .Some(ink)
+        border_w: if kind == .Plain { 1.0 } else { 0.0 }
+        border: .Some(l.line)
+        radius: 14.0
+        pad: ui.Insets.xy(if kind == .Quiet { 12.0 } else { 18.0 }, 12.0)
+        focus_for: v.scope_id().child(key)
+    })
+    v.button_box(key, label, w, .Fixed(48.0), st, move msg)
+}
+
+priv fn symbol(mut v: ui.View<Msg>, key: str, name: str, box_pt: f32, pt: f32, ink: ui.Color) {
+    v.system_symbol(key, name, box_pt, pt, 2, .Color { color: ink })
+    v.decorative()
+}
+
+priv fn tap(mut v: ui.View<Msg>, l: Look, key: str, name: str, label: str, move msg: Msg) {
+    let st = v.style(ui.Style { pressed_bg: .Some(mix(l.card, l.ink, 0.10)), radius: 12.0, focus_for: v.scope_id().child(key) })
+    v.row(key, ui.Box { w: .Fixed(44.0), h: .Fixed(44.0), justify: .Center, align: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe_label(label)
+        symbol(mut v, "icon", name, 24.0, 17.0, l.soft)
+    }
+}
+
+priv fn card(mut v: ui.View<Msg>, l: Look, key: str, gap: f32, pad: ui.Insets, body: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style { bg: .Some(l.card), border_w: 1.0, border: .Some(l.line), radius: 16.0, pad })
+    v.col(key, ui.Box { style: st, gap }) { mut v => body(mut v) }
+}
+
+priv fn rule(mut v: ui.View<Msg>, l: Look, key: str) {
+    let st = v.style(ui.Style { bg: .Some(l.line), corners: .Sharp })
+    v.rect(key, ui.Box { h: .Fixed(1.0), style: st })
+}
+
+pub fn draw(m: Model, mut v: ui.View<Msg>) {
+    let l = Look.of(m.dark, if m.sharing { 0.0 } else { 0.55 })
+    let open = !m.sharing && (m.asks.len() > 0 || !m.note.is_empty() || !m.doomed.is_empty() || m.draft is .Some(_) || m.sending.step != .Off)
+    let edge = v.style(ui.Style { bg: .Some(if open { ui.Color { r: l.paper.r * 0.45, g: l.paper.g * 0.45, b: l.paper.b * 0.45, a: 1.0 } } else { l.paper }), corners: .Sharp })
+    let ground = v.style(ui.Style { bg: .Some(l.paper), corners: .Sharp })
+    let wide = std.num.min<f32>(v.width() - 32.0, 560.0)
+    v.stack("root", ui.Box { h: .Fill, style: edge }) { mut v =>
+        if !m.sharing { v.col("page", ui.Box { h: .Fill, style: ground }) { mut v =>
+            v.scroll("list", ui.Box { h: .Fill }) { mut v =>
+                v.row("middle", ui.Box { justify: .Center }) { mut v =>
+                    v.col("body", ui.Box { w: .Fixed(wide), gap: 14.0, pad: ui.Insets { top: 20.0, bottom: 20.0 } }) { mut v =>
+                        words(mut v, "title", "Samebox", font(34.0, ui.FACE_SEMIBOLD), l.ink)
+                        v.describe_heading()
+                        me(m, l, wide, mut v)
+                        words(mut v, "near", "Nearby", font(20.0, ui.FACE_SEMIBOLD), l.ink)
+                        v.describe_heading()
+                        near(m, l, wide, mut v)
+                        words(mut v, "received", "Received", font(20.0, ui.FACE_SEMIBOLD), l.ink)
+                        v.describe_heading()
+                        files(m, l, wide, mut v)
+                    }
+                }
+            }
+        } }
+        sheets(m, l, mut v)
+    }
+}
+
+priv fn me(m: Model, l: Look, wide: f32, mut v: ui.View<Msg>) {
+    card(mut v, l, "me", 10.0, ui.Insets { left: 16.0, top: 12.0, right: 8.0, bottom: 16.0 }) { mut v =>
+        v.row("line", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+            symbol(mut v, "sign", if m.visible { "dot.radiowaves.left.and.right" } else { "wifi.slash" }, 30.0, 20.0, if m.visible { l.brand } else { l.warn })
+            v.col("names", ui.Box { gap: 1.0 }) { mut v =>
+                words(mut v, "state", if m.visible { "Visible as" } else { "Not visible" }, font(13.0, ui.FACE_REGULAR), l.soft)
+                let f = font(18.0, ui.FACE_SEMIBOLD)
+                words(mut v, "name", fit(mut v, m.name, f, wide - 170.0), f, l.ink)
+            }
+            if m.visible { button(mut v, l, "change", "Change", .Quiet, .Hug, .Rename) } else { button(mut v, l, "settings", "Settings", .Quiet, .Hug, .Settings) }
+        }
+        if !m.visible { words(mut v, "hint", "Turn on Wi-Fi, and allow Local Network for Samebox in Settings.", font(14.0, ui.FACE_REGULAR), l.soft) }
+    }
+}
+
+priv fn near(m: Model, l: Look, wide: f32, mut v: ui.View<Msg>) {
+    let across: u64 = if wide > 480.0 { 5 } else { 3 }
+    let w = (wide - (across - 1).to_f32() * 8.0) / across.to_f32()
+    v.col("grid", ui.Box { gap: 8.0 }) { mut v =>
+        for line in 0..=m.peers.len() / across {
+            v.row("line $line", ui.Box { gap: 8.0 }) { mut v =>
+                for i in line * across..std.num.min((line + 1) * across, m.peers.len() + 1) {
+                    if i == m.peers.len() { tile(mut v, l, "code", "qrcode", "QR code", "Show a QR code", w, .Plain, .Code); continue }
+                    let p = m.peers[i]
+                    tile(mut v, l, "peer ${p.row}", match p.kind { 2 => "ipad", 3 => "laptopcomputer", _ => "iphone" }, p.name, "Send to ${p.name}", w, .Main, .Send { id: p.id.clone() })
+                }
+            }
+        }
+    }
+    words(mut v, "help", if m.peers.is_empty() { "Looking for devices on your Wi-Fi… Open Quick Share on the other device, or let it scan the QR code." } else { "Tap a device to send. Is an Android phone missing? Open Quick Share on it, or let it scan the QR code." }, font(14.0, ui.FACE_REGULAR), l.soft)
+}
+
+priv fn tile(mut v: ui.View<Msg>, l: Look, key: str, icon: str, name: str, label: str, w: f32, kind: Kind, move msg: Msg) {
+    let st = v.style(ui.Style { pressed_bg: .Some(mix(l.paper, l.ink, 0.08)), radius: 16.0, focus_for: v.scope_id().child(key) })
+    v.col(key, ui.Box { w: .Fixed(w), gap: 8.0, align: .Center, pad: ui.Insets.xy(4.0, 10.0), style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe_label(label)
+        let round = v.style(ui.Style { bg: .Some(if kind == .Main { l.brand } else { l.card }), border_w: if kind == .Main { 0.0 } else { 1.0 }, border: .Some(l.line), radius: 34.0 })
+        v.row("round", ui.Box { w: .Fixed(68.0), h: .Fixed(68.0), justify: .Center, align: .Center, style: round }) { mut v => symbol(mut v, "icon", icon, 40.0, 28.0, if kind == .Main { l.on_brand } else { l.ink }) }
+        let f = ui.Font.aligned(14.0, ui.FACE_REGULAR, .Center)
+        words(mut v, "name", fit(mut v, name, f, (w - 10.0) * 1.7), f, l.ink)
+    }
+}
+
+priv fn bar_of(mut v: ui.View<Msg>, l: Look, part: u64, wide: f32) {
+    let (back, front) = (v.style(ui.Style { bg: .Some(l.line), radius: 3.0 }), v.style(ui.Style { bg: .Some(l.brand), radius: 3.0 }))
+    v.row("bar", ui.Box { w: .Fixed(wide), h: .Fixed(6.0), style: back }) { mut v => v.rect("part", ui.Box { w: .Fixed(wide * std.num.min(part, 100).to_f32() / 100.0), h: .Fixed(6.0), style: front }) }
+}
+
+priv fn files(m: Model, l: Look, wide: f32, mut v: ui.View<Msg>) {
+    card(mut v, l, "files", 0.0, ui.Insets { left: 16.0, top: 4.0, right: 4.0, bottom: 4.0 }) { mut v =>
+        if m.receiving.len() > 0 {
+            v.row("receiving", ui.Box { h: .Fixed(52.0), align: .Center }) { mut v => 
+                v.row("words", ui.Box { w: .Fill }) { mut v => words(mut v, "words", if m.part > 0 { "Receiving… ${m.part} %" } else { "Receiving…" }, font(16.0, ui.FACE_SEMIBOLD), l.brand) }
+                button(mut v, l, "halt", "Cancel", .Quiet, .Hug, .Halt)
+            }
+        }
+        if m.files.is_empty() && m.receiving.is_empty() {
+            v.row("none", ui.Box { pad: ui.Insets { top: 14.0, right: 12.0, bottom: 14.0 } }) { mut v => words(mut v, "words", "Nothing yet. What you receive appears here and in the Files app.", font(15.0, ui.FACE_REGULAR), l.soft) }
+        }
+        for i in 0..m.files.len() {
+            let name = m.files[i]
+            if i > 0 || m.receiving.len() > 0 { rule(mut v, l, "rule$i") }
+            v.row("file $i", ui.Box { h: .Fixed(52.0), align: .Center }) { mut v =>
+                let st = v.style(ui.Style { pressed_bg: .Some(mix(l.card, l.ink, 0.08)), radius: 10.0, focus_for: v.scope_id().child("open") })
+                let shown = samebeam.words.short(name)
+                v.row("open", ui.Box { h: .Fixed(44.0), align: .Center, style: st }) { mut v =>
+                    v.on_click(.Open { name: name.clone() })
+                    v.describe_label("Open $shown")
+                    let f = font(16.0, ui.FACE_REGULAR)
+                    words(mut v, "name", fit(mut v, shown, f, wide - 116.0), f, l.ink)
+                }
+                tap(mut v, l, "share", "square.and.arrow.up", "Share $shown", .Share { name: name.clone() })
+                tap(mut v, l, "delete", "trash", "Delete $shown", .Doom { name: name.clone() })
+            }
+        }
+        if m.more > 0 {
+            rule(mut v, l, "rule")
+            v.row("more", ui.Box { pad: ui.Insets { top: 14.0, right: 12.0, bottom: 14.0 } }) { mut v => words(mut v, "words", "${m.more} more in the Files app.", font(15.0, ui.FACE_REGULAR), l.soft) }
+        }
+    }
+}
+
+priv fn sheets(m: Model, l: Look, mut v: ui.View<Msg>) {
+    if m.asks.len() > 0 { let a = m.asks[0]
+        sheet(mut v, l, "ask ${a.id}", "Accept files?", false, false) { mut v =>
+            words(mut v, "words", "“${a.sender}” wants to send “${a.what}”.", font(16.0, ui.FACE_REGULAR), l.ink)
+            words(mut v, "same", "Both devices must show this code:", font(14.0, ui.FACE_REGULAR), l.soft)
+            words(mut v, "code", a.code, ui.Font.aligned(36.0, ui.FACE_SEMIBOLD, .Center), l.ink)
+            pair(mut v, l, "Decline", .Answer { yes: false }, "Accept", .Answer { yes: true })
+        }
+    } else if !m.note.is_empty() {
+        sheet(mut v, l, "note", "Samebox", true, false) { mut v =>
+            words(mut v, "words", m.note, font(16.0, ui.FACE_REGULAR), l.ink)
+            button(mut v, l, "ok", "OK", .Main, .Fill, .Close)
+        }
+    } else if !m.doomed.is_empty() {
+        sheet(mut v, l, "doomed", "Delete this item?", true, false) { mut v =>
+            words(mut v, "words", "“${samebeam.words.short(m.doomed)}” will be deleted from this device.", font(16.0, ui.FACE_REGULAR), l.ink)
+            pair(mut v, l, "Cancel", .Close, "Delete", .Delete)
+        }
+    } else if m.draft is .Some(draft) {
+        sheet(mut v, l, "rename", "Name of this device", true, false) { mut v =>
+            let st = v.style(ui.Style { font: font(17.0, ui.FACE_REGULAR), bg: .Some(l.paper), color: .Some(if draft.is_empty() { l.soft } else { l.ink }), caret_ink: .Some(l.brand), border_w: 1.0, border: .Some(l.line), radius: 12.0, pad: ui.Insets.xy(14.0, 12.0) })
+            v.field("field", "Name", draft, ui.FieldSpec { h: .Fixed(48.0), style: st }, |move text| .Type { text: move text })
+            v.on_key(.Enter, ui.Mods {}, .Keep)
+            pair(mut v, l, "Cancel", .Close, "Save", .Keep)
+        }
+    } else if m.sending.step != .Off { sending(m, m.sending, l, mut v) }
+}
+
+pub fn field() -> ui.Id { ui.key("root").child("rename").child("across").child("panel").child("body").child("field") }
+
+priv fn pair(mut v: ui.View<Msg>, l: Look, no: str, move left: Msg, yes: str, move right: Msg) {
+    v.row("pair", ui.Box { gap: 12.0, pad: ui.Insets { top: 4.0 } }) { mut v =>
+        button(mut v, l, "no", no, .Plain, .Fill, move left)
+        button(mut v, l, "yes", yes, .Main, .Fill, move right)
+    }
+}
+
+priv fn sheet(mut v: ui.View<Msg>, l: Look, key: str, title: str, closes: bool, top: bool, body: |mut ui.View<Msg>| -> ()) {
+    let veil = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(rgb(0x000000).with_alpha(l.veil)), corners: .Sharp })
+    let (wide, high) = (std.num.min<f32>(v.width() - 24.0, 440.0), v.height() - 24.0)
+    v.col(key, ui.Box { h: .Fill, justify: if top { .Start } else { .Center }, pad: ui.Insets { top: 12.0 }, style: veil }) { mut v =>
+        v.row("across", ui.Box { justify: .Center }) { mut v =>
+            let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(l.card), border_w: 1.0, border: .Some(l.line), radius: 22.0 })
+            v.scroll("panel", ui.Box { w: .Fixed(wide), h: .Hug, max_h: high, style: st }) { mut v =>
+                v.col("body", ui.Box { gap: 14.0, pad: ui.Insets.all(20.0) }) { mut v =>
+                    v.describe_dialog()
+                    if closes { v.key(.Escape, ui.Mods {}, .Close) }
+                    words(mut v, "title", title, font(21.0, ui.FACE_SEMIBOLD), l.ink)
+                    v.describe_heading()
+                    body(mut v)
+                }
+            }
+        }
+    }
+}
+
+priv fn sending(m: Model, s: Sending, l: Look, mut v: ui.View<Msg>) {
+    let count = if s.paths.len() == 1 { "1 item" } else { "${s.paths.len()} items" }
+    let title = match s.step { .Picking => if m.preparing { "Preparing…" } else if s.to.is_empty() { "What do you want to send?" } else { "Send to ${s.to}" }, .Choosing => "Send $count", .Connecting => "Connecting to ${s.to}…", .Waiting => "Accept on ${s.to}", .Sending => "Sending to ${s.to}…", .Sent => "Sent to ${s.to}", .Failed | .Off => "Not sent" }
+    sheet(mut v, l, "sending", title, true, m.sharing || s.step == .Choosing) { mut v =>
+        match s.step {
+            .Off => {}
+            .Picking => {
+                if !m.preparing {
+                    button(mut v, l, "photos", "Photos and videos", .Main, .Fill, .Pick { photos: true })
+                    button(mut v, l, "files", "Files and folders", .Plain, .Fill, .Pick { photos: false })
+                }
+                button(mut v, l, "close", "Cancel", if m.preparing { .Plain } else { .Quiet }, .Fill, .Close)
+            }
+            .Choosing => {
+                if s.code {
+                    code(s, mut v)
+                    words(mut v, "how", "Scan this with the camera of the Android phone, then tap its name here. It must be on the same Wi-Fi.", font(14.0, ui.FACE_REGULAR), l.soft)
+                }
+                if m.peers.is_empty() { words(mut v, "none", if m.visible { "Looking for devices…" } else { "Turn on Wi-Fi, and allow Local Network for Samebox in Settings." }, font(16.0, ui.FACE_REGULAR), l.soft) }
+                if m.peers.count({ p => p.scanned }) > 1 { words(mut v, "twice", "More than one device says it scanned your code. If you scanned it once, somebody nearby may be pretending. Cancel and try again.", font(14.0, ui.FACE_SEMIBOLD), l.warn) }
+                for first in [true, false] { for p in m.peers { if p.scanned == first { peer(mut v, l, p) } } }
+                if !s.code { button(mut v, l, "code", "Device missing? Show a QR code", .Quiet, .Fill, .Code) }
+                button(mut v, l, "close", "Cancel", .Plain, .Fill, .Close)
+            }
+            .Connecting | .Sending => {
+                if s.step == .Sending { bar_of(mut v, l, s.part, std.num.min<f32>(v.vp().w - 24.0, 440.0) - 40.0); words(mut v, "open", "${s.part} % sent. Keep Samebox open and the screen on.", font(14.0, ui.FACE_REGULAR), l.soft) }
+                button(mut v, l, "close", "Cancel", .Plain, .Fill, .Close)
+            }
+            .Waiting => {
+                words(mut v, "same", "Does the other device show this code? So far it only knows the names and sizes.", font(14.0, ui.FACE_REGULAR), l.soft)
+                words(mut v, "code", s.note, ui.Font.aligned(36.0, ui.FACE_SEMIBOLD, .Center), l.ink)
+                pair(mut v, l, "Cancel", .Close, "Yes, send", .Sure)
+            }
+            .Sent => button(mut v, l, "close", "Done", .Main, .Fill, .Close)
+            .Failed => {
+                words(mut v, "why", s.note, font(16.0, ui.FACE_REGULAR), l.ink)
+                pair(mut v, l, "Close", .Close, "Try again", .Again)
+            }
+        }
+    }
+}
+
+priv fn peer(mut v: ui.View<Msg>, l: Look, p: Peer) {
+    let st = v.style(ui.Style { bg: .Some(l.paper), pressed_bg: .Some(mix(l.paper, l.brand, 0.14)), border_w: 1.0, border: .Some(if p.scanned { l.brand } else { l.line }), radius: 14.0, pad: ui.Insets.xy(16.0, 0.0), focus_for: v.scope_id().child("peer ${p.row}") })
+    v.row("peer ${p.row}", ui.Box { h: .Fixed(58.0), gap: 12.0, align: .Center, style: st }) { mut v =>
+        v.on_click(.Send { id: p.id.clone() })
+        v.describe_label("Send to ${p.name}")
+        v.col("names", ui.Box { gap: 1.0 }) { mut v =>
+            let f = font(16.0, ui.FACE_SEMIBOLD)
+            words(mut v, "name", fit(mut v, p.name, f, std.num.min<f32>(v.vp().w - 24.0, 440.0) - 120.0), f, l.ink)
+            if p.scanned { words(mut v, "scanned", "Scanned your code", font(13.0, ui.FACE_REGULAR), l.brand) }
+        }
+        symbol(mut v, "icon", "paperplane.fill", 24.0, 17.0, l.brand)
+    }
+}
+
+priv fn code(s: Sending, mut v: ui.View<Msg>) {
+    let side = samebeam.code.SIDE
+    let dot: f32 = if v.height() < 620.0 { 4.0 } else { 6.0 }
+    v.row("code", ui.Box { justify: .Center }) { mut v =>
+        let paper = v.style(ui.Style { bg: .Some(rgb(0xFFFFFF)), radius: 12.0, pad: ui.Insets.all(dot * 4.0) })
+        v.col("square", ui.Box { w: .Hug, style: paper }) { mut v =>
+            v.describe_image("QR code for the other phone")
+            for y in 0..side {
+                v.canvas_static("$y", ui.Size { w: side.to_f32() * dot, h: dot }) { mut c =>
+                    let from: u64 = 0
+                    for x in 0..=side {
+                        if x < side && s.dots[y * side + x] { continue }
+                        if x > from { bar(mut c, from.to_f32() * dot, x.to_f32() * dot, dot) }
+                        from = x + 1
+                    }
+                }
+                v.decorative()
+            }
+        }
+    }
+}
+
+priv fn bar(mut c: ui.canvas.Ctx, left: f32, right: f32, high: f32) {
+    let ink = rgb(0x000000)
+    let (a, b, d, e) = (ui.canvas.Pt.new(left, 0.0), ui.canvas.Pt.new(right, 0.0), ui.canvas.Pt.new(right, high), ui.canvas.Pt.new(left, high))
+    c.tri_solid(a, b, d, ink, 0)
+    c.tri_solid(a, d, e, ink, 0)
+    c.tri_solid(a, b, e, ink, 0)
+    c.tri_solid(b, d, e, ink, 0)
+}
+
+test "the name a device announces cannot take over a button" {
+    let collides_with_close = "hym4beoku6a4ky5srqjpr4vdvpz3e1bxuwpYY/#e=KC"
+    let m = Model { peers: [Peer { row: 1, id: collides_with_close, name: "Stranger", kind: 1, from: "", scanned: false }], sending: Sending { dots: Vec.filled(samebeam.code.SIDE * samebeam.code.SIDE, false), step: .Choosing } }
+    let scene = ui.Scene.open<Msg>(1024, 390.0, 844.0)
+    let shell = ui.FakeShell {}
+    let _ = ui.Tape { steps: [ui.Input.Tick { now_ns: 1 }] }.run_with(mut scene, mut m, mut shell, ui.OutlineText {}, draw) { mut m, move msg, move cmds => update(mut m, move msg); cmds }
+    let r = scene.rect_of(ui.key("root").child("sending").child("across").child("panel").child("body").child("close")) ?? ui.Rect.zero()
+    assert r.w > 0.0
+    let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5)
+    let _ = ui.Tape { steps: [ui.Input.Down { x, y }, ui.Input.Up { x, y }] }.run_with(mut scene, mut m, mut shell, ui.OutlineText {}, draw) { mut m, move msg, move cmds => update(mut m, move msg); cmds }
+    assert m.sending.step == .Off
+}
