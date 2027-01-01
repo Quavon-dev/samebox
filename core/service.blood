@@ -169,7 +169,7 @@ priv fn run_errands(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, err
     }
 }
 
-priv fn sweep(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+priv fn sweep(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
     loop {
         samebox.parcel.tidy(w)
         if (try std.tasks.sleep(std.time.seconds(60))).is_err() { return }

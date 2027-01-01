@@ -28,7 +28,7 @@ fn script(data: str, seconds: i64) -> str {
 
 fn linux(data: str, seconds: i64) -> str {
     let bytes = std.text.join([data[i * 2..i * 2 + 2].clone() for i in 2..data.len() / 2], " 0x")
-    "on=; for n in 0 1 2 3; do case $$(busctl --auto-start=no --timeout=2 call org.bluez /org/bluez/hci$$n org.freedesktop.DBus.Properties Get ss org.bluez.Adapter1 Powered 2>/dev/null) in *true) on=1; esac; done; [ \"$$on\" ] && command -v bluetoothctl >/dev/null || exit 9; { sleep 1; printf 'agent off\\nmenu advertise\\nservice 0xfe2c 0x$bytes\\nback\\nadvertise broadcast\\n'; sleep $seconds; printf 'advertise off\\nquit\\n'; } | XDG_CACHE_HOME=/dev/null timeout --foreground ${seconds + 10} bluetoothctl >/dev/null 2>&1"
+    "get() { busctl --auto-start=no --timeout=2 call org.bluez /org/bluez/hci$$1 org.freedesktop.DBus.Properties Get ss org.bluez.Adapter1 $$2 2>/dev/null; }; on=; for n in 0 1 2 3; do case $$(get $$n Powered) in *true) on=$$(get $$n Address | cut -s -d '\"' -f 2); esac; [ \"$$on\" ] && break; done; [ \"$$on\" ] && command -v bluetoothctl >/dev/null || exit 9; { sleep 1; printf 'agent off\\nselect %s\\nmenu advertise\\nservice 0xfe2c 0x$bytes\\nback\\nadvertise broadcast\\n' \"$$on\"; sleep $seconds; printf 'advertise off\\nquit\\n'; } | XDG_CACHE_HOME=/dev/null timeout --foreground ${seconds + 10} bluetoothctl >/dev/null 2>&1"
 }
 
 pub fn phones(seconds: i64, going: () -> bool) -> bool needs { std.sys.Process, std.sys.Random, std.sys.Clock, std.tasks.Tasks } {
@@ -47,13 +47,13 @@ test "the signal is the one that Android listens for" {
     assert linux(data, 20).contains("service 0xfe2c 0xfc 0x12 0x8e 0x01 0x42 0x00 ") && linux(data, 20).contains(" 0x07\\nback") && linux(data, 20).contains("sleep 20;") && linux(data, 20).ends_with(" timeout --foreground 30 bluetoothctl >/dev/null 2>&1")
 }
 
-test "on Linux the call goes out only while the adapter is on, and nothing stays behind" {
+test "on Linux the call goes out only through an adapter that is on, and nothing stays behind" {
     if !(std.os.target() is .Linux) { return }
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move t)
         let dir = t.path().clone()
-        for (name, text) in [("busctl", "[ -e $dir/on ] && [ \"$$*\" = '--auto-start=no --timeout=2 call org.bluez /org/bluez/hci1 org.freedesktop.DBus.Properties Get ss org.bluez.Adapter1 Powered' ] && echo v b true || echo v b false"), ("bluetoothctl", "echo $$$$ > $dir/id; exec cat > $dir/got")] {
+        for (name, text) in [("busctl", "one='--auto-start=no --timeout=2 call org.bluez /org/bluez/hci1 org.freedesktop.DBus.Properties Get ss org.bluez.Adapter1'\ncase \"$$*\" in \"$$one Powered\") [ -e $dir/on ] && echo v b true;; *hci2*Powered) [ -e $dir/on ] && echo v b true;; \"$$one Address\") echo 'v s \"00:00:00:00:00:01\"';; *Address) echo 'v s \"00:00:00:00:00:02\"';; *) echo v b false; esac"), ("bluetoothctl", "echo $$$$ > $dir/id; exec cat > $dir/got")] {
             let fd = std.sys.Fs.open("$dir/$name", .CreateNew)?
             defer std.sys.Fs.close_quiet(move fd)
             let _ = std.sys.Fs.write_at(fd, 0, std.bytes.of_str("#!/bin/sh\n$text\n"))?
@@ -64,7 +64,7 @@ test "on Linux the call goes out only while the adapter is on, and nothing stays
         assert samebeam.ask.run(cmd, 10, { => true }) is .Done { it } && it.status is .Code { code: 9 } && !std.sys.Fs.exists("$dir/id")?
         std.sys.Fs.write("$dir/on", [])?
         assert samebeam.ask.run(cmd, 10, { => true }) is .Done { it } && it.status is .Code { code: 0 }
-        assert std.sys.Fs.read_text("$dir/got")? == "agent off\nmenu advertise\nservice 0xfe2c 0xfc 0x12 0x8e 0x01 0x42${" 0x00".repeat(9)}${" 0x07".repeat(10)}\nback\nadvertise broadcast\nadvertise off\nquit\n"
+        assert std.sys.Fs.read_text("$dir/got")? == "agent off\nselect 00:00:00:00:00:01\nmenu advertise\nservice 0xfe2c 0xfc 0x12 0x8e 0x01 0x42${" 0x00".repeat(9)}${" 0x07".repeat(10)}\nback\nadvertise broadcast\nadvertise off\nquit\n"
         let first = std.sys.Fs.read_text("$dir/id")?
         cmd.args = ["-c", "PATH=$dir:$$PATH; ${linux(signal([]), 20)}"]
         assert samebeam.ask.run(cmd, 15, { => let now = std.sys.Fs.read_text("$dir/id") ?? ""; now.is_empty() || now == first }) is .Stopped
