@@ -15,7 +15,7 @@ fn call(socket: str, move about: About, ask: samebox.control.Ask, now: i64) -> C
         if std.sys.Net.send_from(fd, line, 0)? != line.len() { fail std.sys.io(.BrokenPipe, socket) }
         line = std.bytes.Bytes.new()
     }
-    let patience: i64 = if about is .Join | .Send { 40 } else { 10 }
+    let patience: i64 = if about is .Join | .Peek | .Send { 40 } else { 10 }
     Call { fd: move fd, about: move about, got: std.bytes.Bytes.new(), until: now + patience, line: move line, pass, riddle }
 }
 

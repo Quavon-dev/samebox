@@ -79,6 +79,14 @@ fn start_service() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc
     samebox.system.start_service(if std.sys.Fs.exists(beside) ?? false { beside } else { "samebox" }, home)
 }
 
+fn view(path: str) -> bool needs { std.sys.Process } {
+    let run = std.sys.command(if std.os.target() is .MacOs { "/usr/bin/open" } else if samebox.config.windows() { "explorer.exe" } else { "/bin/sh" })
+    run.args = match std.os.target() { .MacOs => [path.clone()], .Windows => [path.replace("/", "\\")], _ => ["-c", "command -v xdg-open >/dev/null || exit 1; xdg-open \"$$0\" >/dev/null 2>&1 </dev/null &", path.clone()] }
+    run.timeout_ns = 5_000_000_000
+    let done: Option<std.sys.Output> = try std.sys.Process.run_status(run)
+    done is .Some(o) && (o.status is .Code { code: 0 } || samebox.config.windows())
+}
+
 fn tell(title: str, body: str) needs { ui.desktop.Host, std.sys.Process } {
     if std.os.target() is .MacOs { let _ = try ui.desktop.notify(ui.desktop.Notification { title: title.clone(), body: body.clone() }); return }
     if samebox.config.windows() { return }

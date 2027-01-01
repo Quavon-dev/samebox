@@ -581,6 +581,16 @@ priv fn nearby(d: samebox.tools.rig.Computer, e: samebox.tools.rig.Computer)
 
 priv fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("- $line\n") }
 
+priv fn open_one(c: samebox.tools.rig.Computer, box: str, path: str) -> str
+    needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, samebox.tools.rig.Broken } {
+    let asked = c.ask("fetch", box, path, "")?.transfers[0].id
+    for _ in 0..100 {
+        for t in c.ask("transfers", "", "", "")?.transfers { if t.id == asked && t.over() { return t.path.clone() } }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    fail samebox.tools.rig.Broken { why: "$path was not opened" }
+}
+
 priv fn looking(host: samebox.tools.rig.Computer, guest: samebox.tools.rig.Computer, old: bool)
     needs { std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio }
     fails { std.sys.IoError, std.os.Errno, samebox.tools.rig.Broken } {
@@ -617,10 +627,29 @@ priv fn looking(host: samebox.tools.rig.Computer, guest: samebox.tools.rig.Compu
     let now = ""
     for _ in 0..50 { now = guest.say(["look", "Box"])?; if now.contains("fresh.txt") && !now.contains("photo.raw") { break }; std.sys.Clock.sleep(std.time.millis(100)) }
     check(now.contains("fresh.txt") && !now.contains("photo.raw"), "the list stayed old: $now")?
+    let id = guest.ask("status", "", "", "")?.looks[0].id.clone()
+    let opened = open_one(guest, id, "fresh.txt")?
+    check(open_one(guest, id, "fresh.txt")? == opened, "the same file was fetched twice to open it")?
+    check(opened.contains("/opened/") && std.sys.Fs.read(opened)? == std.bytes.of_str("just written"), "a file could not be opened")?
+    if !samebox.config.windows() {
+        std.sys.Fs.remove(opened)?
+        std.sys.Fs.write_atomic(opened, "edited here")?
+        check(open_one(guest, id, "fresh.txt")? == opened && std.sys.Fs.read(opened)? == std.bytes.of_str("just written"), "an edited copy was shown as the file of the box")?
+    }
+    check(samebox.config.windows() || std.sys.Fs.lstat(opened)?.mode & 0o777 == 0o400, "an opened file can be changed")?
     let _ = host.say(["stop"])?
     guest.refuses(["look", "Box"], "no computer with this box is on right now")?
+    guest.refuses(["look", "Box", "--sync", guest.home()], "choose a folder of its own")?
     let _ = guest.say(["forget", "Box"])?
+    check(!std.sys.Fs.exists(opened)?, "an opened file outlived its box")?
     guest.refuses(["look", "Box"], "you do not look into a box called Box")?
+
+    say("a box that was only looked into can be kept here")
+    let _ = guest.look(samebox.tools.rig.code_in(host.say(["share", host.folder()])?)?, host.address())?
+    let _ = guest.say(["look", "Box", "--sync", guest.folder()])?
+    for _ in 0..200 { if samebox.tools.rig.tree(guest.folder())? == samebox.tools.rig.tree(host.folder())? { break }; std.sys.Clock.sleep(std.time.millis(100)) }
+    check(samebox.tools.rig.tree(guest.folder())? == samebox.tools.rig.tree(host.folder())?, "the box did not arrive")?
+    check(guest.ask("status", "", "", "")?.looks.is_empty(), "the box is listed twice")?
 }
 
 priv fn kill(c: samebox.tools.rig.Computer) needs { std.sys.Process } fails { std.sys.IoError, samebox.tools.rig.Broken } {

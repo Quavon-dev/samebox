@@ -95,7 +95,7 @@ From then on this computer neither gets nor sends changes in that folder. What i
 
 ## Look into a box without copying it
 
-On a computer that is short of space, you can look into a box and get single files out of it. On a computer that has the box, make a code as for joining. On the other one:
+On a computer that is short of space, you can look into a box and get single files out of it. On a computer that has the box, make a code as for joining. In the window, choose *Join a box*, type the code and choose *Just look*. You can then walk through the folders, search, open a file or save a copy of a file or folder. *Open* shows a read-only copy that is deleted after a day or when you stop looking; files that could be programs can only be saved. In a terminal:
 
 ```sh
 samebox look new                     # asks for the code
@@ -103,16 +103,17 @@ samebox look Work                    # what is at the top
 samebox look Work "Photos/2026"      # what is in a folder
 samebox look Work --find invoice     # find files and folders by name
 samebox fetch Work "Photos/2026"     # get a folder or a file, into Downloads
+samebox look Work --sync ~/Work      # keep everything here from now on
 samebox forget Work                  # stop looking
 ```
 
 If the computers do not find each other, add the address: `samebox look new 100.64.0.2`.
 
-Nothing is stored except what you fetch, and a fetched file is a copy: changes to it do not go back into the box. You see what the computers that are on right now have. If none is on, there is nothing to see. To keep everything here, join the box with `samebox join`.
+Nothing is stored except what you fetch, and a fetched file is a copy: changes to it do not go back into the box. You see what the computers that are on right now have. If none is on, there is nothing to see. To keep everything here, choose *Sync this box here*; that needs no new code.
 
 Someone who looks has the same key as everybody else in the box. Samebox changes nothing in the box while you look, but the code is no protection against a person: give it only to computers that could also join.
 
-On the computers that keep the box, `samebox status` says who is looking. Samebox 1.0.0 and 1.0.1 do not know about looking. They list such a computer like any other, as one that still has everything to get, and may say that everything is the same although it keeps no files. Update them if that is confusing.
+On the computers that keep the box, the window and `samebox status` say who is looking. Samebox 1.0.0 and 1.0.1 do not know about looking. They list such a computer like any other, as one that still has everything to get, and may say that everything is the same although it keeps no files. Update them if that is confusing.
 
 ## Hear about new versions
 

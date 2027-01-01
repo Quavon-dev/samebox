@@ -15,6 +15,7 @@ priv const USAGE: str = "samebox keeps your folders the same on all your compute
 
   samebox look new [HOST]           look into a box without copying it; asks for the code
   samebox look [BOX [FOLDER]]       what is in it (or: samebox look BOX --find TEXT)
+  samebox look BOX --sync FOLDER    keep all files of it in a folder here from now on
   samebox fetch BOX NAME [FOLDER]   get one file or folder out of it, into Downloads
 
   samebox nearby                    phones and computers with Quick Share around you
@@ -389,6 +390,12 @@ priv fn obey(home: str, args: Vec<str>)
                 let id = ask(home, "look", "", "", "$code ${if args.len() == 3 { args[2] } else { "" }}".trim())?.value
                 say("you can look into ${into_box(home, id)?.name} now; nothing is copied to this computer")
                 look(home, into_box(home, id)?, "", "", now)?
+                return
+            }
+            if args.len() > 2 && args[2] == "--sync" {
+                need(args, 3, 3)?
+                let b = pick(home, ask(home, "stay", into_box(home, args[1])?.id, full(args[3])?, "")?.value)?
+                say("joined ${b.name}; its files are on their way to ${b.path}\nfollow along with: samebox watch")
                 return
             }
             let finding = args.len() > 2 && args[2] == "--find"

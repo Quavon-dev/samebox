@@ -10,7 +10,8 @@ fn sheets(m: Model, l: Look, mut v: ui.View<Msg>) {
         .Offer => sheet(mut v, l, "Ready to send") { mut v => offer(m, l, mut v) }
         .Phone => sheet(mut v, l, "Scan with your phone") { mut v => phone(m, l, mut v) }
         .Linked => sheet(mut v, l, "") { mut v => linked(m, l, mut v) }
-        .Forget => sheet(mut v, l, "Stop using this box?") { mut v => forget(m, l, mut v) }
+        .Stay => sheet(mut v, l, "Sync this box here") { mut v => stay(m, l, mut v) }
+        .Forget => sheet(mut v, l, if m.looked() is .Some(_) { "Stop looking?" } else { "Stop using this box?" }) { mut v => forget(m, l, mut v) }
         .Reset => sheet(mut v, l, "Make a new key?") { mut v => reset(m, l, mut v) }
     }
 }
@@ -37,6 +38,7 @@ priv fn sheet(mut v: ui.View<Msg>, l: Look, title: str, body: |mut ui.View<Msg>|
 }
 
 fn handle(mut m: Model, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if msg is .Enter { .. } | .Turn { .. } { cmds.focus(ui.key("root").child("main").child("look").child("page").child("search").child("field")) }
     update(mut m, move msg)
     for a in m.acts {
         if a is .Focus { path } {
@@ -78,11 +80,21 @@ priv fn create(m: Model, l: Look, mut v: ui.View<Msg>) {
 
 priv fn join(m: Model, l: Look, mut v: ui.View<Msg>) {
     labelled(mut v, l, "code", "Code from your other computer") { mut v => field(mut v, l, "field", "k7qp-3m9x-tw4c", m.form.code, .Fill, .Code, .Some(.Submit)) }
-    folder_field(m, l, mut v)
+    v.row("how", ui.Box { gap: 6.0 }) { mut v =>
+        option(mut v, l, "Keep all files here", !m.peek, .Only { look: false })
+        option(mut v, l, "Just look", m.peek, .Only { look: true })
+    }
+    if m.peek { wide_text(mut v, "peek", "Nothing is copied to this computer. You see the files and get single ones when you want them.", font(13.0, ui.FACE_REGULAR), l.soft) } else { folder_field(m, l, mut v) }
     labelled(mut v, l, "address", "Address, only if the other computer is not on this network") { mut v =>
         field(mut v, l, "field", "100.64.0.2:47320", m.form.address, .Fill, .Address, .Some(.Submit))
     }
-    ending(m, l, mut v, if m.busy { "Looking for it…" } else { "Join box" }, .Main)
+    ending(m, l, mut v, if m.busy { "Looking for it…" } else if m.peek { "Look into it" } else { "Join box" }, .Main)
+}
+
+priv fn stay(m: Model, l: Look, mut v: ui.View<Msg>) {
+    wide_text(mut v, "words", "All files of this box are copied into the folder and stay the same from now on.", font(13.5, ui.FACE_REGULAR), l.soft)
+    folder_field(m, l, mut v)
+    ending(m, l, mut v, if m.busy { "One moment…" } else { "Sync here" }, .Main)
 }
 
 priv fn arriving(m: Model, l: Look, mut v: ui.View<Msg>) {
@@ -98,6 +110,11 @@ priv fn arriving(m: Model, l: Look, mut v: ui.View<Msg>) {
 }
 
 priv fn forget(m: Model, l: Look, mut v: ui.View<Msg>) {
+    if m.looked() is .Some(_) {
+        wide_text(mut v, "words", "The files on your other computers stay as they are, and so do the copies you saved. To look again you need a new code.", font(13.5, ui.FACE_REGULAR), l.soft)
+        ending(m, l, mut v, "Stop looking", .Danger)
+        return
+    }
     wide_text(mut v, "words", "Your files stay in the folder. This computer just stops keeping them the same. Your other computers carry on without it.", font(13.5, ui.FACE_REGULAR), l.soft)
     ending(m, l, mut v, "Stop using it", .Danger)
 }

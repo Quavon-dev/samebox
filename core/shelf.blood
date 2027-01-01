@@ -5,10 +5,11 @@ priv const INTEREST: u64 = 30_000_000_000
 priv const AHEAD: u64 = 8
 priv const PATIENCE: u64 = 300_000_000_000
 priv const IMPATIENCE: u64 = 60_000_000_000
+priv const PEEK: i64 = 86_400
 priv const LINES: u64 = 8
 priv const RETURN: u64 = 6_000_000_000
 priv const ENTRIES: u64 = 100_000
-pub const PAGE: u64 = 500
+pub const PAGE: u64 = 200
 
 pub struct View { pub until: u64, pub catalog: samebox.look.Catalog = samebox.look.Catalog.new() }
 
@@ -25,7 +26,7 @@ pub struct Guest {
     pub answers: u64 = 0,
 }
 
-pub struct Order { pub id: u64, pub box: str, pub path: str, pub into: str }
+pub struct Order { pub id: u64, pub box: str, pub path: str, pub into: str, pub peek: bool = false }
 
 pub fn find(x: samebox.world.World, id: str) -> Option<samebox.config.Saved> {
     for b in x.config.looks { if b.id == id { return .Some(b.clone()) } }
@@ -288,9 +289,41 @@ priv fn ready(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, o: Order)
     }
 }
 
+priv fn lock(path: str) needs { std.sys.Fs } {
+    let _: Option<()> = try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.set_file_mode(fd, 0o400)?
+    }
+}
+
+pub fn clear(home: str, now: i64, box: str = "") needs { std.sys.Fs } {
+    let all: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list("$home/opened")
+    for e in all ?? [] {
+        if e.name.starts_with(".") || !e.name.starts_with(box) { continue }
+        let path = "$home/opened/${e.name}"
+        let st: Option<std.sys.Stat> = try std.sys.Fs.lstat(path)
+        if st is .Some(is) && (!box.is_empty() || now - is.modified.ns / 1_000_000_000 > PEEK) { let _ = try std.sys.Fs.remove_tree(path) }
+    }
+}
+
 priv fn bring(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, o: Order, staging: str)
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError, samebox.parcel.Stop } {
+    needs { samebeam.radio.Radio, std.sys.FsSys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError, samebox.parcel.Stop } {
     let (items, copies) = plan(ready(w, o)?, o.path)?
+    if o.peek && (items.len() != 1 || items[0].folder) { fail stop("only a single file can be opened") }
+    let c = copies[0]
+    let into = if o.peek { "${o.into}/${o.box} ${samebox.store.hash("${o.path} ${c.entry.modified} ${std.text.join(c.entry.chunks, " ")}")[0..16]}" } else { o.into.clone() }
+    if o.peek {
+        let kept = "$into/${items[0].path}"
+        let was: Option<std.sys.Stat> = try std.sys.Fs.lstat(kept)
+        if was is .Some(is) && is.kind is .File && is.len == c.entry.size && is.modified.ns / 1_000_000_000 == c.entry.modified / 1_000_000_000 {
+            let _ = try std.sys.Fs.set_times(into, .Omit, .Now)
+            let _ = samebox.parcel.update(w, o.id) { mut t => t.state = "done"; t.path = kept.clone() }
+            return
+        }
+        if std.sys.Fs.exists(into)? { std.sys.Fs.remove_tree(into)? }
+        std.sys.Fs.make_dir_all(into)?
+    }
     let (files, bytes) = samebox.parcel.weigh(items)
     let with = w.with_mutex { mut x => if copies[0].hosts.is_empty() { "" } else if x.guests.get_view(copies[0].hosts[0]) is .Some(g) { g.name.clone() } else { "" } }
     let _ = samebox.parcel.update(w, o.id) { mut t => t.state = "moving"; t.with = with.clone(); t.files = files; t.bytes = bytes }
@@ -298,11 +331,15 @@ priv fn bring(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, o: Order,
     for n in 0..items.len() { if !items[n].folder { pour(w, o, copies[n], "$staging/$n", mut slow)? } }
     samebox.parcel.build(staging, items)?
     samebox.parcel.begin_placing(w, o.id, items)?
-    let to = samebox.parcel.put(staging, o.into, items)?
+    let to = samebox.parcel.put(staging, into, items)?
+    if o.peek {
+        if samebox.config.windows() { let _ = samebeam.radio.from_outside(to) }
+        lock(to)
+    }
     let _ = samebox.parcel.update(w, o.id) { mut t => t.state = "done"; t.path = to.clone() }
 }
 
-pub fn fetch(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, o: Order) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.tasks.Tasks } {
+pub fn fetch(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, o: Order) needs { samebeam.radio.Radio, std.sys.FsSys, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.tasks.Tasks } {
     let notes = "${w.with_mutex { mut x => x.facts.home.clone() }}/parcels"
     let note = ""
     defer w.with_mutex { mut x => let _ = x.receiving.remove(note); for conn in x.guests.keys() { alter(mut x, conn) { mut g => g.wish = []; g.due = Set.new(); g.got = Map.new() } } }

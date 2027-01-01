@@ -34,7 +34,7 @@ A pairing code has 60 random bits. Both computers stretch it into a temporary ke
 
 ## Looking without keeping
 
-A computer that only looks says so when it connects. It gets the list of files and asks for pieces like any other, but it never sends a list, and the others do not count it as a computer that has the files. When several computers are on, their lists are put together and the newest version of each file is shown, by the same rule that syncing uses. The list is only in memory and goes half a minute after the last look. A fetched file is put together next to its destination, piece by piece, each checked against its fingerprint. If a computer leaves, the next one that has the same version carries on.
+A computer that only looks says so when it connects. It gets the list of files and asks for pieces like any other, but it never sends a list, and the others do not count it as a computer that has the files. When several computers are on, their lists are put together and the newest version of each file is shown, by the same rule that syncing uses. The list is only in memory and goes half a minute after the last look. A fetched file is put together next to its destination, piece by piece, each checked against its fingerprint. If a computer leaves, the next one that has the same version carries on. A file you only open goes into `opened` in the folder of the settings, and is used again if it is still the same version.
 
 ## Sending once
 

@@ -184,7 +184,7 @@ priv fn run_errands(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, err
 }
 
 priv fn fetch_orders(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, orders: std.sync.Channel<samebox.shelf.Order>)
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.tasks.Tasks } {
+    needs { samebeam.radio.Radio, std.sys.FsSys, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.tasks.Tasks } {
     loop {
         let next: Option<samebox.shelf.Order> = try orders.recv()
         let .Some(o) = next else { return }
@@ -195,6 +195,7 @@ priv fn fetch_orders(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, or
 priv fn sweep(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
     loop {
         samebox.parcel.tidy(w)
+        samebox.shelf.clear(w.with_mutex { mut x => x.facts.home.clone() }, wall())
         if (try std.tasks.sleep(std.time.seconds(60))).is_err() { return }
     }
 }
@@ -488,6 +489,7 @@ priv fn join(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, path: str,
     let b = obtain(w, text, place(w, path)?, false)?
     w.with_mutex { mut x => leave(mut x, b.id) }
     keep(w, b)?
+    samebox.shelf.clear(w.with_mutex { mut x => x.facts.home.clone() }, wall(), b.id)
     b.id
 }
 
@@ -790,6 +792,16 @@ priv fn obey(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, errands: s
         }
         "join" => { r.value = join(w, a.path, a.value)?; return }
         "look" => { r.value = look_into(w, a.value)?; return }
+        "stay" => {
+            let gone = "there is no such box"
+            if (w.with_mutex { mut x => samebox.shelf.find(x, a.box) }) is .None { fail No { why: gone } }
+            let root = place(w, a.path)?
+            let .Some(b) = w.with_mutex { mut x => let was = samebox.shelf.find(x, a.box); leave(mut x, a.box); was } else { fail No { why: gone } }
+            keep(w, samebox.config.Saved { path: root, ..b.clone() })?
+            samebox.shelf.clear(w.with_mutex { mut x => x.facts.home.clone() }, wall(), b.id)
+            r.value = b.id.clone()
+            return
+        }
         "files" | "fetch" | "unlook" => {
             let now = std.sys.Clock.now()
             let .Some(b) = w.with_mutex { mut x => samebox.shelf.find(x, a.box) } else { fail No { why: "there is no such box" } }
@@ -797,6 +809,7 @@ priv fn obey(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, errands: s
             if a.verb == "unlook" {
                 let trouble = w.with_mutex { mut x => leave(mut x, b.id); samebox.world.save(mut x); x.trouble.lookup("settings") ?? "" }
                 if !trouble.is_empty() { fail No { why: trouble } }
+                samebox.shelf.clear(w.with_mutex { mut x => x.facts.home.clone() }, wall(), b.id)
                 return
             }
             if a.verb == "files" {
@@ -807,9 +820,11 @@ priv fn obey(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, errands: s
             }
             if a.path.is_empty() { fail No { why: "choose a file or folder; to get everything, sync the box here" } }
             let t = samebox.control.Transfer { id: fresh_ticket(w), sending: false, state: "waiting", name: samebox.state.leaf(a.path), look: true }
-            let into = landing(w, a.value)?
+            let peek = a.value.is_empty()
+            let into = if peek { "${w.with_mutex { mut x => x.facts.home.clone() }}/opened" } else { landing(w, a.value)? }
+            if peek { std.sys.Fs.make_dir_all(into)? }
             w.with_mutex { mut x => samebox.shelf.care(mut x, b.id, now); samebox.parcel.list(mut x, t) }
-            if (orders.try_send(samebox.shelf.Order { id: t.id, box: b.id, path: a.path.clone(), into })).is_err() {
+            if (orders.try_send(samebox.shelf.Order { id: t.id, box: b.id, path: a.path.clone(), into, peek })).is_err() {
                 w.with_mutex { mut x => let _ = x.transfers.remove(t.id) }
                 fail No { why: "too many things are arriving at once; try again in a moment" }
             }

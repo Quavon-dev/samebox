@@ -154,3 +154,8 @@ test "a transfer with only texts says so" {
     assert transfer_text(samebox.control.Transfer { state: "done", texts: 1, ..t.clone() }) == "1 text arrived from iPhone"
     assert transfer_text(samebox.control.Transfer { state: "done", path: "/a", near: true, phone: false, ..t }) == "Arrived from iPhone"
 }
+
+test "only files that cannot do anything by themselves are opened at once" {
+    for name in ["a.pdf", "b.JPG", "c.d.txt"] { assert opens(name) }
+    for name in ["a", "pdf", "a.pdf.exe", "b.command", "c.html", "d.docm", "e.app", "f.desktop", ".txt.sh"] { assert !opens(name) }
+}

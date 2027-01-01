@@ -63,6 +63,13 @@ fn full_path(path: str, home: str) -> str {
 
 fn main_path(copy: str) -> str { samebox.state.original(copy) ?? copy }
 
+const SAFE: [str; 34] = ["pdf", "png", "jpg", "jpeg", "heic", "gif", "webp", "tif", "tiff", "bmp", "txt", "md", "csv", "docx", "xlsx", "pptx", "odt", "ods", "odp", "pages", "numbers", "key", "mp4", "mov", "m4v", "mkv", "webm", "avi", "mp3", "m4a", "wav", "flac", "ogg", "aac"]
+
+fn opens(name: str) -> bool {
+    let parts = name.split(".")
+    parts.len() > 1 && SAFE.to_vec().contains(std.text.ascii_lower_str(parts[parts.len() - 1]))
+}
+
 fn ending_length(name: str) -> u64 {
     let dot = name.rfind(".") ?? return 0
     let ending = name.len() - dot

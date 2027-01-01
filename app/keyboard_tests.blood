@@ -43,3 +43,18 @@ test "a code can be received with the keyboard, before there is any box" {
     play(mut m, [ui.Input.Focus { id: line.child("field") }, typed("k7qp3m9xtw4c"), press(.Enter)])
     assert asked(m) == ["get  /home/sample/Downloads k7qp3m9xtw4c"]
 }
+
+test "a looked-into box can be walked and searched with the keyboard alone" {
+    let m = looking()
+    let r = listed(["Studio"])
+    r.page.total = 900
+    r.page.rows = [samebox.look.Row { name: "Photos", path: "Photos", folder: true, size: 5, modified: 0 }]
+    receive(mut m, .Files { box: "archive", folder: "", search: "", from: 0 }, r)
+    m.acts = []
+    let row = ui.key("root").child("main").child("look").child("archive  0").child("rows").child("/Photos").child("what")
+    play(mut m, [ui.Input.Focus { id: row }, press(.Enter), typed("i"), typed("n")])
+    assert m.folder == "Photos" && m.form.search == "in"
+    m.from = 200
+    play(mut m, [ui.Input.Focus { id: ui.key("root").child("main").child("look").child("page").child("search").child("field") }, typed("v"), typed("o")])
+    assert m.from == 0 && m.form.search == "invo"
+}

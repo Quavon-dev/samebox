@@ -19,7 +19,7 @@ priv fn shell(m: Model, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
         motion: if m.calm { .Reduced } else { .Full }
         capacity: 1024
     })
-    sh.every("tick", std.time.millis(if m.syncing() || m.moving() || m.link == .Starting { 400 } else { 1000 }), .Tick)
+    sh.every("tick", std.time.millis(if m.syncing() || m.moving() || m.link == .Starting || m.arriving() { 400 } else { 1000 }), .Tick)
     for fd in m.fds { sh.fd(fd, .Readable { fd }) }
     if !m.acts.is_empty() { sh.frame() }
 }
@@ -90,6 +90,7 @@ priv fn run() -> u8 needs { std.sys.Stdio, ui.WindowHost, ui.desktop.Host, Found
                 .AirDrop { paths } => if !airdrop(paths) { m.problem = "AirDrop is not available on this Mac right now." }
                 .Browse { url } => { let _ = try ui.desktop.open_url(url) }
                 .Reveal { path } => { let _ = try ui.desktop.reveal_file(if samebox.config.windows() { path.replace("/", "\\") } else { path }) }
+                .View { path } => if !view(path) { m.toast = "No program here opens ${leaf(path)}. Save a copy instead."; m.toast_at = m.now }
                 .Copy { text } => { let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.clipboard_write(text) } }
                 .Start => start_service()
                 .Focus { .. } => {}
