@@ -58,7 +58,7 @@ Not everything belongs in a shared folder. Choose *Send or receive*:
 
 - **An Android phone** with Quick Share appears under *Nearby*. If it is missing, open Quick Share on it. Computers with Samebox appear too, once *Let devices nearby send to this computer* is switched on there. Switch it on here to receive. Nothing arrives before you say yes.
 - **An iPhone, or any other phone,** scans a QR code. On the same Wi-Fi, it opens a small page in the browser, for both directions. From a Mac you can also send with AirDrop.
-- **Any computer with Samebox** gets it with a code that works once. Two Macs close together do not even need a network.
+- **Any computer with Samebox** gets it with a code that works once.
 
 The files go straight from one device to the other, encrypted. With *Nearby*, compare the four digits on both devices. Use the QR code only on a network you trust; [SECURITY.md](SECURITY.md) says why. [How to use all of it](docs/help.md#send-something-once).
 

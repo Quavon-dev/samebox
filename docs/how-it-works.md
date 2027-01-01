@@ -36,7 +36,7 @@ A pairing code has 60 random bits. Both computers stretch it into a temporary ke
 
 `samebox send` makes a code like the one for pairing, but stretches it into a different key, so it cannot open a box. The other computer finds the sender by that code and gets a list of names and sizes. It checks every name, collects the files in a hidden folder and compares each with its SHA-256 fingerprint. Only when all have arrived do they appear in the folder you chose. A name that is taken gets a number. After a broken connection the transfer carries on where it stopped.
 
-Macs can do this without a shared network. From making the code until the files have arrived or the code has expired, the sender offers itself through Apple's Network framework, which also reaches nearby Macs over Wi-Fi directly. The offer is named after random characters and a mark that only someone with the code can recognize, so the receiver ignores all others. That connection only carries bytes to the service's usual port, so the handshake, the encryption and the checks are the same as on a network.
+Macs have a second way, meant for when there is no shared network. It is not tested between two real Macs without one yet. From making the code until the files have arrived or the code has expired, the sender offers itself through Apple's Network framework, which can also connect nearby Macs over Wi-Fi directly. The offer is named after random characters and a mark that only someone with the code can recognize, so the receiver ignores all others. That connection only carries bytes to the service's usual port, so the handshake, the encryption and the checks are the same as on a network.
 
 ### Nearby
 
