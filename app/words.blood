@@ -111,13 +111,22 @@ fn transfer_text(t: samebox.control.Transfer) -> str {
     match t.state {
         "asking" => "Waiting for your answer."
         "comparing" => "$who accepted. Does it show the code ${t.code} too?"
-        "waiting" => if t.near { "Waiting for $who to accept.${if t.code.is_empty() { "" } else { " Code: ${t.code}." }}" } else if t.phone && t.with.is_empty() { "Waiting for a phone to scan the code." } else if t.phone && !t.sending { "Waiting for a choice on the ${t.with}." } else if t.sending { "Waiting for the other computer.${if t.links == 0 { "" } else if t.links == 1 { " One link is left out." } else { " ${grouped(t.links)} links are left out." }}" } else { "Looking for the other computer." }
+        "waiting" => if t.texts > 0 { "${samebox.texts.count(t.texts)} arrived from $who. It can send more." } else if t.near { "Waiting for $who to accept.${if t.code.is_empty() { "" } else { " Code: ${t.code}." }}" } else if t.phone && t.with.is_empty() { "Waiting for a phone to scan the code." } else if t.phone && !t.sending { "Waiting for a choice on the ${t.with}." } else if t.sending { "Waiting for the other computer.${if t.links == 0 { "" } else if t.links == 1 { " One link is left out." } else { " ${grouped(t.links)} links are left out." }}" } else { "Looking for the other computer." }
         "moving" => "${size(t.moved)} of ${size(t.bytes)} ${if t.sending { "to" } else { "from" }} $who"
         "placing" => "Putting everything in place."
-        "done" => if t.near && !t.sending { "Arrived from $who" } else { "${files(t.files)}, ${size(t.bytes)}, ${if t.sending { "went to" } else { "arrived from" }} $who" }
+        "done" => if t.only_texts() { "${samebox.texts.count(t.texts)} arrived from $who" } else if t.near && !t.sending { "Arrived from $who" } else { "${files(t.files)}, ${size(t.bytes)}, ${if t.sending { "went to" } else { "arrived from" }} $who" }
         "cancelled" => "Cancelled."
         _ => "Stopped: ${t.why}."
     }
+}
+
+fn glimpse(t: samebox.control.Text) -> str {
+    if !t.link.is_empty() { return t.link.clone() }
+    let out: Vec<str> = []
+    for line in t.start.split("\n") { if out.len() < 5 { out.push(line.clone()) } }
+    let short = std.text.join(out, "\n")
+    let cut = short[0..short.floor_char_boundary(std.num.min(280, short.len()))].trim_end().clone()
+    if cut != t.start.trim_end() || t.size > 500 { "$cut…" } else { cut }
 }
 
 struct Line { kind: str, text: str, detail: str, at: i64 }

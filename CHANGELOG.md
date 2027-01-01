@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Get text from a phone: the page behind "From a phone" has a box for it, and text that an Android phone shares with Quick Share is now shown as text instead of arriving as `Text.txt`. You can copy it, save it or open a web address. Texts are not saved unless you do it; only an empty or very long one from Quick Share, or more than 20 at once, arrives as a file. In a terminal: `samebox phone --text` and `samebox texts`
 - While you look for devices nearby, Linux also calls Android phones over Bluetooth, as Windows does. They can then show up without opening Quick Share, but not every time. It needs `bluetoothctl`, systemd and GNU `timeout`, and is tested with simulated Bluetooth adapters, not yet with a real one or a real phone
 
 ## 1.0.1

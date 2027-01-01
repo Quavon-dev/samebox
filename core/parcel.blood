@@ -138,7 +138,7 @@ pub fn cancel(mut x: samebox.world.World, id: u64) -> bool {
     let .Some(t) = x.transfers.lookup(id) else { return false }
     if t.over() || t.state == "placing" { return false }
     let _ = x.parcels.remove(id)
-    t.state = "cancelled"
+    t.state = if t.phone && t.only_texts() { "done" } else { "cancelled" }
     x.transfers.insert(id, t)
     true
 }

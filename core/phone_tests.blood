@@ -66,6 +66,69 @@ test "a code belongs to one phone and its newest tab, which change one thing at 
     }
 }
 
+priv fn note(mark: u8, text: [u8]) -> Vec<u8> {
+    let out = Vec.filled(MARK, mark)
+    out.push_bytes(text)
+    out
+}
+
+test "a phone can send several texts, each once, and is then done" {
+    let x = samebox.world.World.new(samebox.world.Facts { home: "/h", user: "/u", search: 1, unit: "" }, samebox.config.Config { device: "aaaaaaaaaaaaaaaa", name: "me", boxes: [] }, "5555555555555555")
+    for id in 1..5u64 {
+        x.visits.insert(id, samebox.world.Visit { key: [0u8; 32], until: std.i64.MAX, sending: id == 3, into: "/none", place: if id == 4 { "/none/files" } else { "" } })
+        x.transfers.insert(id, samebox.control.Transfer { id, sending: id == 3, state: "waiting", name: "", phone: true })
+    }
+    let w = std.sync.Shared.new_mutex<samebox.world.World>(move x)
+    defer std.sync.Shared.release_mutex(move w)
+    provide { std.sys.Host } {
+        for (id, name) in [(1u64, "iPhone"), (2, "Pixel")] { let _ = greet(w, id, "p$id", "t", Hello { name: name.clone() })? }
+        let full = std.text.repeat("x", samebox.texts.MOST)
+        for (id, body, why) in [(1u64, note(1, "Grüße 👋"), ""), (1, note(2, "Grüße 👋"), ""), (2, note(1, "b"), ""), (1, note(3, [0xff]), LOST), (1, note(3, []), LOST), (1, [1u8], LOST), (1, note(3, std.bytes.of_str(full)), ""), (1, note(4, std.bytes.of_str("${full}y")), "This text is too long."), (3, note(1, "c"), LOST), (4, note(1, "d"), LOST), (9, note(1, "c"), OVER)] {
+            let said = ""
+            jot(w, id, body) catch { Ended { why: because } => said = because }
+            assert said == why
+        }
+        w.with_mutex { mut x =>
+            assert [t.text.len() for t in x.texts] == [12, 12, 1, 1_000_000] && x.texts[0].text == "Grüße 👋" && x.texts[2].from == "Pixel" && x.texts[2].by == 2
+            assert x.transfers.values().all { t => t.name != "Grüße 👋" } && (x.transfers.lookup(1) ?? { return }).texts == 3
+            assert samebox.parcel.cancel(mut x, 1) && (x.transfers.lookup(1) ?? { return }).state == "done"
+            assert samebox.parcel.cancel(mut x, 3) && (x.transfers.lookup(3) ?? { return }).state == "cancelled"
+            alter(mut x, 2) { mut v => v.until = 0 }
+        }
+        let late = ""
+        jot(w, 1, note(5, "late")) catch { Ended { why } => late = why }
+        assert late == OVER
+        dismiss(w)
+        w.with_mutex { mut x => assert x.visits.get_view(2) is .None && (x.transfers.lookup(2) ?? { return }).state == "done" && x.texts.len() == 4 }
+    }
+}
+
+test "a text whose answer was lost is not told twice, also when the visit is over" {
+    let x = samebox.world.World.new(samebox.world.Facts { home: "/h", user: "/u", search: 1, unit: "" }, samebox.config.Config { device: "aaaaaaaaaaaaaaaa", name: "me", boxes: [] }, "5555555555555555")
+    x.visits.insert(1, samebox.world.Visit { key: [0u8; 32], until: std.i64.MAX, sending: false, into: "/none", place: "" })
+    x.transfers.insert(1, samebox.control.Transfer { id: 1, sending: false, state: "waiting", name: "", phone: true })
+    let w = std.sync.Shared.new_mutex<samebox.world.World>(move x)
+    defer std.sync.Shared.release_mutex(move w)
+    provide { std.sys.Host } {
+        let first = "${"a".repeat(MARK)}one"
+        assert heard(w, 'H', 1, 1, "{\"name\":\"iPhone\"}") == "ok" && heard(w, 'T', 1, 1, first) == "ok" && heard(w, 'T', 1, 1, first) == "ok"
+        assert heard(w, 'T', 2, 1, first) == TAKEN && heard(w, 'T', 1, 1, "${"b".repeat(MARK)}one") == "ok"
+        w.with_mutex { mut x => assert x.texts.len() == 2 && samebox.parcel.cancel(mut x, 1) }
+        assert heard(w, 'T', 1, 1, first) == "ok" && heard(w, 'T', 1, 1, "${"c".repeat(MARK)}one") == OVER
+        w.with_mutex { mut x => assert x.texts.len() == 2 }
+    }
+}
+
+test "a phone that sent texts and then stopped in its files has not finished" {
+    let x = samebox.world.World.new(samebox.world.Facts { home: "/h", user: "/u", search: 1, unit: "" }, samebox.config.Config { device: "aaaaaaaaaaaaaaaa", name: "me", boxes: [] }, "5555555555555555")
+    x.visits.insert(1, samebox.world.Visit { key: [0u8; 32], until: 0, sending: false, into: "/none", place: "" })
+    x.transfers.insert(1, samebox.control.Transfer { id: 1, sending: false, state: "moving", name: "a.jpg", files: 1, texts: 1, phone: true })
+    let w = std.sync.Shared.new_mutex<samebox.world.World>(move x)
+    defer std.sync.Shared.release_mutex(move w)
+    provide { std.sys.Host } { dismiss(w) }
+    w.with_mutex { mut x => assert (x.transfers.lookup(1) ?? { return }).state == "failed" }
+}
+
 test "photos that arrived but cannot be put in place are kept" {
     provide { std.sys.Host } {
         if samebox.config.windows() { return }

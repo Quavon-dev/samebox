@@ -439,3 +439,57 @@ test "a note about a synced folder belongs to the folder that is chosen" {
     assert m.note(full_path(m.form.into, m.home)) == ""
     assert m.acts.any { a => match a { .Ask { ask, .. } => ask.verb == "status" && ask.path == "${home()}/Other", _ => false } }
 }
+
+fn wrote(ids: Vec<u64>) -> samebox.control.Reply {
+    let r = status(["work"])
+    r.texts = [samebox.control.Text { id, from: "iPhone", at: 90, size: 6, start: "secret" } for id in ids]
+    r
+}
+
+test "a new text is announced once without its words, and nothing is copied or opened by itself" {
+    let m = Model { home: home(), now: 100 }
+    receive(mut m, .Status, wrote([4]))
+    assert !m.acts.any { a => a is .Tell { .. } || a is .Copy { .. } || a is .Browse { .. } }
+    m.acts = []
+    receive(mut m, .Status, wrote([4, 5]))
+    receive(mut m, .Status, wrote([4, 5]))
+    receive(mut m, .Status, wrote([4]))
+    assert m.acts.filter({ a => a is .Tell { .. } }).len() == 1 && !m.acts.any { a => a is .Copy { .. } || a is .Browse { .. } }
+    for a in m.acts { if a is .Tell { title, body } { assert title == "Text from iPhone" && !body.contains("secret") } }
+}
+
+test "a text is copied whole, saved where files go, and can be removed" {
+    let m = ready(["work"])
+    m.page = .Send
+    m.busy = true
+    update(mut m, .CopyText { id: 4 })
+    update(mut m, .SaveText { id: 4 })
+    update(mut m, .DropText { which: "all" })
+    assert asked(m) == ["text work  4", "save work ${home()}/Downloads 4", "drop work  all"]
+    m.acts = []
+    let r = samebox.control.Reply.new()
+    r.value = "whole text"
+    receive(mut m, .Text, r)
+    assert m.acts.any { a => if a is .Copy { text } { text == "whole text" } else { false } } && m.toast == "Copied."
+    let saved = samebox.control.Reply.new()
+    saved.value = "${home()}/Downloads/Text.txt"
+    receive(mut m, .SaveText, saved)
+    assert m.toast == "Saved as ~/Downloads/Text.txt."
+    let gone = samebox.control.Reply.new()
+    gone.error = "that text is no longer here"
+    receive(mut m, .SaveText, gone)
+    assert m.toast == "that text is no longer here"
+    assert m.problem.is_empty() && m.busy
+    for about in [About.Text, .SaveText, .DropText] {
+        m.toast = ""
+        unanswered(mut m, about)
+        assert m.toast == "Samebox did not answer. Try again." && m.problem.is_empty() && m.busy
+    }
+}
+
+test "the window always asks for the words of the texts" {
+    let m = ready(["work"])
+    receive(mut m, .Change { verb: "cancel" }, status(["work"]))
+    let statuses = asked(m).filter { a => a.starts_with("status ") }
+    assert statuses.len() == 1 && statuses[0].ends_with(" window wait")
+}

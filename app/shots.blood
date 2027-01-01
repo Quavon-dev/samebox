@@ -127,6 +127,7 @@ fn sample(name: str) -> Model {
                 samebox.control.Transfer { id: 1, sending: false, state: "failed", name: "", why: "the other computer was not found; check that both are on the same network" },
             ]
             m.offers.insert(4, Offer { code: "k7qp-3m9x-tw4c", until: NOW + 581 })
+            m.status.texts = [samebox.control.Text { id: 7, from: "iPhone", at: NOW - 400, size: 31, start: "Milk, bread 🥖\nand call Anna back", }, samebox.control.Text { id: 8, from: "Galaxy S20+", at: NOW - 20, size: 42, start: "https://blood-lang.org/guide?topic=layers", link: "https://blood-lang.org/guide?topic=layers" }]
             if name == "phone" { m.offers.insert(4, Offer { code: "k7qp-3m9x-tw4c", until: NOW + 581, links: ["http://192.168.0.12:47322/#00112233445566778899aabbccddeeff", "http://10.0.0.2:47322/#00112233445566778899aabbccddeeff"] }) }
             if name == "incoming" {
                 m.incoming = samebox.control.Transfer { id: 9, sending: false, state: "asking", name: "48 files", with: "Galaxy S20+", bytes: 214_000_000, near: true, code: "4805" }

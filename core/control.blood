@@ -56,12 +56,18 @@ pub struct Transfer {
     pub phone: bool = false,
     pub near: bool = false,
     pub code: str = "",
+    pub texts: u64 = 0,
 }
+
+@derive(std.Json)
+pub struct Text { pub id: u64, pub from: str, pub by: u64 = 0, pub at: i64, pub size: u64, pub start: str = "", pub link: str = "" }
 
 @derive(std.Json)
 pub struct Near { pub id: str, pub name: str, pub kind: u8 }
 
 pub fn Transfer.over(t: Transfer) -> bool { t.state == "done" || t.state == "failed" || t.state == "cancelled" }
+
+pub fn Transfer.only_texts(t: Transfer) -> bool { t.texts > 0 && t.files == 0 && t.path.is_empty() }
 
 @derive(std.Json)
 pub struct Ask { pub verb: str, pub box: str, pub path: str, pub value: str, pub pass: str = "" }
@@ -82,6 +88,7 @@ pub struct Reply {
     pub update: str = "",
     pub transfers: Vec<Transfer> = [],
     pub links: Vec<str> = [],
+    pub texts: Vec<Text> = [],
     pub near: str = "",
     pub nearby: Vec<Near> = [],
     pub notes: Map<str, str> = Map.new(),

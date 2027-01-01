@@ -264,7 +264,7 @@ priv fn beat(fd: std.os.Fd, out: std.sync.Mutex<Lane>) needs { std.sys.Net, std.
     }
 }
 
-struct Got { name: str, size: u64, done: u64, whole: bool }
+struct Got { name: str, size: u64, done: u64, whole: bool, text: bool = false, held: bool = false }
 
 struct Talk { into: Lane, parts: Map<u64, std.bytes.Bytes>, held: u64 = 0 }
 
@@ -336,10 +336,11 @@ priv fn tame(name: str) -> str {
     if device || out.is_empty() { "_$out" } else { out }
 }
 
-priv fn listed(intro: [u8]) -> Map<u64, Got> fails { Broken } {
+priv fn listed(intro: [u8], most: u64 = 0) -> Map<u64, Got> fails { Broken } {
     let out: Map<u64, Got> = Map.new()
     let names: Map<str, u64> = Map.new()
-    let all: Vec<(u64, str, u64)> = []
+    let all: Vec<(u64, str, u64, bool)> = []
+    let (room, count) = (most, 0u64)
     for (field, text) in [(1u32, false), (2u32, true)] {
         for f in many(intro, field)? {
             let parts: Vec<str> = if text { [] } else { [p.clone() for p in std.text.from_utf8_lossy(bin(f, 7)?).replace("\\", "/").split("/") if !p.is_empty()] }
@@ -350,18 +351,26 @@ priv fn listed(intro: [u8]) -> Map<u64, Got> fails { Broken } {
             if all.len() >= FILES { fail Broken { why: "too many files" } }
             let path = std.text.join(parts, "/")
             for p in above(path) { names.insert(std.text.lower(p), 0) }
-            all.push((num(f, if text { 4 } else { 3 })?, path, num(f, if text { 5 } else { 4 })?))
+            all.push((num(f, if text { 4 } else { 3 })?, path, num(f, if text { 5 } else { 4 })?, text))
         }
     }
-    for (id, name, size) in all {
+    for (id, name, size, text) in all {
         if out.contains(id) { fail Broken { why: "a list of files that is not allowed" } }
-        let _ = out.insert(id, Got { name: free(mut names, name), size, done: 0, whole: false })
+        let held = text && size > 0 && size <= room && count < TEXTS
+        if held { room -= size; count += 1 }
+        let _ = out.insert(id, Got { name: if held { name.clone() } else { free(mut names, name) }, size, done: 0, whole: false, text, held })
     }
     out
 }
 
-priv fn keep(to: str, mut g: Got, at: u64, last: bool, body: [u8], mark: str -> ()) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+priv fn keep(to: str, mut g: Got, mut text: std.bytes.Bytes, at: u64, last: bool, body: [u8], mark: str -> ()) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
     if g.whole || at != g.done || body.len > g.size - g.done { fail Broken { why: "a file that is not what was announced" } }
+    if g.held {
+        text.push_bytes(body)
+        g.done += body.len
+        if last { if g.done != g.size { fail Broken { why: "a text that is not whole" } }; g.whole = true }
+        return
+    }
     let path = "$to/${g.name}"
     let (parent, _) = apart(g.name)
     if g.done == 0 && !parent.is_empty() { folder(to, parent, mark)? }
@@ -419,16 +428,19 @@ priv fn step(done: u64, all: u64, mut shown: u64, went: u64 -> bool) -> bool {
     went(now)
 }
 
-priv fn take(fd: std.os.Fd, out: std.sync.Mutex<Lane>, move talk: Talk, move files: Map<u64, Got>, to: str, went: u64 -> bool, mark: str -> ()) -> Vec<str> needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.tasks.Timeout, Broken } {
+priv fn take(fd: std.os.Fd, out: std.sync.Mutex<Lane>, move talk: Talk, move files: Map<u64, Got>, to: str, mut texts: Vec<str>, went: u64 -> bool, mark: str -> ()) -> Vec<str> needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.tasks.Timeout, Broken } {
     let (left, end, got, goal) = (files.len(), samebeam.wire.within(PATIENCE), 0u64, STEP)
     let (all, shown) = (0u64, 0u64)
+    let held: Map<u64, std.bytes.Bytes> = Map.new()
     for g in files.values() { all = all.saturating_add(g.size) }
     while left > 0 {
         match hear(fd, mut talk, files, end)? {
             .Message { it } => if num(bin(it, 2)?, 1)? == 6 { fail Broken { why: "the other side cancelled" } },
             .Data { id, at, last, body } => {
                 let g = files.remove(id) ?? { continue }
-                keep(to, mut g, at, last, body, mark)?
+                let text = held.remove(id) ?? std.bytes.Bytes.new()
+                keep(to, mut g, mut text, at, last, body, mark)?
+                if g.held { let _ = held.insert(id, text) }
                 got += body.len()
                 if !step(got, all, mut shown, went) { fail Broken { why: "cancelled" } }
                 if last { left -= 1 }
@@ -437,7 +449,8 @@ priv fn take(fd: std.os.Fd, out: std.sync.Mutex<Lane>, move talk: Talk, move fil
             }
         }
     }
-    [g.name.clone() for g in files.values()]
+    for t in held.values_view() { texts.push(std.text.from_utf8_slice(t.view_of()) ?? { fail Broken { why: "a text that cannot be read" } }) }
+    [g.name.clone() for g in files.values() if !g.held]
 }
 
 priv fn cancel(fd: std.os.Fd, out: std.sync.Mutex<Lane>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
@@ -461,7 +474,22 @@ priv fn words(names: Vec<str>) -> str {
     if names.all({ n => n.starts_with("$top/") }) { "the folder $top with $count" } else { count }
 }
 
+priv fn offered(files: Vec<Got>) -> str {
+    let (held, long) = (files.count { g => g.held }, files.count { g => g.text && !g.held })
+    let parts: Vec<str> = []
+    let names = [g.name.clone() for g in files if !g.text]
+    if held > 0 { parts.push(if held == 1 { "Text" } else { "$held texts" }) }
+    if long > 0 { parts.push(if long == 1 { "a text, saved as a file" } else { "$long texts, saved as files" }) }
+    if !names.is_empty() { parts.push("${if names.len() == 1 && !names[0].contains("/") { "the file " } else { "" }}${words(names)}") }
+    std.text.join(parts, " and ")
+}
+
 pub fn receive(fd: std.os.Fd, to: str, ask: (str, str, str, u64) -> bool, went: u64 -> bool, mark: str -> ()) -> Vec<str> needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Fs, std.tasks.Tasks, std.sys.Clock } fails { std.sys.IoError, std.os.Errno, std.tasks.Timeout, Broken } {
+    let none: Vec<str> = []
+    receive_texts(fd, to, 0, mut none, { sender, what, code, size, _ => ask(sender, what, code, size) }, went, mark)?
+}
+
+pub fn receive_texts(fd: std.os.Fd, to: str, room: u64, mut texts: Vec<str>, ask: (str, str, str, u64, bool) -> bool, went: u64 -> bool, mark: str -> ()) -> Vec<str> needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Fs, std.tasks.Tasks, std.sys.Clock } fails { std.sys.IoError, std.os.Errno, std.tasks.Timeout, Broken } {
     if (try std.sys.Fs.stat(to)).is_ok() { fail Broken { why: "$to is already there" } }
     let p = answer(fd)?
     let out = std.sync.Mutex.new(p.out)
@@ -471,22 +499,25 @@ pub fn receive(fd: std.os.Fd, to: str, ask: (str, str, str, u64) -> bool, went: 
         defer heart.cancel()
         let talk = Talk { into: p.into, parts: Map.new() }
         let intro = meet(fd, out, mut talk)?
-        let files = listed(intro)?
-        let what = words([g.name.clone() for g in files.values()])
+        let files = listed(intro, room)?
+        let what = if room == 0 { words([g.name.clone() for g in files.values()]) } else { offered(files.values()) }
+        let saves = files.values().any { g => !g.held }
         let size: u64 = 0
         for g in files.values() { size = size.saturating_add(g.size) }
-        let yes = files.len() > 0 && ask(if p.name.is_empty() { HIDDEN } else { p.name }, what, p.pin, size)
+        let yes = files.len() > 0 && ask(if p.name.is_empty() { HIDDEN } else { p.name }, what, p.pin, size, saves)
         share(fd, out, offline(2, 3, put([(1, .N { it: if yes { 1 } else if files.len() == 0 { 4 } else { 2 } })])))?
         if !yes { farewell(fd); fail Broken { why: if files.len() == 0 { "something that is not a file" } else { "refused" } } }
         errdefer cancel(fd, out)
         let part = "$to.part"
-        std.sys.Fs.create_dir(part)?
-        errdefer { let _: Option<()> = try std.sys.Fs.remove_tree(part) }
-        let names = take(fd, out, move talk, move files, part, { at => went(std.num.min(at, 99)) }, mark)?
+        if saves { std.sys.Fs.create_dir(part)? }
+        errdefer if saves { let _: Option<()> = try std.sys.Fs.remove_tree(part) }
+        let got: Vec<str> = []
+        let names = take(fd, out, move talk, move files, part, mut got, { at => went(std.num.min(at, 99)) }, mark)?
         if !went(100) { fail Broken { why: "cancelled" } }
-        store(part, names)?
-        let home = if (try std.sys.Fs.rename(part, to)).is_ok() { to.clone() } else { part.clone() }
-        settle(std.path.parent(to) ?? ".")
+        if saves { store(part, names)? }
+        let home = if !saves || (try std.sys.Fs.rename(part, to)).is_ok() { to.clone() } else { part.clone() }
+        if saves { settle(std.path.parent(to) ?? ".") }
+        texts.append_move(move got)
         let _: Option<()> = try tell(fd, out, offline(6, 7, []))
         farewell(fd)
         ["$home/$n" for n in names]
@@ -495,7 +526,9 @@ pub fn receive(fd: std.os.Fd, to: str, ask: (str, str, str, u64) -> bool, went: 
 
 pub const HIDDEN: str = "a hidden device"
 
-pub struct Item { pub path: str, pub name: str, pub size: u64 }
+pub const TEXTS: u64 = 20
+
+pub struct Item { pub path: str, pub name: str, pub size: u64, pub text: bool = false }
 
 priv fn gather(mut out: Vec<Item>, path: str, name: str, s: std.sys.Stat, skip: str -> bool) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
     if s.kind is .File {
@@ -543,6 +576,7 @@ priv fn give(fd: std.os.Fd, out: std.sync.Mutex<Lane>, move into: Lane, items: V
         let id = number()?
         let ((folder, name), (kind, mime)) = (apart(i.name), mime(i.name))
         ids.push(id)
+        if i.text { list.push((2, .B { it: put([(2, text(i.name)), (3, .N { it: 1 }), (4, .N { it: id }), (5, .N { it: i.size }), (6, .N { it: number()? })]) })); continue }
         let about: Vec<(u32, Part)> = [(1, text(name)), (2, .N { it: kind }), (3, .N { it: id }), (4, .N { it: i.size }), (5, text(mime)), (6, .N { it: number()? })]
         if !folder.is_empty() { about.push((7, text(folder))) }
         list.push((1, .B { it: put(about) }))
@@ -577,12 +611,12 @@ priv fn give(fd: std.os.Fd, out: std.sync.Mutex<Lane>, move into: Lane, items: V
             let got = std.sys.Fs.read_at(file, at, std.num.min(CHUNK, i.size - at), mut b) catch { std.sys.IoError { kind, .. } => fail std.sys.IoError { kind, path: i.path.clone() } }
             if got == 0 { fail Broken { why: "a file became shorter while sending" } }
             while samebeam.wire.waiting(fd) { if cancelled(unwrap(mut talk.into, read(fd, samebeam.wire.within(PATIENCE))?.view_of())?)? { fail Broken { why: "the other side cancelled" } } }
-            tell(fd, out, piece(ids[n], 2, i.size, at, false, b.view_of(), i.name))?
+            tell(fd, out, piece(ids[n], if i.text { 1 } else { 2 }, i.size, at, false, b.view_of(), i.name))?
             at += got
             sent += got
             if !step(sent, all, mut shown, went) { cancel(fd, out); fail Broken { why: "cancelled" } }
         }
-        tell(fd, out, piece(ids[n], 2, i.size, at, true, [], i.name))?
+        tell(fd, out, piece(ids[n], if i.text { 1 } else { 2 }, i.size, at, true, [], i.name))?
     }
     let _: Option<()> = try tell(fd, out, offline(6, 7, []))
     let end = samebeam.wire.within(15)
@@ -763,4 +797,79 @@ test "a folder from outside stays inside, and a file never takes the place of a 
 
 test "a file name cannot reach a device or a hidden stream on Windows" {
     for (name, safe) in [("a.txt:evil", "a.txt_evil"), ("CON", "_CON"), ("nul .txt", "_nul .txt"), ("COM1.log", "_COM1.log"), ("LPT²", "_LPT²"), ("end. .", "end"), ("...", "_"), ("a?.txt", "a_.txt"), ("com.txt", "com.txt"), ("ü.jpg", "ü.jpg")] { assert tame(name) == safe }
+}
+
+priv fn handed(base: str, room: u64, items: Vec<Item>) -> (Vec<str>, Vec<str>, str, bool) needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Fs, std.tasks.Tasks, std.sys.Clock } fails { std.sys.IoError } {
+    let door = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move door)
+    let port = std.sys.Net.local_port(door)?
+    let (texts, names, asked, saved): (Vec<str>, Vec<str>, str, bool) = ([], [], "", false)
+    scope {
+        let guest = fork { let _: Option<()> = try { let fd = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, port), .None)?; defer std.sys.Net.close_quiet(move fd); send(fd, "Me", 1, items, { => true }, { _ => true }) { _ => }? } }
+        let _: Option<()> = try {
+            let fd = std.sys.Net.accept(door)?
+            defer std.sys.Net.close_quiet(move fd)
+            names = receive_texts(fd, "$base/to", room, mut texts, { _, what, _, _, saves => asked = what.clone(); saved = saves; true }, { _ => true }) { _ => }?
+        }
+        guest.join_ok()
+    }
+    (texts, names, asked, saved)
+}
+
+test "a text is handed over in memory, and only what is too long becomes a file" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let base = "${std.sys.temp_dir()}/quick-${std.enc.hex_str(std.sys.Random.bytes(6)?)}"
+        std.sys.Fs.create_dir(base)?
+        defer { let _: Option<()> = try std.sys.Fs.remove_tree(base) }
+        std.sys.Fs.write_atomic("$base/short", "Grüße 👋\nzwei")?
+        std.sys.Fs.write_atomic("$base/broken", [0xff, 'a'])?
+        std.sys.Fs.write_atomic("$base/empty", [])?
+        let long = std.text.repeat("ab", 500_000)
+        std.sys.Fs.write_atomic("$base/whole", long)?
+        std.sys.Fs.write_atomic("$base/long", "${long}c")?
+        let (short, empty) = (Item { path: "$base/short", name: "secret", size: 17, text: true }, Item { path: "$base/empty", name: "secret", size: 0, text: true })
+        let over = Item { path: "$base/long", name: "secret", size: 1_000_001, text: true }
+        let said = "Grüße 👋\nzwei"
+        let cases: Vec<(u64, Vec<Item>, Vec<str>, str, str)> = [
+            (1_000_000, [short.clone(), short.clone()], [said.clone(), said.clone()], "", "2 texts"),
+            (1_000_000, [empty.clone()], [], "Text.txt", "a text, saved as a file"),
+            (0, [empty.clone()], [], "Text.txt", "Text.txt"),
+            (1_000_000, [Item { path: "$base/broken", name: "Text", size: 2 }], [], "Text", "the file Text"),
+            (1_000_000, [Item { path: "$base/broken", name: "a.jpg and Text", size: 2 }], [], "a.jpg and Text", "the file a.jpg and Text"),
+            (1_000_000, [Item { path: "$base/broken", name: "\u{3a4}\u{435}xt", size: 2 }], [], "\u{3a4}\u{435}xt", "the file \u{3a4}\u{435}xt"),
+            (1_000_000, [Item { size: 1_000_000, path: "$base/whole", ..over.clone() }], [long.clone()], "", "Text"),
+            (1_000_000, [Item { size: 1_000_000, path: "$base/whole", ..over.clone() }, short.clone()], [long], "Text.txt", "Text and a text, saved as a file"),
+            (1_000_000, [over], [], "Text.txt", "a text, saved as a file"),
+            (1_000_000, [short.clone(), Item { path: "$base/broken", name: "a.bin", size: 2 }], [said], "a.bin", "Text and the file a.bin"),
+            (0, [short.clone()], [], "Text.txt", "Text.txt"),
+        ]
+        for (room, items, words, name, what) in cases {
+            let (texts, names, asked, saved) = handed(base, room, items)?
+            texts.sort()
+            assert texts == words && asked == what && saved == !name.is_empty() && std.sys.Fs.exists("$base/to")? == saved
+            if saved {
+                assert names == ["$base/to/$name"] && std.sys.Fs.list("$base/to")?.len() == 1 && std.sys.Fs.read(names[0])?.len() == items[items.len() - 1].size
+                std.sys.Fs.remove_tree("$base/to")?
+            } else { assert names.is_empty() }
+            assert std.sys.Fs.list(base)?.len() == 5
+        }
+        let (texts, names, _, _) = handed(base, 1_000_000, [Item { path: "$base/broken", name: "x", size: 2, text: true }])?
+        assert texts.is_empty() && names.is_empty() && std.sys.Fs.list(base)?.len() == 5
+        let many: Vec<Item> = []
+        for _ in 0..TEXTS + 1 { many.push(short.clone()) }
+        let (kept, saved, asked, _) = handed(base, 1_000_000, many)?
+        assert kept.len() == TEXTS && saved.len() == 1 && asked == "20 texts and a text, saved as a file"
+    }
+}
+
+test "a text counts by what arrives, not by what was announced" {
+    provide { std.sys.Host } {
+        for (size, body, last, fits) in [(3u64, "abc", true, true), (2, "abc", true, false), (4, "abc", true, false), (4, "abc", false, true), (2, "abc", false, false)] {
+            let (g, text) = (Got { name: "Text.txt", size, done: 0, whole: false, text: true, held: true }, std.bytes.Bytes.new())
+            let first: Option<()> = try { keep("/none", mut g, mut text, 0, last, body) { _ => }? }
+            assert first.is_some() == fits && g.whole == (fits && last)
+            let more: Option<()> = try { keep("/none", mut g, mut text, g.done, true, "de") { _ => }? }
+            assert !fits || more is .None
+        }
+    }
 }

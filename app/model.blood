@@ -7,7 +7,7 @@ namespace samebox.app
 @derive(Copy, Eq) enum Field { Folder, Code, Address, Search, BoxName, Extra, ComputerName, Ticket, Host }
 @derive(Copy, Eq) enum Want { Box, Into, Files, Folder, AirDrop, Near, NearFolder }
 
-@derive(Eq) enum About { Status, Events, Transfers, Nearby, Visible, Give, Accept { id: u64 }, Decline, Send, Get, Phone { id: u64 }, Versions { box: str, search: str }, Create, Share, Join, Change { verb: str }, Here { name: str, on: bool }, Restore { path: str }, Resolve { path: str } }
+@derive(Eq) enum About { Status, Events, Transfers, Nearby, Visible, Give, Accept { id: u64 }, Decline, Send, Get, Phone { id: u64 }, Text, SaveText, DropText, Versions { box: str, search: str }, Create, Share, Join, Change { verb: str }, Here { name: str, on: bool }, Restore { path: str }, Resolve { path: str } }
 
 enum Act {
     Ask { about: About, ask: samebox.control.Ask }
@@ -48,6 +48,10 @@ enum Msg {
     Cancel { id: u64 }
     NewCode
     CopyCode
+    CopyText { id: u64 }
+    SaveText { id: u64 }
+    DropText { which: str }
+    Browse { url: str }
     Reveal { path: str }
     Pause
     PauseAll
@@ -91,6 +95,7 @@ struct Model {
     getting: u64 = 0
     nearby: Vec<samebox.control.Near> = []
     to: str = ""
+    heard: u64 = 0
     incoming: samebox.control.Transfer = samebox.control.Transfer { id: 0, sending: false, state: "", name: "" }
     answering: bool = false
     links: Vec<str> = []
@@ -165,7 +170,7 @@ priv fn incoming(mut m: Model, asked: Vec<samebox.control.Transfer>) {
     if asked[0].id == m.incoming.id { return }
     m.incoming = asked[0].clone()
     m.answering = false
-    m.acts.push(.Tell { title: "${m.incoming.with} wants to send you something", body: "${m.incoming.name}. Open Samebox to accept." })
+    m.acts.push(.Tell { title: "${m.incoming.with} wants to send you something", body: "Open Samebox to accept ${m.incoming.name}." })
 }
 
 fn Model.asked(m: Model) -> bool { m.incoming.state == "asking" }
@@ -189,7 +194,7 @@ priv fn picked(mut m: Model, want: Want, paths: Vec<str>) {
         .Box => m.form.folder = short_path(paths[0], m.home)
         .Into => {
             m.form.into = short_path(paths[0], m.home)
-            ask_status(mut m, "window")
+            ask_status(mut m, false)
         }
         .Files | .Folder => {
             m.busy = true
@@ -203,7 +208,7 @@ priv fn picked(mut m: Model, want: Want, paths: Vec<str>) {
     }
 }
 
-priv fn ask_status(mut m: Model, value: str) { ask(mut m, .Status, "status", full_path(m.form.into, m.home), value) }
+priv fn ask_status(mut m: Model, wait: bool) { ask(mut m, .Status, "status", full_path(m.form.into, m.home), if wait { "window wait" } else { "window" }) }
 
 priv fn get(mut m: Model) {
     if m.busy { return }
@@ -302,7 +307,7 @@ fn update(mut m: Model, move msg: Msg) {
             if !m.toast.is_empty() && m.now - m.toast_at >= TOAST_SECONDS { m.toast = "" }
             if m.sheet == .Linked && m.now - m.linked_at >= 3 { m.sheet = .None }
             if m.link == .Lost { return }
-            ask_status(mut m, "window")
+            ask_status(mut m, false)
             if m.page == .Box && m.tab == .Activity && m.link == .Ready && !m.box.is_empty() { ask_events(mut m) }
             if m.link == .Ready { if m.page == .Send { ask_nearby(mut m) } else if m.moving() { ask_transfers(mut m) } }
         }
@@ -387,6 +392,10 @@ fn update(mut m: Model, move msg: Msg) {
             m.copied = true
             m.acts.push(.Copy { text: m.code.clone() })
         }
+        .CopyText { id } => ask(mut m, .Text, "text", "", "$id")
+        .SaveText { id } => ask(mut m, .SaveText, "save", full_path(m.form.into, m.home), "$id")
+        .DropText { which } => ask(mut m, .DropText, "drop", "", which)
+        .Browse { url } => m.acts.push(.Browse { url: move url })
         .Reveal { path } => m.acts.push(.Reveal { path: move path })
         .Pause => if m.index() is .Some(i) { change(mut m, if m.status.boxes[i].state == "paused" { "resume" } else { "pause" }, "") }
         .PauseAll => {
@@ -439,9 +448,18 @@ priv fn watch_clashes(mut m: Model) {
     m.clashes = now
 }
 
+priv fn hear_texts(mut m: Model, first: bool) {
+    let all = m.status.texts
+    let last = if all.is_empty() { 0 } else { all[all.len() - 1].id }
+    if last > m.heard && !first { m.acts.push(.Tell { title: "Text from ${all[all.len() - 1].from}", body: "Open Samebox to read or copy it." }) }
+    m.heard = last
+}
+
 priv fn take_status(mut m: Model, move reply: samebox.control.Reply) {
     m.link = .Ready
+    let first = m.status.device.is_empty()
     m.status = move reply
+    hear_texts(mut m, first)
     incoming(mut m, m.status.transfers.clone())
     watch_clashes(mut m)
     if m.index() is .None && !(m.box.is_empty() && m.status.boxes.is_empty()) {
@@ -493,6 +511,8 @@ priv fn outrun(m: Model, about: About) -> bool {
     m.sheet != .None && about is .Send | .Get | .Give | .Phone { .. }
 }
 
+priv fn beside(about: About) -> bool { about is .Text | .SaveText | .DropText }
+
 fn receive(mut m: Model, move about: About, move reply: samebox.control.Reply) {
     let quiet = about is .Status | .Events | .Transfers | .Nearby | .Decline | .Versions { .. }
     let late = outrun(m, about)
@@ -501,10 +521,10 @@ fn receive(mut m: Model, move about: About, move reply: samebox.control.Reply) {
         say(mut m, reply.error)
         return
     }
-    if !quiet && !late && !(about is .Accept { .. }) { m.busy = false }
+    if !quiet && !late && !beside(about) && !(about is .Accept { .. }) { m.busy = false }
     if !reply.error.is_empty() {
         if quiet || (about is .Share && m.sheet != .Pair) { return }
-        if late || (m.sheet == .None && m.page != .Send) { say(mut m, reply.error) } else { m.problem = reply.error.clone() }
+        if late || beside(about) || (m.sheet == .None && m.page != .Send) { say(mut m, reply.error) } else { m.problem = reply.error.clone() }
         return
     }
     match move about {
@@ -539,13 +559,16 @@ fn receive(mut m: Model, move about: About, move reply: samebox.control.Reply) {
             m.getting = reply.transfers[0].id
             ask_transfers(mut m)
         }
+        .Text => { m.acts.push(.Copy { text: reply.value.clone() }); say(mut m, "Copied.") }
+        .SaveText => say(mut m, "Saved as ${short_path(reply.value, m.home)}.")
+        .DropText => ask_status(mut m, false)
         .Versions { box, search } => if box == m.box && search == m.form.search { m.versions = .Some(move reply.versions) }
         .Create | .Join => {
             m.box = reply.value.clone()
             m.page = .Box
             m.tab = .Activity
             m.sheet = .None
-            ask_status(mut m, "")
+            ask_status(mut m, true)
         }
         .Share => if m.sheet == .Pair {
             m.code = reply.value.clone()
@@ -559,11 +582,11 @@ fn receive(mut m: Model, move about: About, move reply: samebox.control.Reply) {
             }
             if (verb == "forget" && m.sheet == .Forget) || (verb == "reset" && m.sheet == .Reset) { m.sheet = .None }
             if verb == "cancel" { ask_transfers(mut m) }
-            ask_status(mut m, "")
+            ask_status(mut m, true)
         }
         .Here { name, on } => {
             say(mut m, if on { "$name is on its way to this computer." } else { "$name stays on your other computers. To free the space, delete it from this folder." })
-            ask_status(mut m, "")
+            ask_status(mut m, true)
         }
         .Restore { path } => {
             say(mut m, "${leaf(path)} is back.")
@@ -571,7 +594,7 @@ fn receive(mut m: Model, move about: About, move reply: samebox.control.Reply) {
         }
         .Resolve { path } => {
             say(mut m, "Kept your choice of ${leaf(main_path(path))}. The other one is in History.")
-            ask_status(mut m, "")
+            ask_status(mut m, true)
         }
     }
 }
@@ -598,7 +621,7 @@ fn unanswered(mut m: Model, about: About) {
     if about is .Events | .Transfers | .Nearby | .Decline | .Versions { .. } || (about is .Share && m.sheet != .Pair) { return }
     if about is .Accept { .. } { m.answering = false; say(mut m, "Samebox did not answer. Try again."); return }
     let late = outrun(m, about)
-    if !late { m.busy = false }
+    if !late && !beside(about) { m.busy = false }
     let why = "Samebox did not answer. Try again."
-    if late || (m.sheet == .None && m.page != .Send) { say(mut m, why) } else { m.problem = why }
+    if late || beside(about) || (m.sheet == .None && m.page != .Send) { say(mut m, why) } else { m.problem = why }
 }
