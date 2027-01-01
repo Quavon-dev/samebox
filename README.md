@@ -115,7 +115,7 @@ The files go straight from one device to the other, encrypted. With *Nearby*, co
 | 7 bytes changed in that file | 3 to 6 s, most of it reading the file again |
 | 10,000 small files | 20 s, each one safely on disk |
 
-Measured with both sides on one Apple silicon Mac, so this is what Samebox can do and your network decides the rest. Run it yourself with [`tools/bench.blood`](tools/bench.blood).
+Measured with both sides on one Apple silicon Mac, so this is what Samebox can do; your network and your disks decide the rest. On a nearly full disk it was much slower. Run it yourself with [`tools/bench.blood`](tools/bench.blood).
 
 ## Can I trust it with my files?
 
