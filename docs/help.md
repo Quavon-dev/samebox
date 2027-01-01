@@ -41,7 +41,7 @@ In a terminal, `samebox phone FILE` shows a code for sending to a phone and `sam
 
 In a terminal, `samebox send FILE` shows a code. On the other computer `samebox get` asks for it and puts the files in Downloads. `samebox get FOLDER` puts them elsewhere; in the container, for example, `samebox get /box/Inbox`. If the computers do not find each other, add the sender's address: `samebox get FOLDER HOST`.
 
-Ctrl-C on either side stops it. After a crash, run `samebox get` again with the same code within ten minutes and it carries on. What an interrupted transfer left behind is removed after an hour. Files from a device nearby that had already arrived completely are put in place when Samebox starts again.
+Ctrl-C on either side stops it. After a crash, run `samebox get` again with the same code within ten minutes and it carries on. What an interrupted transfer left behind is removed after an hour. Files from a device nearby that had already arrived and been saved completely are put in place when Samebox starts again.
 
 ## A computer that is always on
 

@@ -459,16 +459,17 @@ priv fn repack(staging: str, items: Vec<Item>) needs { std.sys.Fs } fails { std.
 
 pub fn note_name(key: [u8; 32], into: str) -> str { std.enc.hex_str(std.crypto.hmac_sha256(key, "samebox staging $into"))[0..32].clone() }
 
-priv fn noted(path: str) -> str needs { std.sys.Fs } {
-    let got: Option<Note> = try { std.json.decode<Note>(std.sys.Fs.read_text(path)?)? }
-    let .Some(n) = got else { return "" }
+priv fn noted(path: str) -> Option<str> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { kind, .. } => return if kind is .NotFound { .Some("") } else { .None }, _ => "" }
+    let got: Option<Note> = try { std.json.decode<Note>(text)? }
+    let .Some(n) = got else { return .Some("") }
     let name = samebox.state.leaf(n.path)
-    if name.starts_with(".samebox-") && name.ends_with(".partial") { n.path } else { "" }
+    .Some(if name.starts_with(".samebox-") && name.ends_with(".partial") { n.path } else { "" })
 }
 
 fn staging(notes: str, e: Errand) -> str needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
     let note = "$notes/${note_name(e.key, e.into)}"
-    let old = noted(note)
+    let old = noted(note) ?? ""
     if !old.is_empty() {
         let st: Option<std.sys.Stat> = try std.sys.Fs.lstat(old)
         if st is .Some(is) { if is.kind is .Dir && closed(is) { return old } }
@@ -484,12 +485,13 @@ fn hidden(into: str) -> str needs { std.sys.Random } fails { std.os.Errno } { "$
 
 fn open_staging(notes: str, note: str, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     if !std.sys.Fs.exists(notes)? { std.sys.Fs.create_dir_mode(notes, 0o700)? }
-    std.sys.Fs.write_atomic(note, std.json.encode(Note { path: path.clone() }))?
+    std.sys.Fs.write_durable(note, std.json.encode(Note { path: path.clone() }), .Stable)?
     std.sys.Fs.create_dir_mode(path, 0o700)?
+    let _ = try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(std.path.parent(path) ?? "/"))
 }
 
 fn drop_note(note: str) needs { std.sys.Fs } {
-    let path = noted(note)
+    let .Some(path) = noted(note) else { return }
     if !path.is_empty() {
         if !(std.sys.Fs.exists(std.path.parent(path) ?? "/") ?? false) { return }
         if (std.sys.Fs.exists(path) ?? true) && (try std.sys.Fs.remove_tree(path)).is_err() { return }
@@ -502,7 +504,7 @@ fn rescue(note: str, folder: str, had: u64, why: str) -> Stop needs { std.sys.Fs
     let some = if left is .Some(l) { l.len() < had } else { false }
     let there = std.sys.Fs.exists(folder) ?? true
     if !there && (std.sys.Fs.exists(std.path.parent(folder) ?? "/") ?? false) { return Stop { why: why.clone(), disk: true } }
-    let late = !(folder.ends_with("/in") && samebox.near.complete(std.path.parent(folder) ?? "/")) && (try std.sys.Fs.remove(note)).is_err()
+    let late = !(folder.ends_with("/in") && samebox.near.complete(std.path.parent(folder) ?? "/") != .Some(false)) && (try std.sys.Fs.remove(note)).is_err()
     let bare = (try mark(folder)).is_err()
     Stop { why: "${if some { "only a part was put in place; the rest is" } else { "the files arrived and are" }} in $folder${if late { ". Move them within an hour" } else { "" }}${if bare { ". Your Mac does not know that they came from another computer, so check them before opening" } else { "" }}. The reason: ${samebox.config.sentence(why)}", disk: true }
 }
@@ -520,12 +522,13 @@ pub fn tidy(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>) needs { std
         let .Some(is) = st else { continue }
         if busy.contains(e.name) { let _ = try std.sys.Fs.set_times(note, .Omit, .Now); continue }
         let old = wall() - is.modified.ns / 1_000_000_000 > LEFTOVER
-        if (!old && !samebox.near.complete(noted(note))) || !(w.with_mutex { mut x => x.receiving.insert(e.name.clone()) }) { continue }
-        let place = noted(note)
-        if samebox.near.complete(place) {
-            samebox.near.recover(w, note, place)
-            if std.sys.Fs.exists(note) ?? true { continue }
-        } else if old { drop_note(note) }
+        let .Some(place) = noted(note) else { continue }
+        if (!old && samebox.near.complete(place) != .Some(true)) || !(w.with_mutex { mut x => x.receiving.insert(e.name.clone()) }) { continue }
+        match samebox.near.complete(place) {
+            .Some(true) => if samebox.near.recover(w, note, place) && (std.sys.Fs.exists(note) ?? true) { continue },
+            .Some(false) => if old { drop_note(note) },
+            .None => {}
+        }
         w.with_mutex { mut x => let _ = x.receiving.remove(e.name) }
     }
 }

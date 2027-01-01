@@ -198,25 +198,30 @@ fn put_away(note: str, staging: str, into: str) -> str needs { std.sys.Fs, std.s
     let why = try {
         if home == part { std.sys.Fs.rename(part, "$staging/in")?; home = "$staging/in" }
         samebox.parcel.mark(home)?
-        return place(staging, into)?
+        let to = place(staging, into)?
+        let _ = try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(into))
+        return to
     } catch { samebox.parcel.Stop { why, .. } => why, std.sys.IoError { kind, .. } => samebox.parcel.disk(into, kind).why }
     fail samebox.parcel.rescue(note, home, (all ?? []).len(), why)
 }
 
-priv fn folder(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.lstat(path)) is .Ok(it) && it.kind is .Dir }
-
-fn complete(staging: str) -> bool needs { std.sys.Fs } {
-    if staging.is_empty() || !folder(staging) || !folder("$staging/in") { return false }
-    let all: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list("$staging/in")
-    if all is .Some(it) { it.any { e => !samebox.store.litter(e.name) } } else { true }
+fn complete(staging: str) -> Option<bool> needs { std.sys.Fs } {
+    if staging.is_empty() { return .Some(false) }
+    try {
+        for path in [staging.clone(), "$staging/in"] { if !(std.sys.Fs.lstat(path)?.kind is .Dir) { return .Some(false) } }
+        .Some(std.sys.Fs.list("$staging/in")?.any { e => !samebox.store.litter(e.name) })
+    } catch { std.sys.IoError { kind, .. } => if kind is .NotFound { .Some(false) } else { .None } }
 }
 
-fn recover(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, note: str, staging: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+fn recover(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, note: str, staging: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let into = std.path.parent(staging) ?? "/"
     let t = samebox.control.Transfer { id: 0, sending: false, state: "done", name: "Files", with: "a device nearby", near: true }
-    let st: Option<std.sys.Stat> = try std.sys.Fs.lstat(staging)
+    let Result.Ok(st) = (try std.sys.Fs.lstat(staging)) else { return false }
     t.path = try {
-        if !(st is .Some(it) && samebox.parcel.closed(it)) { fail samebox.parcel.Stop { why: "the files arrived and are in $staging/in. Others can change that folder, so check the files and move them yourself", disk: true } }
+        if !samebox.parcel.closed(st) {
+            let _ = try std.sys.Fs.remove(note)
+            fail samebox.parcel.Stop { why: "the files arrived and are in $staging/in. Others can change that folder, so check the files and move them yourself", disk: true }
+        }
         put_away(note, staging, into)?
     } catch { samebox.parcel.Stop { why, .. } => { t.state = "failed"; t.why = why; "" } }
     if t.state == "done" {
@@ -224,6 +229,7 @@ fn recover(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, note: str, s
         if t.path != into { t.name = samebox.state.leaf(t.path) }
     }
     w.with_mutex { mut x => t.id = samebox.world.next_id(mut x); samebox.parcel.list(mut x, t) }
+    true
 }
 
 fn came(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64, part: u64) -> bool {
