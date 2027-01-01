@@ -311,6 +311,58 @@ test "a version that another computer cannot take is named there, and the messag
     }
 }
 
+test "when the old copy is deleted first, the computer with the newest version names it" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let n = boot(["/a", "/b"])?
+        put("/b", "x.txt", "old")?
+        let _ = settle(mut n)?
+        cut(mut n, 0, 1)?
+        put("/a", "x.txt", "newest")?
+        on(mut n.engines[0], .Changed { scope: samebox.store.Scope.all() })?
+        let _ = tick(mut n.engines[0], n.now)?
+        wear(mut n.engines[0], "x.txt", samebox.state.AUTHORS)?
+        n.engines[1].folder.device = "another"
+        let _ = settle(mut n)?
+        assert told(n, 1) && !told(n, 0)
+        std.sys.Fs.remove("/b/x.txt")?
+        on(mut n.engines[1], .Changed { scope: samebox.store.Scope.all() })?
+        let _ = settle(mut n)?
+        assert told(n, 0) && text_at("/a/x.txt")? == "newest" && n.engines[0].left_files == 0
+        std.sys.Fs.rename("/a/x.txt", "/a/y.txt")?
+        let _ = settle(mut n)?
+        for i in 0..2 { assert n.engines[i].problems.is_empty() }
+        assert text_at("/b/y.txt")? == "newest" && agree(n.roots)?
+    }
+}
+
+test "a folder that was replaced elsewhere is not named" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let n = boot(["/a"])?
+        std.sys.Fs.make_dir_all("/a/d")?
+        on(mut n.engines[0], .Changed { scope: samebox.store.Scope.all() })?
+        let _ = tick(mut n.engines[0], n.now)?
+        wear(mut n.engines[0], "d", samebox.state.AUTHORS)?
+        on(mut n.engines[0], .Joined { conn: 7, device: "b", name: "b" })?
+        let .Some(t) = n.engines[0].folder.files.lookup("d") else { assert false; return }
+        assert t.entry.folder && t.entry.clock.len() == samebox.state.AUTHORS
+        on(mut n.engines[0], .Index { conn: 7, entries: [samebox.state.Entry { clock: [samebox.state.Tick { device: "b", count: 1 }], deleted: true, ..t.entry }] })?
+        assert n.engines[0].problems.is_empty()
+    }
+}
+
+test "an edit that is not sent is not reported as sent" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let n = boot(["/a", "/b"])?
+        for path in ["x.txt", "y.txt"] { put("/a", path, "old")? }
+        let _ = settle(mut n)?
+        wear(mut n.engines[0], "x.txt", samebox.state.AUTHORS + 1)?
+        n.engines[0].news = []
+        for path in ["x.txt", "y.txt"] { put("/a", path, "newest")? }
+        on(mut n.engines[0], .Changed { scope: samebox.store.Scope.all() })?
+        std.test.assert_eq("sent", n.engines[0].news.filter { x => x.kind == "sent" }.map { x => x.path.clone() }, ["y.txt"])
+    }
+}
+
 test "when both computers have a file with too many names, nothing stays behind once it is gone" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed } {
         let n = boot(["/a", "/b"])?

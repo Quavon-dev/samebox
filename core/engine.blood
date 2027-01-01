@@ -119,8 +119,8 @@ priv fn clear(mut e: Engine, path: str) { if (e.problems.lookup(path) ?? "") != 
 priv fn here(e: Engine, path: str) -> bool { if e.folder.files.get_view(path) is .Some(t) { !t.entry.deleted } else { false } }
 
 priv fn held_up(mut e: Engine, r: samebox.state.Entry) -> bool {
-    let spent = if e.folder.files.get_view(r.path) is .Some(t) { worn(t.entry) } else { false }
-    if !spent && (step_for(e, r) is .Keep || !samebox.store.too_many_names(e.folder, r)) { return false }
+    let (spent, gone_there) = if e.folder.files.get_view(r.path) is .Some(t) { (worn(t.entry), r.deleted && !t.entry.deleted && !t.entry.folder && samebox.state.order(t.entry.clock, r.clock) is .Split) } else { (false, false) }
+    if !spent && ((step_for(e, r) is .Keep && !gone_there) || !samebox.store.too_many_names(e.folder, r)) { return false }
     if here(e, r.path) || !(r.deleted || r.folder) { say(mut e, r.path, WORN) } else if r.deleted && e.peers.len() == 1 { hush(mut e, r.path) }
     true
 }
@@ -292,7 +292,7 @@ pub fn on(mut e: Engine, move note: Note) needs { std.sys.Fs, std.sys.Clock } fa
 }
 
 priv fn tell_edits(mut e: Engine) {
-    let edited = std.mem.take(mut e.folder.edited)
+    let edited = std.mem.take(mut e.folder.edited).filter { path => if e.folder.files.get_view(path) is .Some(t) { !worn(t.entry) } else { true } }
     if e.peers.is_empty() || edited.is_empty() { return }
     if edited.len() > 20 { e.news.push(News { kind: "sent", path: "${edited.len()} files", from: "", size: 0 }); return }
     for path in edited {
