@@ -83,6 +83,25 @@ jobs:
           & $samebox autostart off; ok
           if (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup\Samebox.lnk") { throw 'autostart is still on' }
           & $samebox stop; ok
+          foreach ($try in 1..50) { if (-not (running)) { break }; Start-Sleep -Milliseconds 200 }
+          if (running) { throw 'the service did not stop' }
+          Add-Type -Namespace Win -Name Api -MemberDefinition '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string kind, string title); [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);'
+          function terminals {
+            foreach ($kind in 'ConsoleWindowClass', 'CASCADIA_HOSTING_WINDOW_CLASS') {
+              $window = [IntPtr]::Zero
+              while (($window = [Win.Api]::FindWindowEx([IntPtr]::Zero, $window, $kind, [NullString]::Value)) -ne [IntPtr]::Zero) { if ([Win.Api]::IsWindowVisible($window)) { "$window" } }
+            }
+          }
+          $before = @(terminals)
+          Invoke-Item "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Samebox.lnk"
+          $until = (Get-Date).AddSeconds(15)
+          $opened = while ((Get-Date) -lt $until) { terminals | Where-Object { $before -notcontains $_ }; Start-Sleep -Milliseconds 5 }
+          $app = Get-Process samebox-app
+          if ($app.MainWindowHandle -eq 0) { throw 'the window did not open' }
+          if (-not (running)) { throw 'the window did not start the service' }
+          if ($opened) { throw 'a terminal opened next to the window' }
+          $app | Stop-Process
+          & $samebox stop; ok
       - if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: dist/samebox-app.exe --shot same window.png
       - if: ${{ !cancelled() && steps.build.outcome == 'success' }}
