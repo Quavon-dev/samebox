@@ -1,0 +1,336 @@
+namespace samebox.engine
+
+priv struct Place { root: str, home: str }
+
+priv fn places() -> Vec<Place> { [Place { root: "/a", home: "/ha" }, Place { root: "/b", home: "/hb" }] }
+
+priv fn saved(p: Place) -> samebox.config.Saved needs { std.sys.Fs } fails { std.sys.IoError, samebox.config.Bad } {
+    samebox.config.load(p.home, "", "")?.boxes[0].clone()
+}
+
+priv fn settle_down(p: Place) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for dir in [p.root.clone(), p.home.clone()] { std.sys.Fs.make_dir_all(dir)? }
+    let device = samebox.store.hash(p.root)[0..16].clone()
+    let b = samebox.config.Saved { id: "b", name: "Box", path: p.root.clone(), key: samebox.store.hash("key"), device: device.clone(), begun: false, paused: false, keep_days: 0, limit: 0, addresses: [], known: [] }
+    samebox.config.store(p.home, samebox.config.Config { device, name: "me", boxes: [b] })?
+}
+
+priv fn world(p: Place) -> samebox.world.World needs { std.sys.Fs } fails { std.sys.IoError, samebox.config.Bad } {
+    samebox.world.World.new(samebox.world.Facts { home: p.home.clone(), user: "/u", search: 1, unit: "" }, samebox.config.load(p.home, "", "")?, "5555555555555555")
+}
+
+priv fn start(p: Place) -> Engine
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, samebox.config.Bad, samebox.store.Damaged, samebox.node.Gone, std.os.Errno } {
+    let w = std.sync.Shared.new_mutex<samebox.world.World>(world(p)?)
+    defer std.sync.Shared.release_mutex(move w)
+    let e = Engine.new(samebox.node.take_up(w, saved(p)?)?)?
+    on(mut e, .Changed { scope: samebox.store.Scope.all() })?
+    e
+}
+
+priv fn start_all() -> Lan
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, samebox.config.Bad, samebox.store.Damaged, samebox.node.Gone, std.os.Errno } {
+    let engines: Vec<Engine> = []
+    for p in places() { engines.push(start(p)?) }
+    Lan { roots: ["/a", "/b"], engines, linked: Set.new(), now: 1_000_000_000 }
+}
+
+priv fn copy_of(dir: str, mut out: Map<str, str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list(dir)? {
+        let path = "$dir/${e.name}"
+        if e.kind is .Dir { out.insert("$path/", ""); copy_of(path, mut out)? } else { out.insert(path.clone(), text_at(path)?) }
+    }
+}
+
+priv fn write_over(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.truncate(fd, 0)?
+    std.sys.Fs.write_all(fd, bytes.view_of())?
+}
+
+priv fn bring_back(dir: str, old: Map<str, str>, over: bool, keep: bool = false) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let now: Map<str, str> = Map.new()
+    copy_of(dir, mut now)?
+    for path in now.keys() { if !keep && !path.ends_with("/") && !old.contains(path) { std.sys.Fs.remove(path)? } }
+    for path in old.keys() { if path.ends_with("/") { std.sys.Fs.make_dir_all(path[0..path.len() - 1].clone())? } }
+    for path in old.keys() {
+        if path.ends_with("/") { continue }
+        let bytes = std.bytes.of_str(old.lookup(path) ?? "")
+        if over && std.sys.Fs.exists(path)? { write_over(path, bytes)? } else { std.sys.Fs.write_durable(path, bytes, .Stable)? }
+    }
+}
+
+priv fn goes_back(mut t: std.Tape) -> Option<str>
+    needs { std.sys.Random } fails { std.sys.IoError, samebox.config.Bad, samebox.store.Damaged, samebox.node.Gone, std.os.Errno } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        for p in places() { settle_down(p)? }
+        let n = start_all()?
+        let serial: u64 = 0
+        let (box, home): (Map<str, str>, Map<str, str>) = (Map.new(), Map.new())
+        let names: Vec<str> = ["x.txt", "d/y.txt"]
+        let (early, late) = (t.pick(4), t.pick(4))
+        for step in 0..5u64 {
+            if step == early { copy_of("/a", mut box)? }
+            if step == late { copy_of("/ha", mut home)? }
+            for _ in 0..1 + t.pick(3) {
+                serial += 1
+                put(["/a", "/b"][t.pick(2)], names[t.pick(2)], "version $serial")?
+                if t.pick(3) > 0 { let _ = settle(mut n)? }
+            }
+            if step >= std.num.max(early, late) || t.pick(2) == 1 { n = start_all()? }
+        }
+        let _ = settle(mut n)?
+        let what = t.pick(3)
+        let (over, keep) = (t.pick(2) == 1, t.pick(2) == 1)
+        if what != 1 { bring_back("/a", box, over, keep)? }
+        if what != 0 { bring_back("/ha", home, over)? }
+        let (before, theirs) = (visible("/a")?, visible("/b")?)
+        for _ in 0..1 + t.pick(2) { n = start_all()? }
+        let mine: Map<str, str> = Map.new()
+        for name in names {
+            for _ in 0..t.pick(5) {
+                serial += 1
+                mine.insert(name.clone(), "version $serial")
+                put("/a", name, "version $serial")?
+                on(mut n.engines[0], .Changed { scope: samebox.store.Scope.all() })?
+            }
+        }
+        let _ = settle(mut n)?
+        if !agree(n.roots)? { return .Some("folders differ") }
+        let seen = visible("/b")?.values()
+        for name in names {
+            if mine.lookup(name) is .Some(text) { if !seen.contains(text) { return .Some("$text was replaced") } }
+            if theirs.lookup(name) is .Some(text) { if before.lookup(name) != theirs.lookup(name) && !seen.contains(text) { return .Some("$text from the other computer was replaced") } }
+        }
+        .None
+    }
+}
+
+test "no version is lost when a computer goes back to an older state" (_seed: u64, mut t: std.Tape) {
+    provide { std.sys.Random.Live } { std.test.assert_eq("outcome", goes_back(mut t)? ?? "safe", "safe") }
+}
+
+priv fn new_name(p: Place) -> str needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, samebox.config.Bad, samebox.node.Gone, std.os.Errno } {
+    let w = std.sync.Shared.new_mutex<samebox.world.World>(world(p)?)
+    defer std.sync.Shared.release_mutex(move w)
+    samebox.node.renew(w, "b")?
+}
+
+test "old settings cannot bring an old name back when a folder returns" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live } {
+        for p in places() { settle_down(p)? }
+        let n = start_all()?
+        put("/a", "work/plan.txt", "first")?
+        let _ = settle(mut n)?
+        let all = world(places()[0])?
+        samebox.world.put(mut all, samebox.config.Saved { skip: ["work"], ..saved(places()[0])? })
+        samebox.world.save(mut all)
+        let old: Map<str, str> = Map.new()
+        copy_of("/ha", mut old)?
+        for text in ["one", "two", "three"] {
+            bring_back("/ha", old, false)?
+            n = start_all()?
+            put("/a", "work/plan.txt", text)?
+            n.engines[0].folder.device = new_name(places()[0])?
+            on(mut n.engines[0], .Skip { ticket: 1, folders: [] })?
+            on(mut n.engines[0], .Changed { scope: samebox.store.Scope.all() })?
+            let _ = settle(mut n)?
+            assert agree(n.roots)? && visible("/b")?.values().contains(text)
+        }
+        assert visible("/b")?.values().contains("one") && visible("/b")?.values().contains("two")
+    }
+}
+
+test "only a count of ours that we do not know tells that we went back" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let n = boot(["/a", "/b"])?
+        put("/a", "x.txt", "x")?
+        put("/a", ".sameboxignore", "*.tmp")?
+        let _ = settle(mut n)?
+        put("/b", "x.txt", "y")?
+        let _ = settle(mut n)?
+        assert !n.engines[0].outrun && !n.engines[1].outrun
+        let known = n.engines[0].folder.files.lookup("x.txt")
+        let .Some(x) = known else { assert false; return }
+        let name = n.engines[0].folder.device.clone()
+        on(mut n.engines[0], .Index { conn: 2, entries: [samebox.state.Entry { path: "z.tmp", clock: [samebox.state.Tick { device: name.clone(), count: 9 }], ..x.entry.clone() }] })?
+        assert !n.engines[0].outrun
+        on(mut n.engines[0], .Index { conn: 2, entries: [samebox.state.Entry { path: "gone.txt", clock: [samebox.state.Tick { device: name.clone(), count: 1 }], ..x.entry.clone() }] })?
+        assert n.engines[0].outrun
+    }
+}
+
+priv fn name_after_start(p: Place) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, samebox.config.Bad, samebox.store.Damaged, samebox.node.Gone, std.os.Errno } {
+    let _ = start(p)?
+    samebox.config.author(saved(p)?)
+}
+
+test "an older box copied over the same files is noticed" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live } {
+        let p = places()[0]
+        settle_down(p)?
+        let name = name_after_start(p)?
+        let index = "${p.root}/.samebox/index"
+        let old = std.sys.Fs.read(index)?
+        assert name_after_start(p)? == name
+        let id = std.sys.Fs.lstat(index)?.inode
+        write_over(index, old)?
+        assert std.sys.Fs.lstat(index)?.inode == id && name_after_start(p)? != name
+    }
+}
+
+priv fn edit(p: Place, mut e: Engine, text: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    put(p.root, "x.txt", text)?
+    let _ = samebox.store.scan(mut e.folder, samebox.store.Scope.all())?
+    let _ = samebox.store.commit(mut e.folder)?
+}
+
+test "an older journal copied over the same file is noticed, a journal that only grew is not" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live } {
+        let p = places()[0]
+        settle_down(p)?
+        let e = start(p)?
+        let name = e.folder.device.clone()
+        edit(p, mut e, "one")?
+        edit(p, mut e, "two")?
+        e = start(p)?
+        assert e.folder.device == name
+        let journal = "${p.root}/.samebox/journal-2"
+        edit(p, mut e, "three")?
+        let old = std.sys.Fs.read(journal)?
+        edit(p, mut e, "four")?
+        samebox.store.rest(mut e.folder, true)
+        write_over(journal, old)?
+        assert name_after_start(p)? != name
+    }
+}
+
+test "a box restored while it is looked after is noticed at the next start" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live } {
+        let p = places()[0]
+        settle_down(p)?
+        let e = start(p)?
+        edit(p, mut e, "one")?
+        let old: Map<str, str> = Map.new()
+        copy_of(p.root, mut old)?
+        edit(p, mut e, "two")?
+        bring_back(p.root, old, false, true)?
+        samebox.store.rest(mut e.folder, true)
+        assert name_after_start(p)? != e.folder.device
+    }
+}
+
+test "settings restored while the box is looked after do not bring an old name back" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live } {
+        let p = places()[0]
+        settle_down(p)?
+        let first = name_after_start(p)?
+        let old: Map<str, str> = Map.new()
+        copy_of(p.home, mut old)?
+        std.sys.Fs.remove("${p.home}/seen-b")?
+        let e = start(p)?
+        assert e.folder.device != first
+        bring_back(p.home, old, false)?
+        edit(p, mut e, "one")?
+        samebox.store.rest(mut e.folder, true)
+        assert samebox.config.author(saved(p)?) == first && name_after_start(p)? != first
+    }
+}
+
+layer NoNotes(): std.sys.Fs needs { std.sys.Fs } {
+    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } { if to.display_safe().ends_with("/seen-b") { fail std.sys.io(.Denied, "seen") }; std.sys.Fs.rename_os(from, to)? }
+    ..
+}
+
+test "syncing goes on when its note cannot be saved, and the next start takes a new name" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live } {
+        let p = places()[0]
+        settle_down(p)?
+        let name = name_after_start(p)?
+        assert name_after_start(p)? == name && std.sys.Fs.exists("${p.home}/seen-b")?
+        provide { NoNotes() } { assert name_after_start(p)? == name }
+        assert !std.sys.Fs.exists("${p.home}/seen-b")? && name_after_start(p)? != name
+    }
+}
+
+test "a newer journal left beside an older box is not read later" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live } {
+        let p = places()[0]
+        settle_down(p)?
+        let e = start(p)?
+        edit(p, mut e, "monday")?
+        let old: Map<str, str> = Map.new()
+        copy_of(p.root, mut old)?
+        e = start(p)?
+        edit(p, mut e, "wednesday")?
+        bring_back(p.root, old, false, true)?
+        let first = samebox.store.entries(start(p)?.folder)
+        assert samebox.store.entries(start(p)?.folder) == first
+    }
+}
+
+test "other programs that touch the index get only a few new names" {
+    if samebox.config.windows() { return }
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Fixed, std.sys.Random.Live } {
+        let base = std.r#test.TempDir.with_prefix("samebox")?
+        defer std.r#test.TempDir.close(move base)?
+        let p = Place { root: base.join("box")?, home: base.join("home")? }
+        settle_down(p)?
+        let name = name_after_start(p)?
+        assert name_after_start(p)? == name
+        let index = "${p.root}/.samebox/index"
+        for round in 0..samebox.store.MOST + 2 {
+            {
+                let fd = std.sys.Fs.open(index, .Read)?
+                defer std.sys.Fs.close_quiet(move fd)
+                std.sys.set_file_mode(fd, 0o644)?
+            }
+            let next = name_after_start(p)?
+            assert (next != name) == (round < samebox.store.MOST) && name_after_start(p)? == next
+            name = next
+        }
+        for round in 0..samebox.store.MOST + 2 {
+            std.sys.Fs.write_durable(index, std.sys.Fs.read(index)?, .Stable)?
+            let next = name_after_start(p)?
+            assert (next != name) == (round < samebox.store.MOST)
+            name = next
+        }
+    }
+}
+
+priv fn copy(tool: str, from: str, to: str) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
+    let run = std.sys.command(if tool == "tar" { "sh" } else { tool })
+    run.args = match tool {
+        "tar" => ["-c", "mkdir -p \"$$2\" && tar -C \"$$1\" -cf - . | tar -C \"$$2\" -xpf -", "sh", from.clone(), to.clone()],
+        "rsync" => ["-a", "$from/", to.clone()],
+        "xcopy" => [from.replace("/", "\\"), to.replace("/", "\\"), "/e", "/i", "/h", "/k", "/q", "/y"],
+        "cp" => ["-Rp", from.clone(), to.clone()],
+        _ => [from.clone(), to.clone()],
+    }
+    std.sys.Process.run_status(run)?.status is .Code { code: 0 }
+}
+
+test "a box and settings copied back by common tools are noticed, an ordinary start is not" {
+    provide { std.sys.Host } {
+        let tools: Vec<str> = if samebox.config.windows() { ["xcopy"] } else { ["cp", "rsync", "ditto", "tar"] }
+        let tried: u64 = 0
+        for tool in tools {
+            let base = std.r#test.TempDir.with_prefix("samebox")?
+            defer std.r#test.TempDir.close(move base)?
+            let p = Place { root: samebox.config.slashes(base.join("live/box")?), home: samebox.config.slashes(base.join("live/home")?) }
+            settle_down(p)?
+            put(p.root, "x.txt", "x")?
+            let name = name_after_start(p)?
+            assert name_after_start(p)? == name
+            let there = try { copy(tool, base.join("live")?, base.join("backup")?)? } catch { std.sys.IoError { kind: .NotFound, .. } => continue, _ => ? }
+            assert there
+            tried += 1
+            std.sys.Fs.remove_tree(base.join("live"))?
+            assert copy(tool, base.join("backup")?, base.join("live")?)?
+            assert name_after_start(p)? != name
+        }
+        assert tried > 0
+    }
+}

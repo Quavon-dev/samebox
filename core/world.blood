@@ -142,6 +142,12 @@ pub fn put(mut w: World, b: samebox.config.Saved) {
     w.dirty = true
 }
 
+pub fn save(mut x: World) needs { std.sys.Fs } {
+    if !x.dirty { return }
+    let done = try samebox.config.store(x.facts.home, x.config)
+    if done is .Ok(_) { x.dirty = false; let _ = x.trouble.remove("settings") } else { x.trouble.insert("settings", "cannot save settings in ${x.facts.home}") }
+}
+
 pub fn alive(w: World, id: str) -> bool {
     let .Some(b) = find(w, id) else { return false }
     let .Some(l) = w.live.get_view(id) else { return false }

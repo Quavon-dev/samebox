@@ -114,9 +114,15 @@ Into the hidden folder `.samebox/history` inside the box, on each computer that 
 
 ## Restored a computer from a backup?
 
-Start Samebox and wait until it says that everything is the same before you change files in a box. It then brings the older files up to date.
+Restore while Samebox is not running, then start it. It notices that the box or its own settings went back to an older state, and then brings the older files up to date. If you already changed a file that is newer on another computer, you get both versions, as with any other conflict.
 
-Version 1.0 does not notice that a computer went back to an older state. If you change a file there before it has caught up, and another computer has a newer version of the same file, one of the two can replace the other without a conflict copy or a message. The replaced version is then in the history of one of your computers. We are working on a fix.
+Samebox notices this from the hidden folder in the box and from a small note in its settings. This is tested with copies made by `cp`, `rsync`, `ditto` and `tar`, but not yet with a real Time Machine restore, and not with backup programs on Windows. Three cases are harder to see:
+
+- If Samebox was not stopped properly, for example after a crash, an older copy written over the same files can be missed when it is from after the last start.
+- When a whole virtual machine or disk goes back to a snapshot, everything still fits together. Samebox then learns about it only from the other computers.
+- If a program keeps changing the hidden folder `.samebox` while Samebox is not running, Samebox stops relying on some of the signs after eight times. `samebox doctor` tells you.
+
+To be safe in these cases, wait until Samebox says that everything is the same before you change files.
 
 If you want an old version from the backup back, copy that file into the box after everything is the same.
 

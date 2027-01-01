@@ -146,8 +146,10 @@ priv fn play(a: samebox.tools.rig.Computer, b: samebox.tools.rig.Computer, c: sa
     let _ = a.say(["updates", "off"])?
     check(!a.say(["status"])?.contains("9.9.9"), "the notice stayed after turning it off")?
 
+    if !samebox.config.windows() { go_back(b, all)? }
+
     say("a crash in the middle of a big file")
-    for x in [a.clone(), c.clone()].to_vec() { let _ = x.say(["limit", "Box", "60MB"])? }
+    for x in [a.clone(), c.clone()].to_vec() { let _ = x.say(["limit", "Box", "20MB"])? }
     let big = noise(1 << 20)?
     {
         let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(a.file("movie.mov")), .CreateNew, 0o644)?
@@ -197,6 +199,29 @@ priv fn play(a: samebox.tools.rig.Computer, b: samebox.tools.rig.Computer, c: sa
     c.join(samebox.tools.rig.code_in(a.say(["share", "Our things"])?)?, a.address())?
     settled("back with the new key", [a.clone(), c.clone()])?
     check(text(c.file("secret.txt")) == "only here", "the new key does not work")?
+}
+
+priv fn go_back(b: samebox.tools.rig.Computer, all: Vec<samebox.tools.rig.Computer>)
+    needs { std.sys.Net, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, samebox.tools.rig.Broken } {
+    say("a computer restored from a backup loses nothing that was changed since")
+    write(all[0].file("plan.txt"), "monday")?
+    settled("before the backup", all)?
+    let parts: Vec<str> = [b.folder(), b.home()]
+    let _ = b.say(["stop"])?
+    for part in parts {
+        let copy = std.sys.command("cp")
+        copy.args = ["-Rp", part.clone(), "$part.old"]
+        check(std.sys.Process.run_status(copy)?.status is .Code { code: 0 }, "could not copy $part")?
+    }
+    let _ = b.say(["status"])?
+    for day in ["tuesday", "wednesday"] { write(b.file("plan.txt"), day)?; settled(day, all)? }
+    let _ = b.say(["stop"])?
+    for part in parts { std.sys.Fs.remove_tree(part)?; std.sys.Fs.rename("$part.old", part)? }
+    write(b.file("plan.txt"), "thursday")?
+    let _ = b.say(["status"])?
+    settled("after the restore", all)?
+    let texts = names(b.folder())?.filter { n => n.starts_with("plan") }.map { n => text(b.file(n)) }
+    check(texts.len() == 2 && texts.contains("wednesday") && texts.contains("thursday"), "a version was replaced: ${std.text.join(texts, ", ")}")?
 }
 
 priv fn unplug(a: samebox.tools.rig.Computer, b: samebox.tools.rig.Computer, all: Vec<samebox.tools.rig.Computer>)
