@@ -50,6 +50,8 @@ From showing a QR code until ten minutes after its last use, the service also an
 
 Photos travel in pieces of 4 MB. The computer answers each with how much of the file it has, so a lost answer or a phone that slept carries on at the right place. The files wait in the same hidden folder as other transfers and appear together at the end. If they cannot be put in place then, they stay there and the message names the folder.
 
+A text is one message with a random number. If the answer gets lost, the page sends the same message again, and the computer recognises the number and keeps the text once. Texts are only in the memory of the service. The window gets the first 500 bytes to show and the whole text when you copy it.
+
 ## How it is tested
 
 Blood passes the disk, the clock, the network and randomness into a function as things it needs. The tests replace the disk with a simulated one that can fail any write, forget everything that was not made permanent and cut the power.
@@ -75,6 +77,7 @@ This runs 3,000 stories of three computers. In each, files are edited, renamed, 
 | `core/air.blood` | direct Wi-Fi between Macs |
 | `core/phone.blood`, `core/page.blood`, `core/qr.blood` | sending with a phone: the service, its page and the QR code |
 | `core/near.blood` | devices nearby |
+| `core/texts.blood` | texts that arrived: limits, what is shown, saving one |
 | `beam/` | Samebeam, the library that speaks Quick Share and AirDrop |
 | `core/world.blood`, `core/service.blood` | boxes, computers and the background service |
 | `cli/`, `app/` | the command and the window |

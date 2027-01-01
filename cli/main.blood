@@ -10,6 +10,8 @@ priv const USAGE: str = "samebox keeps your folders the same on all your compute
   samebox get [FOLDER [HOST]]       fetch them on the other computer, into Downloads
   samebox phone FILE...             send files to a phone that scans the QR code
   samebox phone                     fetch files from a phone, into Downloads
+  samebox phone --text              print the texts a phone sends
+  samebox texts [clear]             texts that arrived since samebox started
 
   samebox nearby                    phones and computers with Quick Share around you
   samebox nearby on|off [FOLDER]    let them see this computer and send to it, into Downloads
@@ -48,6 +50,13 @@ priv const TRIES: u64 = 60
 struct Wrong { why: str }
 
 priv fn say(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("${if std.sys.Stdio.is_tty(1) { painted(text) } else { text.clone() }}\n") }
+
+priv fn aside(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
+
+priv fn show_text(text: str, screen: bool) needs { std.sys.Stdio } {
+    let it = if screen { samebox.texts.visible(text) } else { text.clone() }
+    let _ = try std.sys.Stdio.write_out(if it.ends_with("\n") { it } else { "$it\n" })
+}
 
 priv fn painted(text: str) -> str {
     let at = text.len() - text.trim_start().len()
@@ -203,12 +212,12 @@ priv fn typed(question: str) -> str needs { std.sys.Stdio } fails { std.sys.IoEr
 
 priv fn progress(t: samebox.control.Transfer) -> str {
     match t.state {
-        "waiting" => if t.near { "… waiting for ${t.with} to accept${if t.code.is_empty() { "" } else { ", code ${t.code}" }}" } else if t.phone && t.with.is_empty() { "… waiting for a phone" } else if t.phone && !t.sending { "… waiting for a choice on the ${t.with}" } else if t.sending { "… waiting for the other computer" } else { "… looking for the other computer" },
+        "waiting" => if t.near { "… waiting for ${t.with} to accept${if t.code.is_empty() { "" } else { ", code ${t.code}" }}" } else if t.phone && t.with.is_empty() { "… waiting for a phone" } else if t.texts > 0 { "… ${samebox.texts.count(t.texts)} from ${t.with}; waiting for more" } else if t.phone && !t.sending { "… waiting for a choice on the ${t.with}" } else if t.sending { "… waiting for the other computer" } else { "… looking for the other computer" },
         "asking" => "… ${t.with} offers ${t.name} (${size(t.bytes)}), code ${t.code}",
         "comparing" => "… ${t.with} accepted, code ${t.code}",
         "moving" => "${if t.sending { "↑" } else { "↓" }} ${t.name}, ${size(t.moved)} of ${size(t.bytes)}",
         "placing" => "… putting everything in place",
-        "done" => if t.sending { "= ${t.with} has it" } else { "= ${t.name} from ${t.with} is in ${t.path}" },
+        "done" => if t.only_texts() { "= ${samebox.texts.count(t.texts)} from ${t.with}; read with: samebox texts" } else if t.sending { "= ${t.with} has it" } else { "= ${t.name} from ${t.with} is in ${t.path}${if t.texts > 0 { "; read ${samebox.texts.count(t.texts)} with: samebox texts" } else { "" }}" },
         "cancelled" => "× cancelled",
         _ => "! ${t.why}",
     }
@@ -235,18 +244,21 @@ priv fn agreed(code: str) -> bool needs { std.sys.Stdio } fails { std.sys.IoErro
     said == "y" || said == "yes"
 }
 
-priv fn accompany(home: str, id: u64) needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, Wrong } {
+priv fn accompany(home: str, id: u64, texts: bool = false) needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, Wrong } {
     let bell = std.sys.Signals.open([.Int, .Term, .Hup])?
     defer { let _ = try std.sys.Signals.close(move bell) }
-    let (last, spoken) = ("", 0u64)
+    let (last, spoken, shown) = ("", 0u64, 0u64)
     loop {
         let mine = ask(home, "transfers", "", "", "")?.transfers.filter { t => t.id == id }
         if mine.is_empty() { fail Wrong { why: "the background service was restarted; start again. samebox get carries on with the same code" } }
         if std.sys.Signals.try_recv(bell)? is .Some(_) { let _: Option<samebox.control.Reply> = try ask(home, "cancel", "", "", "$id") }
         let t = mine[0].clone()
+        if texts {
+            for n in ask(home, "texts", "", "", "")?.texts { if n.by == id && n.id > shown { show_text(ask(home, "text", "", "", "${n.id}")?.value, std.sys.Stdio.is_tty(1)); shown = n.id } }
+        }
         if t.state == "failed" { fail Wrong { why: t.why } }
         let now = std.sys.Clock.now()
-        if progress(t) != last && (t.state != "moving" || now - spoken > 1_000_000_000) { last = progress(t); spoken = now; say(last) }
+        if progress(t) != last && (t.state != "moving" || now - spoken > 1_000_000_000) { last = progress(t); spoken = now; if texts { aside(last) } else { say(last) } }
         if t.over() || t.state == "comparing" { return }
         std.sys.Clock.sleep(std.time.millis(100))
     }
@@ -306,6 +318,7 @@ priv fn obey(home: str, args: Vec<str>)
             if r.boxes.is_empty() { say("No box yet. Make one with: samebox share FOLDER") }
             for b in r.boxes { show(b, now) }
             if !r.near.is_empty() { say("devices nearby can send to this computer, into ${r.near}") }
+            if !r.texts.is_empty() { say("${samebox.texts.count(r.texts.len())} from phones; read with: samebox texts") }
             let note = r.notes.lookup(r.near) ?? ""
             if !note.is_empty() { say(note) }
             for t in r.transfers { say("${progress(t)}; answer with: samebox accept, or samebox decline") }
@@ -335,7 +348,8 @@ priv fn obey(home: str, args: Vec<str>)
         "phone" => {
             need(args, 0, 1000)?
             let given = ""
-            if args.len() > 1 {
+            let texts = args.len() == 2 && args[1] == "--text"
+            if args.len() > 1 && !texts {
                 let paths: Vec<str> = []
                 for a in args.view_of()[1..args.len()] { paths.push(full(a)?) }
                 given = "${ask(home, "send", "", "", std.json.encode(paths))?.transfers[0].id}"
@@ -346,8 +360,21 @@ priv fn obey(home: str, args: Vec<str>)
                 err => { if !given.is_empty() { let _: Option<samebox.control.Reply> = try ask(home, "cancel", "", "", given) }; fail err }
             }
             let id = r.transfers[0].id
-            say("${squares(r.links[0])}\n\nScan this with the camera of a phone on the same Wi-Fi, or open:\n\n  ${r.links[0]}\n${if r.links.len() > 1 { "\nIf that does not open, try:\n\n  ${std.text.join(r.links.view_of()[1..r.links.len()].to_vec(), "\n  ")}\n" } else { "" }}\nIt is for one phone, for 10 minutes. Ctrl-C takes it back.")
-            accompany(home, id)?
+            let how = "${squares(r.links[0])}\n\nScan this with the camera of a phone on the same Wi-Fi, or open:\n\n  ${r.links[0]}\n${if r.links.len() > 1 { "\nIf that does not open, try:\n\n  ${std.text.join(r.links.view_of()[1..r.links.len()].to_vec(), "\n  ")}\n" } else { "" }}\nIt is for one phone, for 10 minutes. Ctrl-C ${if texts { "ends" } else { "takes" }} it${if texts { "" } else { " back" }}."
+            if texts { aside(how) } else { say(how) }
+            accompany(home, id, texts)?
+        }
+        "texts" => {
+            need(args, 0, 1)?
+            if args.len() == 2 {
+                if args[1] != "clear" { fail Wrong { why: USAGE } }
+                let _ = ask(home, "drop", "", "", "all")?
+                return
+            }
+            for t in ask(home, "texts", "", "", "")?.texts {
+                aside("· from ${t.from}, ${ago(now, t.at)}, ${size(t.size)}")
+                show_text(ask(home, "text", "", "", "${t.id}")?.value, std.sys.Stdio.is_tty(1))
+            }
         }
         "get" => {
             need(args, 0, 2)?

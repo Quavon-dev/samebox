@@ -2,13 +2,14 @@ namespace samebeam.words
 
 priv fn among(u: u32, spans: Vec<(u32, u32)>) -> bool { for (from, to) in spans { if u >= from && u <= to { return true } }; false }
 
+pub fn hidden(u: u32) -> bool { u < 0x20 || (u >= 0x7F && u <= 0x9F) || u == 0xAD || u == 0x34F || u == 0x61C || u == 0x115F || u == 0x1160 || u == 0x180E || (u >= 0x200B && u <= 0x200F) || (u >= 0x2028 && u <= 0x202E) || (u >= 0x2060 && u <= 0x206F) || u == 0x3164 || u == 0xFEFF || u == 0xFFA0 || (u >= 0xFFF9 && u <= 0xFFFB) || (u >= 0xE0000 && u <= 0xE01EF) }
+
 pub fn clean(text: str) -> str {
     let out = ""
     for c in text.chars() {
         let u: u32 = c
         let blank = among(u, [(0x20, 0x20), (0xA0, 0xA0), (0x1680, 0x1680), (0x2000, 0x200A), (0x202F, 0x202F), (0x205F, 0x205F), (0x2800, 0x2800), (0x3000, 0x3000), (0x3164, 0x3164)])
-        let hidden = among(u, [(0, 0x1F), (0x7F, 0x9F), (0x61C, 0x61C), (0x200B, 0x200F), (0x2028, 0x202E), (0x2060, 0x206F), (0xFEFF, 0xFEFF)])
-        std.text.push_scalar(mut out, if blank { 0x20 } else if hidden { 0x3F } else { u })
+        std.text.push_scalar(mut out, if blank { 0x20 } else if hidden(u) { 0x3F } else { u })
     }
     out
 }

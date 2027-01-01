@@ -251,8 +251,14 @@ priv fn take(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std.os
         let (notes, name, staging) = (w.with_mutex { mut x => "${x.facts.home}/parcels" }, samebox.parcel.note_name(key, into), samebox.parcel.hidden(into)?)
         w.with_mutex { mut x => let _ = x.receiving.insert(name.clone()) }
         defer if !safe { samebox.parcel.drop_note("$notes/$name"); w.with_mutex { mut x => let _ = x.receiving.remove(name) } }
-        let _ = samebeam.quick.receive(fd, "$staging/in", { sender, what, code, bytes => ask(w, fd, into, id, from, sender, what, code, bytes) && ready(w, id, into, notes, "$notes/$name", staging) }, { part => came(w, id, part) }) { f => let _ = samebeam.radio.from_outside(f) }?
-        let to = put_away("$notes/$name", staging, into) catch { err => { safe = true; fail err } }
+        let texts: Vec<str> = []
+        let files = samebeam.quick.receive_texts(fd, "$staging/in", samebox.texts.MOST, mut texts, { sender, what, code, bytes, saves => ask(w, fd, into, id, from, sender, what, code, bytes) && (!saves || ready(w, id, into, notes, "$notes/$name", staging)) }, { part => came(w, id, part) }) { f => let _ = samebeam.radio.from_outside(f) }?
+        w.with_mutex { mut x =>
+            let with = if x.transfers.get_view(id) is .Some(t) { t.with.clone() } else { "" }
+            for t in texts { samebox.texts.add(mut x, with, id, samebox.parcel.wall(), t) }
+        }
+        let _ = samebox.parcel.update(w, id) { mut t => t.texts = texts.len() }
+        let to = if files.is_empty() { "" } else { put_away("$notes/$name", staging, into) catch { err => { safe = true; fail err } } }
         let _ = samebox.parcel.update(w, id) { mut t => t.state = "done"; t.moved = t.bytes; t.path = to.clone() }
     } catch {
         samebeam.quick.Broken { why: said } => why = said

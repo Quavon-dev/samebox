@@ -413,6 +413,15 @@ priv fn told(link: str, who: u8, kind: u8, body: [u8], sign: u8, with: str) need
     check(got == sign && words.contains(with), "a phone should hear \"$with\" but heard: $got $words")?
 }
 
+priv fn holds(dir: str, word: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list(dir)? {
+        let path = "$dir/${e.name}"
+        if e.kind is .Dir && holds(path, word)? { return true }
+        if e.kind is .File && std.text.from_utf8_lossy(std.sys.Fs.read(path)?).contains(word) { return true }
+    }
+    false
+}
+
 priv fn by_phone(d: samebox.tools.rig.Computer)
     needs { std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.os.Errno, samebox.tools.rig.Broken } {
     say("a phone sends photos after scanning a code")
@@ -428,7 +437,7 @@ priv fn by_phone(d: samebox.tools.rig.Computer)
     }
     check(samebox.tools.rig.stranger(link, "GET / HTTP/1.1\r\n\r\n")?.contains("<title>Samebox</title>"), "a stranger's request stopped the page")?
     told(link, 1, 'C', place(0, 0, "x"), 'X', "did not understand")?
-    told(link, 1, 'H', "{\"name\":\"iPhone\"}", 'K', "\"sending\":false")?
+    told(link, 1, 'H', "{\"name\":\"iPhone\"}", 'K', "\"begun\":false")?
     told(link, 2, 'H', "{\"name\":\"iPhone\"}", 'X', "Another phone")?
     told(link, 2, 'L', "[]", 'X', "Another phone")?
     told(link, 1, 'L', "[{\"name\":\"image.jpg\",\"size\":${photo.len()},\"modified\":1700000000000},{\"name\":\"../image.jpg\",\"size\":0,\"modified\":0}]", 'K', "")?
@@ -441,7 +450,7 @@ priv fn by_phone(d: samebox.tools.rig.Computer)
     check(transfer(d, id)?.moved == half, "a repeated piece was counted twice")?
     told(link, 1, 'C', place(0, half, photo), 'X', "did not understand")?
     told(link, 1, 'C', place(0, half, photo.view_of()[half..photo.len()]), 'K', "${photo.len()}")?
-    told(link, 17, 'H', "{\"name\":\"iPhone\"}", 'K', "\"sending\":false")?
+    told(link, 17, 'H', "{\"name\":\"iPhone\"}", 'K', "\"begun\":true")?
     told(link, 1, 'C', place(1, 0, ""), 'X', "newer tab")?
     told(link, 17, 'E', "", 'K', "")?
     told(link, 17, 'E', "", 'K', "")?
@@ -449,6 +458,28 @@ priv fn by_phone(d: samebox.tools.rig.Computer)
     check(text("$into/image.jpg") == "mine" && samebox.store.hash(std.sys.Fs.read("$into/image 2.jpg")?) == samebox.store.hash(photo), "a photo was overwritten or arrived different")?
     check(std.sys.Fs.list(into)?.len() == 3, "a phone left something behind")?
     told("${link[0..link.len() - 1]}${if link.ends_with("0") { "1" } else { "0" }}", 1, 'H', "{}", 0, "")?
+
+    say("a phone sends texts that stay off the disk until someone saves one")
+    let open = d.ask("phone", "", into, "")?
+    let (paper, visit) = (open.links[0].clone(), open.transfers[0].id)
+    let whole = "hush-hush 👋${std.text.repeat("\u{1}", samebox.texts.MOST - 14)}"
+    told(paper, 1, 'H', "{\"name\":\"iPhone\"}", 'K', "\"sending\":false")?
+    for (mark, words, good) in [("a", "https://a.de", true), ("a", "https://a.de", true), ("b", whole.clone(), true), ("c", "${whole}x", false)] { told(paper, 1, 'T', std.bytes.of_str("${std.text.repeat(mark, 16)}$words"), if good { 'K' } else { 'X' }, if good { "" } else { "too long" })? }
+    let (plain, window, list) = (d.ask("status", "", "", "")?.texts, d.ask("status", "", "", "window")?.texts, d.ask("texts", "", "", "")?.texts)
+    check(plain.len() == 2 && list.len() == 2 && plain.all({ t => t.start.is_empty() && t.link.is_empty() }) && list.all({ t => t.start.is_empty() }), "the status shows what is in a text")?
+    check(window.len() == 2 && window[0].link == "https://a.de" && window[1].start.starts_with("hush-hush") && window[1].size == samebox.texts.MOST && window[1].by == visit, "the window does not get the texts")?
+    check(d.ask("text", "", "", "${window[1].id}")?.value == whole, "a text arrived different")?
+    check(d.say(["status"])?.contains("2 texts") && !d.say(["status"])?.contains("a.de") && d.say(["texts"])? == "https://a.de\n$whole\n", "the terminal shows the texts wrong")?
+    check(!holds(d.root, "hush-hush")?, "a text is on the disk")?
+    let _ = d.ask("cancel", "", "", "$visit")?
+    check(transfer(d, visit)?.state == "done" && transfer(d, visit)?.texts == 2, "a visit with texts did not end well")?
+    told(paper, 1, 'T', std.bytes.of_str("${std.text.repeat("d", 16)}late"), 'X', "This is over")?
+    let saved = d.ask("save", "", into, "${window[1].id}")?.value
+    check(text(saved) == whole, "a saved text is different")?
+    std.sys.Fs.remove(saved)?
+    let _ = d.ask("drop", "", "", "${window[1].id}")?
+    d.say(["texts", "clear"])?
+    check(d.ask("status", "", "", "window")?.texts.is_empty(), "removed texts are still there")?
 
     say("a phone fetches files, and only one can")
     std.sys.Fs.make_dir_all("${d.root}/shots/Trip/empty")?

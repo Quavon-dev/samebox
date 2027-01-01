@@ -72,6 +72,7 @@ pub struct Visit {
     pub seen: Set<str> = Set.new(),
     pub busy: bool = false,
     pub tab: str = "",
+    pub told: Vec<str> = [],
 }
 
 pub struct Try { pub next: u64, pub wait: u64, pub device: str }
@@ -106,6 +107,7 @@ pub struct World {
     pub visits: Map<u64, Visit>,
     pub phone_port: u16,
     pub receiving: Set<str>,
+    pub texts: Vec<samebox.texts.Text> = [],
     pub tries: Map<str, Try>,
     pub seeking: Vec<[u8; 32]>,
     pub sought: Map<str, Vec<str>>,

@@ -32,3 +32,16 @@ test "a device that misses one search is looked for until the time is up" {
     assert ended[0] == 12
     assert look_until(last, last, 21 * second, false) == last
 }
+
+test "a text cannot command a terminal, and a pipe gets it as it came" {
+    provide { std.sys.Stdio.Capture } {
+        show_text("a\u{1b}[2J\r\n", true)
+        show_text("a\u{1b}[2J\r\n", false)
+        assert std.sys.Stdio.Capture.stdout_text()? == "a\u{fffd}[2J\na\u{1b}[2J\r\n"
+    }
+}
+
+test "files that came with texts say where both are" {
+    let t = samebox.control.Transfer { id: 1, sending: false, state: "done", name: "a.bin and Text", with: "X", path: "/d/a.bin", texts: 1 }
+    assert progress(t) == "= a.bin and Text from X is in /d/a.bin; read 1 text with: samebox texts"
+}

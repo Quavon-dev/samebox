@@ -1,0 +1,44 @@
+namespace samebox.texts
+
+priv fn world() -> samebox.world.World { samebox.world.World.new(samebox.world.Facts { home: "/h", user: "/u", search: 1, unit: "" }, samebox.config.Config { device: "d", name: "n", boxes: [] }, "i") }
+
+test "only the newest texts are kept, by number and by size" {
+    let x = world()
+    for n in 0..KEPT + 3 { add(mut x, "a", 1, 0, "$n") }
+    assert x.texts.len() == KEPT && x.texts[0].text == "3" && x.texts[KEPT - 1].text == "${KEPT + 2}"
+    let big = std.text.repeat("x", MOST)
+    for _ in 0..8 { add(mut x, "a", 1, 0, big) }
+    assert x.texts.len() == 8
+    add(mut x, "a", 1, 0, "y")
+    assert x.texts.len() == 8 && x.texts[7].text == "y"
+}
+
+test "signs that could fool a reader are shown, and the text itself stays as it came" {
+    assert visible("a\r\nb\tü 👩‍🚒") == "a\nb\tü 👩‍🚒"
+    assert visible("\u{1b}[2Ja\rb\u{7}\u{9b}\u{202e}c\u{7f}") == "\u{fffd}[2Ja\u{fffd}b\u{fffd}\u{fffd}\u{fffd}c\u{fffd}"
+    assert visible("a\u{200b}\u{2028}\u{2060}\u{feff}\u{e0041}\u{3164}\u{180e}b") == "a${std.text.repeat("\u{fffd}", 7)}b"
+    assert visible("می\u{200c}خواهم \u{200f}ab\u{ad}c\u{200e}\u{61c}\u{e0100} ❤\u{fe0f}") == "می\u{200c}خواهم abc ❤\u{fe0f}"
+    let t = Text { id: 1, from: "a", by: 2, at: 3, text: "\u{1b}${std.text.repeat("👋", 200)}" }
+    let (shown, closed) = (view(t, true), view(t, false))
+    assert shown.size == 801 && shown.start == "\u{fffd}${std.text.repeat("👋", 124)}"
+    assert closed.start.is_empty() && closed.link.is_empty() && closed.size == 801 && closed.by == 2
+}
+
+test "only a whole and plain web address can be opened" {
+    for good in ["https://a.de", "HTTP://a.de/b?c=d#e", "https://a.de/@b", "http://[::1]:80/"] { assert link(" $good\n") == good }
+    for bad in ["", "a", "https://", "ftp://a.de", "file:///etc", "javascript:alert(1)", "see https://a.de", "https://a.de b", "https://a.de\nhttps://b.de", "https://good.de@evil.de", "https:///a", "https://a\\b", "https://ä.de", "https://a.de/\u{202e}", "https://a.de/\"", "https://a.de/${std.text.repeat("a", 500)}", "👋👋👋"] { assert link(bad) == "" }
+}
+
+test "a text is saved as it came, next to one that is there, and leaves nothing else" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let into = samebox.config.slashes(t.path())
+        let text = "a\r\n\u{1b}ü"
+        assert save(text, into)? == "$into/Text.txt" && save("b", into)? == "$into/Text 2.txt"
+        assert std.sys.Fs.read_text("$into/Text.txt")? == text && std.sys.Fs.list(into)?.len() == 2
+        if !samebox.config.windows() { assert std.sys.Fs.stat("$into/Text.txt")?.mode & 0o777 == 0o644 }
+        let gone: Option<str> = try { save("c", "$into/none")? }
+        assert gone is .None
+    }
+}

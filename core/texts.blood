@@ -1,0 +1,61 @@
+namespace samebox.texts
+
+pub const MOST: u64 = 1_000_000
+pub const KEPT: u64 = samebeam.quick.TEXTS
+pub const ROOM: u64 = 8_000_000
+priv const START: u64 = 500
+
+pub struct Text { pub id: u64, pub from: str, pub by: u64, pub at: i64, pub text: str }
+
+pub fn add(mut x: samebox.world.World, from: str, by: u64, at: i64, text: str) {
+    x.texts.push(Text { id: samebox.world.next_id(mut x), from: from.clone(), by, at, text: text.clone() })
+    let (size, old): (u64, u64) = (0, 0)
+    for t in x.texts { size += t.text.len() }
+    while x.texts.len() - old > KEPT || size > ROOM { size -= x.texts[old].text.len(); old += 1 }
+    x.texts.drop_front(old)
+}
+
+pub fn count(n: u64) -> str { if n == 1 { "1 text" } else { "$n texts" } }
+
+pub fn visible(text: str) -> str {
+    let out = ""
+    for c in text.replace("\r\n", "\n").chars() {
+        let u: u32 = c
+        if u == 0xAD || u == 0x61C || u == 0x200E || u == 0x200F || (u >= 0xE0100 && u <= 0xE01EF) { continue }
+        let shown = u == 9 || u == 10 || u == 0x200C || u == 0x200D || !samebeam.words.hidden(u)
+        std.text.push_scalar(mut out, if shown { u } else { 0xFFFD })
+    }
+    out
+}
+
+fn link(text: str) -> str {
+    if text.trim().len() > START { return "" }
+    let it = text.trim().clone()
+    let low = std.text.ascii_lower_str(it[0..it.floor_char_boundary(std.num.min(8, it.len()))].clone())
+    let from: u64 = if low.starts_with("https://") { 8 } else if low.starts_with("http://") { 7 } else { return "" }
+    if it.len() == from { return "" }
+    for i in 0..it.len() { let b = it.byte(i); if b <= 32 || b >= 127 || "\"<>\\^`{|}".contains(it[i..i + 1]) { return "" } }
+    let host = it[from..it.len()].clone().split("/")[0].clone().split("?")[0].clone().split("#")[0].clone()
+    if host.is_empty() || host.contains("@") { "" } else { it }
+}
+
+pub fn view(t: Text, open: bool) -> samebox.control.Text {
+    samebox.control.Text {
+        id: t.id, from: t.from.clone(), by: t.by, at: t.at, size: t.text.len(),
+        start: if open { visible(t.text[0..t.text.floor_char_boundary(std.num.min(START, t.text.len()))]) } else { "" },
+        link: if open { link(t.text) } else { "" },
+    }
+}
+
+pub fn save(t: str, into: str) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.os.Errno, samebox.parcel.Stop } {
+    let part = "$into/.samebox-${std.enc.hex_str(std.sys.Random.bytes(8)?)}.partial"
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(part), .CreateNew, 0o600)?
+    defer std.sys.Fs.close_quiet(move fd)
+    errdefer { let _: Option<()> = try std.sys.Fs.remove(part) }
+    let (all, done) = (std.bytes.of_str(t), 0u64)
+    while done < all.len() { done += std.sys.Fs.write_at(fd, done, all.view_of()[done..all.len()])? }
+    let _ = try std.sys.set_file_mode(fd, 0o644)
+    std.sys.Fs.sync(fd, .Ordered)?
+    samebox.parcel.mark(part)?
+    samebox.parcel.settle(part, into, "Text.txt", false)?
+}

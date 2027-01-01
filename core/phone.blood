@@ -12,6 +12,8 @@ priv const PATIENCE: i64 = 60
 priv const VISITS: u64 = 8
 priv const NAME: u64 = 16
 priv const TAB: u64 = 8
+priv const MARK: u64 = 16
+priv const MARKS: u64 = 100
 
 pub struct No { pub why: str }
 
@@ -26,7 +28,7 @@ struct Hello { name: str }
 struct Thing { path: str, size: u64 }
 
 @derive(std.Json)
-struct Welcome { name: str, sending: bool, items: Vec<Thing> }
+struct Welcome { name: str, sending: bool, items: Vec<Thing>, begun: bool }
 
 @derive(std.Json)
 struct Given { name: str, size: u64, modified: i64 }
@@ -107,7 +109,8 @@ priv fn dismiss(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>) needs {
                 continue
             }
             let .Some(old) = x.visits.remove(id) else { continue }
-            if !old.sending { samebox.parcel.give_up(mut x, id, 0, if old.phone.is_empty() { "no phone scanned the code in time" } else { "the phone stopped answering" }) }
+            let told = if x.transfers.lookup(id) is .Some(t) { if t.only_texts() && !t.over() { t.state = "done"; x.transfers.insert(id, t); true } else { false } } else { false }
+            if !old.sending && !told { samebox.parcel.give_up(mut x, id, 0, if old.phone.is_empty() { "no phone scanned the code in time" } else { "the phone stopped answering" }) }
             out.push(old)
         }
         out
@@ -281,12 +284,13 @@ fn respond(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64, mes
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { samebox.parcel.Stop, std.sys.IoError, std.os.Errno, Ended, Wait } {
     if message.len <= NAME + TAB { fail Ended { why: LOST } }
     let (kind, phone, tab, body) = (message[0], std.enc.hex_str(message[1..NAME + 1]), std.enc.hex_str(message[NAME + 1..NAME + TAB + 1]), message[NAME + TAB + 1..message.len])
-    let changes = kind == 'L' || kind == 'C' || kind == 'E'
+    let changes = kind == 'L' || kind == 'C' || kind == 'E' || kind == 'T'
     let done = w.with_mutex { mut x =>
         let .Some(t) = x.transfers.get_view(id) else { fail Ended { why: OVER } }
         let .Some(v) = x.visits.get_view(id) else { fail Ended { why: OVER } }
         if v.phone.is_empty() && kind != 'H' { fail Ended { why: LOST } }
         if !v.phone.is_empty() && v.phone != phone { fail Ended { why: TAKEN } }
+        if kind == 'T' && body.len >= MARK && v.told.contains(std.enc.hex_str(body[0..MARK])) { return true }
         match t.state {
             "done" => if kind == 'E' || kind == 'D' { return true } else { fail Ended { why: OVER } },
             "cancelled" => fail Ended { why: "This was cancelled on the computer." },
@@ -307,6 +311,7 @@ fn respond(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64, mes
         'H' => greet(w, id, phone, tab, read<Hello>(body)?)?,
         'L' => { expect(w, id, read<Vec<Given>>(body)?)?; std.bytes.of_str("{}") }
         'C' => keep(w, id, body)?,
+        'T' => { jot(w, id, body)?; [] }
         'E' => { finish(w, id)?; [] }
         'G' => hand_out(w, id, body)?,
         'D' => { saved(w, id, body)?; [] }
@@ -321,7 +326,7 @@ fn greet(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64, phone
         let mine = x.config.name.clone()
         let .Some(v) = x.visits.get_view(id) else { return (OVER, "") }
         if !v.phone.is_empty() && v.phone != phone { return (TAKEN, "") }
-        let sending = v.sending
+        let (sending, begun) = (v.sending, !v.place.is_empty())
         let things: Vec<Thing> = []
         if sending {
             let .Some(p) = x.parcels.lookup(id) else { return (OVER, "") }
@@ -334,10 +339,27 @@ fn greet(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64, phone
         alter(mut x, id) { mut v => v.phone = phone.clone(); v.tab = tab.clone(); if v.got.len() < count { v.got = Vec.filled<u64>(count, 0u64) } }
         renew(mut x, id, phone)
         if x.transfers.lookup(id) is .Some(t) { t.with = name.clone(); if sending { t.state = "moving" }; x.transfers.insert(id, t) }
-        ("", std.json.encode(Welcome { name: mine, sending, items: things }))
+        ("", std.json.encode(Welcome { name: mine, sending, items: things, begun }))
     }
     if !why.is_empty() { fail Ended { why } }
     std.bytes.of_str(hello)
+}
+
+fn jot(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64, body: [u8]) needs { std.sys.Clock } fails { Ended } {
+    if body.len <= MARK { fail Ended { why: LOST } }
+    if body.len - MARK > samebox.texts.MOST { fail Ended { why: "This text is too long." } }
+    let (mark, text) = (std.enc.hex_str(body[0..MARK]), std.text.from_utf8_slice(body[MARK..body.len]) ?? { fail Ended { why: LOST } })
+    w.with_mutex { mut x =>
+        let .Some(v) = x.visits.get_view(id) else { fail Ended { why: OVER } }
+        if v.sending || !v.place.is_empty() { fail Ended { why: LOST } }
+        let .Some(t) = x.transfers.lookup(id) else { fail Ended { why: OVER } }
+        if t.over() { fail Ended { why: OVER } }
+        alter(mut x, id) { mut v => v.told.push(mark.clone()); if v.told.len() > MARKS { v.told.drop_front(1) } }
+        t.texts += 1
+        t.name = "Text"
+        x.transfers.insert(id, t.clone())
+        samebox.texts.add(mut x, t.with, id, samebox.parcel.wall(), text)
+    }
 }
 
 fn clean(given: str) -> str {

@@ -43,6 +43,16 @@ In a terminal, `samebox send FILE` shows a code. On the other computer `samebox 
 
 Ctrl-C on either side stops it. After a crash, run `samebox get` again with the same code within ten minutes and it carries on. What an interrupted transfer left behind is removed after an hour. Files from a device nearby that had already arrived and been saved completely are put in place when Samebox starts again.
 
+### Text from a phone
+
+The page that "From a phone" opens also has a box for text. Type or paste something and press "Send text", as often as you like. Sending files ends the page, so send the text first. An Android phone can also share text with Quick Share, once "Let devices nearby send to this computer" is on; you are asked as usual. The iPhone app still gets such a text as a file.
+
+The text appears under "Send or receive". There you can copy it, save it as a file, or, if it is nothing but a web address, open it. Samebox does none of that by itself. Notices, lists and the log say only "Text", never what is in it.
+
+Texts are not saved. Samebox keeps the last 20, at most 8 MB together, in memory until you remove them or it quits. Your system may write memory to its own swap file. One text can be up to 1 MB. The page refuses a longer one; with Quick Share the question says that it will be saved as a file. The same goes for an empty text, and for what is over 1 MB or 20 texts in one offer.
+
+In a terminal, `samebox phone --text` prints what arrives, also into a file or another program, until you press Ctrl-C. `samebox texts` shows the texts again and `samebox texts clear` removes them. On the screen, characters that could control the terminal are replaced by �.
+
 ## A computer that is always on
 
 Your computers must be on at the same time to become the same. One that is always on, such as a small server, a NAS or an old laptop, solves that: the others meet through it.

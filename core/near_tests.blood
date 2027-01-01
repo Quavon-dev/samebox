@@ -165,7 +165,7 @@ test "once everything has arrived, a cancel comes too late" {
     }
 }
 
-priv struct Live { how: samebox.control.Transfer, held: u64, cancelled: bool, told: str }
+priv struct Live { how: samebox.control.Transfer, held: u64, cancelled: bool, told: str, texts: Vec<str> }
 
 priv fn live(base: str) -> Live needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.Random, std.sys.Clock, std.tasks.Tasks, samebeam.radio.Radio } fails { std.sys.IoError, samebeam.quick.Broken } {
     let into = "$base/into"
@@ -179,6 +179,7 @@ priv fn live(base: str) -> Live needs { std.sys.Net, std.sys.Poll, std.sys.Fs, s
     defer std.sys.Net.close_quiet(move door)
     let to = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, std.sys.Net.local_port(door)?)
     let items = samebeam.quick.items(["$base/a"], { _ => false })?
+    if std.sys.Fs.exists("$base/words")? { items = [samebeam.quick.Item { path: "$base/words", name: "secret", size: std.sys.Fs.read("$base/words")?.len(), text: true }] }
     let (cancelled, told) = (true, "")
     scope {
         let host = fork { let _: Option<()> = try { let fd = std.sys.Net.accept(door)?; defer std.sys.Net.close_quiet(move fd); take(w, fd, into, 1, "1") } }
@@ -190,7 +191,7 @@ priv fn live(base: str) -> Live needs { std.sys.Net, std.sys.Poll, std.sys.Fs, s
         } catch { samebeam.quick.Broken { why } => told = why, _ => told = "?" }
         host.join_ok()
     }
-    w.with_mutex { mut y => Live { how: y.transfers.lookup(1) ?? samebox.control.Transfer { id: 0, sending: false, state: "", name: "" }, held: y.receiving.len(), cancelled, told } }
+    w.with_mutex { mut y => Live { how: y.transfers.lookup(1) ?? samebox.control.Transfer { id: 0, sending: false, state: "", name: "" }, held: y.receiving.len(), cancelled, told, texts: [t.text.clone() for t in y.texts] } }
 }
 
 test "a cancel after the sender was told does not take the files away" {
@@ -210,6 +211,24 @@ test "a cancel after the sender was told does not take the files away" {
             } else {
                 assert got.how.state == "done" && got.how.path == "$into/a" && std.sys.Fs.read_text("$into/a")? == "a" && std.sys.Fs.list(into)?.len() == 1
             }
+        }
+    }
+}
+
+test "a text from a device nearby stays off the disk, a long one becomes a file" {
+    provide { std.sys.Host, std.sys.FsSys, samebeam.radio.Radio, std.tasks.PoolTasks } {
+        for (size, kept) in [(3u64, true), (samebox.texts.MOST, true), (samebox.texts.MOST + 1, false)] {
+            let t = std.r#test.TempDir.new()?
+            defer std.r#test.TempDir.close_quiet(move t)
+            std.sys.Fs.make_dir_all("${t.path()}/into")?
+            std.sys.Fs.write("${t.path()}/a", [])?
+            let words = std.text.repeat("x", size)
+            std.sys.Fs.write("${t.path()}/words", std.bytes.of_str(words))?
+            let got = live(t.path())?
+            assert got.how.state == "done" && got.held == 0 && got.how.only_texts() == kept && got.texts == (if kept { [words] } else { [] })
+            assert [e.name.clone() for e in std.sys.Fs.list("${t.path()}/into")?] == (if kept { [] } else { ["Text.txt"] })
+            assert got.how.name == (if kept { "Text" } else { "a text, saved as a file" })
+            assert !kept || !std.sys.Fs.exists("${t.path()}/parcels")? || std.sys.Fs.list("${t.path()}/parcels")?.is_empty()
         }
     }
 }

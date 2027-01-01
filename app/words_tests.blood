@@ -137,3 +137,20 @@ test "a transfer says where it stands" {
     t.why = "Übung.pdf changed after it was chosen"
     assert transfer_text(t) == "Stopped: Übung.pdf changed after it was chosen."
 }
+
+test "a text is shown in short, an address in full" {
+    let t = samebox.control.Text { id: 1, from: "a", at: 0, size: 3, start: "a\nb" }
+    assert glimpse(t) == "a\nb"
+    assert glimpse(samebox.control.Text { start: "1\n2\n3\n4\n5\n6", size: 11, ..t.clone() }) == "1\n2\n3\n4\n5…"
+    assert glimpse(samebox.control.Text { start: std.text.repeat("x", 500), size: 900, ..t.clone() }) == "${std.text.repeat("x", 280)}…"
+    assert glimpse(samebox.control.Text { start: "x ", size: 501, ..t.clone() }) == "x…"
+    let url = "https://a.de/${std.text.repeat("x", 400)}"
+    assert glimpse(samebox.control.Text { start: url.clone(), size: url.len(), link: url.clone(), ..t }) == url
+}
+
+test "a transfer with only texts says so" {
+    let t = samebox.control.Transfer { id: 1, sending: false, state: "waiting", name: "Text", with: "iPhone", phone: true, texts: 2 }
+    assert transfer_text(t) == "2 texts arrived from iPhone. It can send more."
+    assert transfer_text(samebox.control.Transfer { state: "done", texts: 1, ..t.clone() }) == "1 text arrived from iPhone"
+    assert transfer_text(samebox.control.Transfer { state: "done", path: "/a", near: true, phone: false, ..t }) == "Arrived from iPhone"
+}

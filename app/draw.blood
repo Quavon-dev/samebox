@@ -579,6 +579,7 @@ priv fn send_page(m: Model, l: Look, room: f32, mut v: ui.View<Msg>) {
     v.spacer("gap", .Fill, .Fixed(18.0))
     around(m, l, room, mut v)
     transfers(m, l, room, false, mut v)
+    texts(m, l, room, mut v)
     v.spacer("gap4", .Fill, .Fixed(16.0))
     let tracks: Vec<ui.GridTrack> = if room < 560.0 { [.Fr(1.0)] } else { [.Fr(1.0), .Fr(1.0)] }
     v.grid("cards", ui.Box { gap: 16.0 }, tracks) { mut v =>
@@ -615,6 +616,42 @@ priv fn send_page(m: Model, l: Look, room: f32, mut v: ui.View<Msg>) {
     transfers(m, l, room, true, mut v)
 }
 
+priv fn broken(mut v: ui.View<Msg>, text: str, f: ui.Font, room: f32) -> str {
+    let (out, used) = ("", 0.0f32)
+    for c in text.chars() {
+        let one = ""
+        std.text.push_scalar(mut one, c)
+        let wide = v.measure_text(one, f)
+        if used + wide > room && !out.is_empty() { out = "$out\n"; used = 0.0 }
+        out = "$out$one"
+        used += wide
+    }
+    out
+}
+
+priv fn texts(m: Model, l: Look, room: f32, mut v: ui.View<Msg>) {
+    if m.status.texts.is_empty() { return }
+    v.spacer("gap5", .Fill, .Fixed(16.0))
+    send_card(mut v, l, "texts", "Texts", "Only here until Samebox quits, at most the last ${samebox.texts.KEPT}. Not saved unless you save them.") { mut v =>
+        for n in 0..m.status.texts.len() {
+            let t = m.status.texts[m.status.texts.len() - 1 - n]
+            if n > 0 { rule(mut v, l, "rule${t.id}") }
+            v.col("text${t.id}", ui.Box { gap: 8.0, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
+                wide_text(mut v, "from", "From ${t.from}, ${ago(m.now, t.at)}", font(12.0, ui.FACE_REGULAR), l.soft)
+                let f = font(13.5, ui.FACE_REGULAR)
+                wide_text(mut v, "words", std.text.join([std.text.join([broken(mut v, word, f, room - 44.0) for word in line.split(" ")], " ") for line in glimpse(t).split("\n")], "\n"), f, l.ink)
+                v.row("do", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    button(mut v, l, "copy", "Copy", .Plain, .Hug, .CopyText { id: t.id })
+                    if !t.link.is_empty() { button(mut v, l, "open", "Open link", .Plain, .Hug, .Browse { url: t.link.clone() }) }
+                    button(mut v, l, "save", "Save as file", .Plain, .Hug, .SaveText { id: t.id })
+                    button(mut v, l, "drop", "Remove", .Quiet, .Hug, .DropText { which: "${t.id}" })
+                }
+            }
+        }
+        if m.status.texts.len() > 1 { button(mut v, l, "clear", "Remove all texts", .Quiet, .Hug, .DropText { which: "all" }) }
+    }
+}
+
 priv fn transfers(m: Model, l: Look, room: f32, over: bool, mut v: ui.View<Msg>) {
     let first = true
     for t in m.transfers {
@@ -635,9 +672,9 @@ priv fn transfer_row(m: Model, t: samebox.control.Transfer, l: Look, room: f32, 
             if t.state == "moving" { bar(mut v, l, "progress", if t.bytes == 0 { 0.0 } else { t.moved.to_f32() / t.bytes.to_f32() }, room - 240.0) }
         }
         if t.state == "waiting" && t.with.is_empty() && m.offers.contains(t.id) { button(mut v, l, "code", "Show code", .Plain, .Hug, .ShowCode { id: t.id }) }
-        if t.state == "done" && !t.sending { button(mut v, l, "show", "Show", .Plain, .Hug, .Reveal { path: t.path.clone() }) }
+        if t.state == "done" && !t.sending && !t.path.is_empty() { button(mut v, l, "show", "Show", .Plain, .Hug, .Reveal { path: t.path.clone() }) }
         if t.state == "comparing" { button(mut v, l, "same", "Yes, send", .Main, .Hug, .Same { id: t.id }) }
-        if !t.over() && t.state != "placing" { button(mut v, l, "cancel", "Cancel", .Quiet, .Hug, .Cancel { id: t.id }) }
+        if !t.over() && t.state != "placing" { button(mut v, l, "cancel", if t.only_texts() { "Finish" } else { "Cancel" }, .Quiet, .Hug, .Cancel { id: t.id }) }
     }
 }
 
