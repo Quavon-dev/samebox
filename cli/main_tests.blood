@@ -19,3 +19,16 @@ test "the code is read from the keyboard, not from the command" {
         assert typed("")? == "k7qp-3m9x-tw4c"
     }
 }
+
+test "a device that misses one search is looked for until the time is up" {
+    let second: u64 = 1_000_000_000
+    let (last, end) = (20 * second, 20 * second)
+    let ended: Vec<u64> = []
+    for now in 1..22u64 {
+        let seen = now < 3 || now > 8
+        end = look_until(end, last, now * second, seen)
+        if now * second > end { ended.push(now) }
+    }
+    assert ended[0] == 12
+    assert look_until(last, last, 21 * second, false) == last
+}
