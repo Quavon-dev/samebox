@@ -376,7 +376,7 @@ priv fn keep(to: str, mut g: Got, at: u64, last: bool, body: [u8], mark: str -> 
 }
 
 priv fn flush(fd: std.os.Fd, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.sync(fd, .Ordered) catch { std.sys.IoError { kind, .. } => fail std.sys.IoError { kind, path: path.clone() } }
+    std.sys.Fs.sync(fd, .Ordered) catch { std.sys.IoError { kind, .. } => if ![std.sys.io_of(std.os.EINVAL, "").kind, std.sys.io_of(std.os.ENOTSUP, "").kind].to_vec().contains(kind) { fail std.sys.IoError { kind, path: path.clone() } } }
 }
 
 priv fn store(to: str, names: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -590,6 +590,7 @@ priv fn give(fd: std.os.Fd, out: std.sync.Mutex<Lane>, move into: Lane, items: V
         let m: Option<Vec<u8>> = try { unwrap(mut talk.into, read(fd, end)?.view_of())? }
         let f = m ?? { return }
         if cancelled(f) ?? false { fail Broken { why: "the other side cancelled" } }
+        if (try { num(bin(f, 2)?, 1)? }) is .Ok(6) { return }
     }
 }
 
