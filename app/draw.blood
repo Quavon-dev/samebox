@@ -664,7 +664,7 @@ priv fn transfers(m: Model, l: Look, room: f32, over: bool, mut v: ui.View<Msg>)
 
 priv fn transfer_row(m: Model, t: samebox.control.Transfer, l: Look, room: f32, mut v: ui.View<Msg>) {
     v.row("transfer${t.id}", ui.Box { gap: 14.0, align: .Center, pad: ui.Insets.xy(2.0, 11.0) }) { mut v =>
-        glyph(mut v, "icon", if t.sending { "sent" } else { "received" }, 16.0, match t.state { "done" => l.same, "failed" => l.warn, _ => l.soft })
+        glyph(mut v, "icon", if t.sending { "sent" } else { "received" }, 16.0, match t.state { "done" => if t.unsure { l.soft } else { l.same }, "failed" => l.warn, _ => l.soft })
         v.col("words", ui.Box { gap: 3.0 }) { mut v =>
             let f = font(13.5, ui.FACE_MEDIUM)
             text(mut v, "name", fit(mut v, if t.name.is_empty() { if t.phone { "From a phone" } else { "From another computer" } } else { t.name }, f, room - 240.0), f, l.ink)

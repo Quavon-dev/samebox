@@ -189,11 +189,14 @@ pub fn went(mut m: Model, turn: u32, part: u64) { if turn == m.turn { m.sending.
 
 pub fn came(mut m: Model, id: u32, part: u64) { if m.receiving.len() > 0 && m.receiving[0].id == id { m.part = part } }
 
+pub const UNSURE: str = "unsure"
+
 pub fn over(mut m: Model, turn: u32, why: str) {
     if turn != m.turn || m.sending.step == .Off { return }
-    if why.is_empty() { remember(mut m, m.sending.from.clone(), m.sending.to.clone()) }
-    m.sending.step = if why.is_empty() { .Sent } else { .Failed }
-    m.sending.note = if why == "refused" { "${m.sending.to} declined." } else { "It did not work: $why." }
+    let sent = why.is_empty() || why == UNSURE
+    if sent { remember(mut m, m.sending.from.clone(), m.sending.to.clone()) }
+    m.sending.step = if sent { .Sent } else { .Failed }
+    m.sending.note = if why.is_empty() { "" } else if why == UNSURE { "${m.sending.to} did not confirm it. Please check there." } else if why == "refused" { "${m.sending.to} declined." } else { "It did not work: $why." }
 }
 
 pub fn arrived(mut m: Model, id: u32, why: str) -> bool {
@@ -363,6 +366,8 @@ test "a scanned phone's name is kept only after the files were sent" {
         update(mut m, .Send { id: "one" })
         assert m.known.is_empty()
         over(mut m, m.turn, "")
-        assert m.known == [("192.0.2.1", "S20+")]
+        assert m.known == [("192.0.2.1", "S20+")] && m.sending.step == .Sent && m.sending.note.is_empty()
+        over(mut m, m.turn, UNSURE)
+        assert m.sending.step == .Sent && m.sending.note == "S20+ did not confirm it. Please check there."
     }
 }

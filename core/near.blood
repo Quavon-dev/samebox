@@ -87,7 +87,8 @@ priv fn same(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std.os
 
 priv fn hand(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std.os.Fd, g: Gift, name: str) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     try {
-        samebeam.quick.send(fd, name, LAPTOP, g.items, { => same(w, fd, g.id) }, { part => let _ = samebox.parcel.update(w, g.id) { mut t => t.state = "moving"; t.moved = t.bytes / 100 * part }; !stopped(w, g.id) }) { pin => let _ = samebox.parcel.update(w, g.id) { mut t => t.code = pin.clone() } }?
+        let sure = samebeam.quick.send(fd, name, LAPTOP, g.items, { => same(w, fd, g.id) }, { part => came(w, g.id, part) }) { pin => let _ = samebox.parcel.update(w, g.id) { mut t => t.code = pin.clone() } }?
+        if !sure { let _ = samebox.parcel.update(w, g.id) { mut t => t.unsure = true } }
         ""
     } catch {
         samebeam.quick.Broken { why } => if why == "refused" { "the other side declined" } else { why }

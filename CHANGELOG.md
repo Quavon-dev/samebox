@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Sending to a device nearby says that the files went there only after that device has confirmed it. If it just ends the connection or stays silent for a minute, Samebox says that they probably arrived and asks you to check there. What a phone confirms is the end of the transfer, see [the help](docs/help.md#send-something-once)
+
 ## 1.1.0
 
 - Get text from a phone: the page behind "From a phone" has a box for it, and text that an Android phone shares with Quick Share is now shown as text instead of arriving as `Text.txt`. You can copy it, save it or open a web address. Texts are not saved unless you do it; only an empty or very long one from Quick Share, or more than 20 at once, arrives as a file. In a terminal: `samebox phone --text` and `samebox texts`

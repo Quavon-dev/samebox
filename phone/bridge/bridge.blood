@@ -190,7 +190,8 @@ pub fn send(turn: u32, fd: i32, text: [u8]) {
         defer std.sys.Net.close_quiet(move side)
         let (why, all) = ("", parts(text))
         try {
-            samebeam.quick.send(side, all[0], 1, samebeam.quick.items([p.clone() for p in all[1..all.len()]], { _ => false })?, { => Native.sure(turn) }, { part => Native.tell(15, turn, std.bytes.of_str("$part")); true }) { pin => Native.tell(12, turn, std.bytes.of_str(pin)) }?
+            let sure = samebeam.quick.send(side, all[0], 1, samebeam.quick.items([p.clone() for p in all[1..all.len()]], { _ => false })?, { => Native.sure(turn) }, { part => Native.tell(15, turn, std.bytes.of_str("$part")); true }) { pin => Native.tell(12, turn, std.bytes.of_str(pin)) }?
+            if !sure { why = samebox.mobile.UNSURE.clone() }
         } catch { samebeam.quick.Broken { why: said } => why = said, std.sys.IoError { kind, path } => why = trouble(kind, path), _ => why = "the connection was lost" }
         Native.tell(13, turn, std.bytes.of_str(why))
     }

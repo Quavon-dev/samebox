@@ -556,6 +556,7 @@ priv fn nearby(d: samebox.tools.rig.Computer, e: samebox.tools.rig.Computer)
     let _ = d.ask("accept", "", "", "$one")?
     ended(e, question.id, "done")?
     ended(d, one, "done")?
+    check(!transfer(d, one)?.unsure, "the sender did not hear that everything arrived")?
     check(samebox.tools.rig.tree("$out/Trip")? == samebox.tools.rig.tree("$into/Trip")?, "the folder arrived different")?
     check(text("$into/note.txt") == "mine" && text("$into/note 2.txt") == "read me" && std.sys.Fs.list(into)?.len() == 3, "a file was overwritten or something was left behind")?
 
