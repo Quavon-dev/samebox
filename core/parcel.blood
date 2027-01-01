@@ -397,8 +397,10 @@ fn numbered(name: str, turn: u64) -> str {
     "${name[0..name.floor_char_boundary(std.num.min(stem, 255 - ending.len()))]}$ending"
 }
 
+pub fn stored(given: str) -> str { if samebox.state.reserved(given) { "_${samebox.phone.clean(given)}" } else { given.clone() } }
+
 fn settle(from: str, into: str, given: str, folder: bool) -> str needs { std.sys.Fs } fails { std.sys.IoError, Stop } {
-    let name = if samebox.state.reserved(given) { "_${samebox.phone.clean(given)}" } else { given.clone() }
+    let name = stored(given)
     for turn in 1..1000 {
         let to = "$into/${numbered(name, turn)}"
         let taken = try { let _ = std.sys.Fs.lstat(to)?; true } catch { std.sys.IoError { kind: .NotFound, .. } => false, _ => ? }

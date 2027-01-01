@@ -517,8 +517,9 @@ test "a box that is only looked into shows its list and asks again while it is o
     assert m.shelf is .Some(p) && p.rows.len() == 1
     update(mut m, .Turn { from: 200 })
     update(mut m, .Type { field: .Search, text: "inv" })
-    assert m.from == 0 && asked(m).contains("files archive Photos 200 ") && asked(m).contains("files archive Photos 0 inv")
-    m.acts = []
+    assert m.from == 0 && asked(m).contains("files archive Photos 200 ") && !asked(m).contains("files archive Photos 0 inv")
+    update(mut m, .Tick)
+    assert !asked(m).contains("files archive Photos 0 inv") && m.sought != m.form.search
     update(mut m, .Tick)
     assert asked(m).contains("files archive Photos 0 inv")
     update(mut m, .Turn { from: 200 })

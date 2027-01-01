@@ -19,7 +19,7 @@ priv fn shell(m: Model, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
         motion: if m.calm { .Reduced } else { .Full }
         capacity: 1024
     })
-    sh.every("tick", std.time.millis(if m.syncing() || m.moving() || m.link == .Starting || m.arriving() { 400 } else { 1000 }), .Tick)
+    sh.every("tick", std.time.millis(if m.typed > 0 { 200 } else if m.syncing() || m.moving() || m.link == .Starting || m.arriving() { 400 } else { 1000 }), .Tick)
     for fd in m.fds { sh.fd(fd, .Readable { fd }) }
     if !m.acts.is_empty() { sh.frame() }
 }

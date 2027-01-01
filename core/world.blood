@@ -111,6 +111,10 @@ pub struct World {
     pub texts: Vec<samebox.texts.Text> = [],
     pub views: Map<str, samebox.shelf.View> = Map.new(),
     pub guests: Map<u64, samebox.shelf.Guest> = Map.new(),
+    pub orders: Vec<samebox.shelf.Order> = [],
+    pub fetching: Set<str> = Set.new(),
+    pub told: Map<str, Vec<samebox.shelf.Hint>> = Map.new(),
+    pub led: Map<u64, str> = Map.new(),
     pub tries: Map<str, Try>,
     pub lines: Map<u64, str> = Map.new(),
     pub seeking: Vec<[u8; 32]>,
@@ -251,16 +255,20 @@ pub fn friends(w: World, id: str, now: i64) -> Vec<samebox.config.Known> {
 
 pub fn gossip(mut w: World, id: str, known: Vec<samebox.config.Known>, now: i64) {
     let .Some(b) = find(w, id) else { return }
+    if learn(w.config.device, mut b.known, known, now) { put(mut w, b) }
+}
+
+pub fn learn(me: str, mut all: Vec<samebox.config.Known>, told: Vec<samebox.config.Known>, now: i64) -> bool {
     let news = false
-    for k in known {
-        if k.device == w.config.device || k.device.len() != 16 || !std.enc.is_lower_hex(k.device) || k.address.len() > 260 || k.seen < 0 || k.seen > now + 86400 || now - k.seen > FORGOTTEN { continue }
-        let mine = b.known.filter { o => o.device == k.device }
-        if (if mine.is_empty() { k.address.is_empty() || b.known.len() >= MEMBERS } else { mine[0].seen >= k.seen || mine[0].address == k.address }) { continue }
-        b.known.retain { o => o.device != k.device }
-        b.known.push(samebox.config.Known { name: samebox.config.plain(k.name), ..k.clone() })
+    for k in told {
+        if k.device == me || k.device.len() != 16 || !std.enc.is_lower_hex(k.device) || k.address.len() > 260 || k.address.contains(" ") || k.seen < 0 || k.seen > now + 86400 || now - k.seen > FORGOTTEN { continue }
+        let mine = all.filter { o => o.device == k.device }
+        if (if mine.is_empty() { k.address.is_empty() || all.len() >= MEMBERS } else { mine[0].seen >= k.seen || mine[0].address == k.address }) { continue }
+        all.retain { o => o.device != k.device }
+        all.push(samebox.config.Known { name: samebox.config.plain(k.name), ..k.clone() })
         news = true
     }
-    if news { put(mut w, b) }
+    news
 }
 
 pub fn note(mut w: World, at: i64, box: str, news: samebox.engine.News) {

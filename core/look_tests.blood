@@ -4,6 +4,16 @@ priv fn entry(path: str, count: u64, text: str) -> samebox.state.Entry {
     samebox.state.Entry { path: path.clone(), clock: [samebox.state.Tick { device: "one", count }], chunks: [samebox.store.hash(text)], size: text.len(), deleted: false, exec: false, folder: false, modified: count.to_i64() }
 }
 
+priv fn rows(mut c: Catalog, folder: str, search: str, from: u64, count: u64, now: u64 = 0, arriving: bool = false) -> (Vec<Row>, u64) {
+    if !fresh(c, folder, search, now, arriving) {
+        let s = Search.new(folder, search)
+        while !step(mut c, mut s, 2) {}
+        keep(mut c, finish(move s, now))
+    }
+    let (found, total, _) = part(c, from, count)
+    (found, total)
+}
+
 priv fn serve(listener: std.os.Fd, key: [u8; 32], entries: Vec<samebox.state.Entry>, last: u8) -> str needs { std.os.Libc, std.sys.Net, std.sys.Random, std.tasks.Tasks } {
     let kinds = ""
     let _: Option<()> = try {
@@ -54,9 +64,11 @@ priv fn visit(last: u8) -> (str, str, str) needs { std.os.Libc, std.sys.Net, std
         let (said, turns) = ("", 0u64)
         while !said.contains("missing") && turns < 1000 {
             turns += 1
+            if waits(d) { give_turn(d) }
             for h in take(d) {
                 said.push(match h {
                     .Met { name, .. } => "met $name, ",
+                    .Friends { known } => "${known.len()} friends, ",
                     .Listed { entries } => "${entries.len()} files, ",
                     .Ready => { want(d, [hello.clone(), hello.clone(), missing.clone()]); "ready, " }
                     .Piece { bytes, .. } => "got ${bytes.len()}, ",
@@ -75,7 +87,7 @@ priv fn visit(last: u8) -> (str, str, str) needs { std.os.Libc, std.sys.Net, std
 test "someone who only looks says hello, asks for pieces and never offers anything" {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
         let (why, kinds, said) = visit(0)?
-        assert why == "" && said == "met host, 2 files, ready, got 5, got 5, missing"
+        assert why == "" && said == "met host, 0 friends, 2 files, ready, got 5, got 5, missing"
         for i in 0..kinds.len() { assert "HDLWK".contains(kinds[i..i + 1]) }
         assert kinds.starts_with("H") && kinds.contains("DL") && kinds.contains("W")
     }
@@ -170,4 +182,116 @@ test "a list is sorted again only when something changed, and now and then while
     assert rows(mut c, "", "", 0, 10, 7 * SECOND, true).1 == 3
     take_in(mut c, 1, [entry("d", 1, "d")])
     assert rows(mut c, "", "", 0, 10, 9 * SECOND, true).1 == 4
+}
+
+test "the same version number with other contents is another version" {
+    let c = Catalog {}
+    take_in(mut c, 1, [entry("a", 1, "a")])
+    take_in(mut c, 2, [entry("a", 1, "b")])
+    assert find(c, "a") is .Some(a) && a.hosts.len() == 1 && c.files.lookup("a") is .Some(all) && all.len() == 2
+}
+
+test "a search stops at a number of matches, and a folder that holds many of them is one" {
+    let c = Catalog {}
+    take_in(mut c, 1, [entry("x/x$i", 1, "") for i in 0..FOUND + 50])
+    let (found, total) = rows(mut c, "", "x", 0, 2)
+    assert total == FOUND && found[0].folder && found[0].path == "x" && found[0].size == 0 && !found[1].folder && part(c, 0, 1).2
+    assert rows(mut c, "", "x1234", 0, 9).1 == 1 && !part(c, 0, 1).2
+    assert rows(mut c, "x", "", 0, 9).1 == FOUND + 50 && !part(c, 0, 1).2
+}
+
+test "deep folders cannot make a search endless" {
+    let c = Catalog {}
+    take_in(mut c, 1, [entry("$i${std.text.repeat("/a", 500)}", 1, "") for i in 0..400])
+    assert rows(mut c, "", "nowhere", 0, 9).1 == 0 && part(c, 0, 1).2
+    let s = Search.new("", "nowhere")
+    while !step(mut c, mut s, 50) {}
+    assert s.weight < FOLDERS + 2000
+}
+
+priv fn shout(listener: std.os.Fd, key: [u8; 32], kind: u8, text: str, times: u64 = 1) needs { std.os.Libc, std.sys.Net, std.sys.Random, std.tasks.Tasks } {
+    let _: Option<()> = try {
+        let fd = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move fd)
+        let (_, k) = samebox.session.answer(fd, [("box", key)])?
+        let _ = samebox.node.greet(fd, mut k, samebox.node.Hello { instance: "9999999999999999", device: "bbbbbbbbbbbbbbbb", name: "host", port: 1, addresses: [], version: "1.0.0" })?
+        for _ in 0..times { samebox.session.send(fd, mut k.send, kind, text, 0)? }
+        while true { let _ = samebox.session.recv(fd, mut k.recv)? }
+    }
+}
+
+priv fn hear_one(kind: u8, text: str, turn: bool) -> (str, bool, bool) needs { std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError } {
+    let key = samebox.session.array32(Vec.filled<u8>(32, 1u8))
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    let at = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, std.sys.Net.local_port(listener)?)
+    let d = std.sync.Shared.new_mutex<Desk>(Desk {})
+    defer std.sync.Shared.release_mutex(move d)
+    scope {
+        let hosting = fork { shout(listener, key, kind, text) }
+        let visiting = fork { look_in(d, at, key) }
+        let (listed, waited) = (false, false)
+        for _ in 0..200 {
+            if waits(d) { waited = true; if turn { give_turn(d) } }
+            if (d.with_mutex { mut x => x.heard.any { h => h is .Listed { .. } } }) { assert !end_turn(d); listed = true; break }
+            let _ = try std.tasks.sleep(std.time.millis(10))
+        }
+        close(d)
+        let why = visiting.join_ok()
+        let _ = hosting.join_ok()
+        (why, waited, listed)
+    }
+}
+
+test "a large list waits for its turn, and a small one does not" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let large = std.json.encode([entry("${std.text.repeat("${std.text.repeat("x", 200)}/", 5)}$i", 1, "a") for i in 0..4000])
+        assert large.len() > samebox.state.MAX_CHUNK + 64
+        assert hear_one('I', large, false)? == ("", true, false)
+        assert hear_one('I', large, true)? == ("", true, true)
+        assert hear_one('I', std.json.encode([entry(p, 1, "a") for p in ["a"]]), false)? == ("", false, true)
+    }
+}
+
+test "only a list may be large" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        assert hear_one('K', std.text.repeat("x", samebox.state.MAX_CHUNK + 100), true)?.0 == "the other computer sent something unexpected"
+    }
+}
+
+test "too many members at once end the visit" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let k = samebox.config.Known { device: "cccccccccccccccc", name: "c", address: "10.0.0.9:1", seen: 5 }
+        assert hear_one('M', std.json.encode(Vec.filled<samebox.config.Known>(FRIENDS + 1, k)), false)?.0 == "the other computer sent something unexpected"
+    }
+}
+
+test "every large list needs a turn of its own" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let key = samebox.session.array32(Vec.filled<u8>(32, 1u8))
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let at = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, std.sys.Net.local_port(listener)?)
+        let d = std.sync.Shared.new_mutex<Desk>(Desk {})
+        defer std.sync.Shared.release_mutex(move d)
+        let large = std.json.encode([entry("${std.text.repeat("${std.text.repeat("x", 200)}/", 5)}$i", 1, "a") for i in 0..4000])
+        scope {
+            let hosting = fork { shout(listener, key, 'I', large, 2) }
+            let visiting = fork { look_in(d, at, key) }
+            let listed = false
+            for _ in 0..400 {
+                if waits(d) { give_turn(d) }
+                if take(d).any({ h => h is .Listed { .. } }) { listed = true; break }
+                let _ = try std.tasks.sleep(std.time.millis(10))
+            }
+            let _ = try std.tasks.sleep(std.time.millis(300))
+            let (kept, ended) = (d.with_mutex { mut x => x.large }, end_turn(d))
+            let again = false
+            for _ in 0..200 { if waits(d) { again = true; break }; let _ = try std.tasks.sleep(std.time.millis(10)) }
+            close(d)
+            let _ = visiting.join_ok()
+            let _ = hosting.join_ok()
+            assert listed && !kept && ended && again
+        }
+    }
 }

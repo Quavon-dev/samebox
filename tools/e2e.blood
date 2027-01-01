@@ -640,6 +640,10 @@ priv fn looking(host: samebox.tools.rig.Computer, guest: samebox.tools.rig.Compu
         check(open_one(guest, id, "fresh.txt")? == opened && text(edited) == "edited here", "an edited copy was lost")?
     }
     check(samebox.config.windows() || std.sys.Fs.lstat(opened)?.mode & 0o777 == 0o400, "an opened file can be changed")?
+    let _ = host.say(["pause"])?
+    for _ in 0..50 { if guest.ask("files", id, "", "0 ")?.page.hosts.is_empty() { break }; std.sys.Clock.sleep(std.time.millis(100)) }
+    guest.refuses(["look", "Box"], "it does not let this one in")?
+    let _ = host.say(["resume"])?
     let _ = host.say(["stop"])?
     guest.refuses(["look", "Box"], "no computer with this box is on right now")?
     guest.refuses(["look", "Box", "--sync", guest.home()], "choose a folder of its own")?

@@ -9,6 +9,14 @@ priv fn world(home: str) -> samebox.world.World {
     samebox.world.World.new(samebox.world.Facts { home: home.clone(), user: "/u", search: 1, unit: "" }, samebox.config.Config { device: "aaaaaaaaaaaaaaaa", name: "me", boxes: [], looks: [b] }, "5555555555555555")
 }
 
+priv fn listing(mut x: samebox.world.World) -> samebox.control.Page {
+    let s = samebox.look.Search.new("", "")
+    shelve(mut x, "box") { mut c => let _ = samebox.look.step(mut c, mut s, 1000) }
+    let found = samebox.look.finish(move s, 9)
+    shelve(mut x, "box") { mut c => samebox.look.keep(mut c, found) }
+    begin(mut x, "box", "", "", 0, 9).0
+}
+
 test "a fetched folder keeps its shape and loses what is above it" {
     let all: Vec<samebox.look.Copy> = [samebox.look.Copy { entry: entry(p, t, t.is_empty()), hosts: [1] } for (p, t) in [("a/b/c/x.txt", "x"), ("a/b/empty", ""), ("a/b/y.txt", "yy")]]
     let (items, copies) = plan(all, "a/b")?
@@ -29,14 +37,14 @@ test "a computer is seated only while somebody looks, and never ourselves" {
     assert first != 0 && conn != 0 && x.guests.keys() == [conn]
     for address in ["10.0.0.2:1", "10.0.0.3:1"] { assert x.tries.lookup("box $address") is .Some(t) && met(x, "box", address, t.device) }
     assert x.config.looks[0].known.len() == 1 && x.config.boxes.is_empty()
-    assert !page(mut x, "box", "", "", 0, 9).ready
+    assert !listing(mut x).ready
     alter(mut x, conn) { mut g => g.ready = true }
     shelve(mut x, "box") { mut c => samebox.look.take_in(mut c, conn, [entry("a", "a", false)]) }
-    assert page(mut x, "box", "", "", 0, 9).ready && page(mut x, "box", "", "", 0, 9).rows.len() == 1 && page(mut x, "box", "", "", 0, 9).hosts == ["b"]
+    assert listing(mut x).ready && listing(mut x).rows.len() == 1 && listing(mut x).hosts == ["b"]
     expire(mut x, 100 + INTEREST - 1)
     assert x.views.contains("box")
     expire(mut x, 100 + INTEREST)
-    assert !x.views.contains("box") && x.guests.is_empty() && page(mut x, "box", "", "", 0, 9).rows.is_empty()
+    assert !x.views.contains("box") && x.guests.is_empty() && listing(mut x).rows.is_empty()
 }
 
 priv fn play_host(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, conn: u64, text: str, leaves: bool) needs { std.tasks.Tasks } {
@@ -139,7 +147,7 @@ priv fn answer_all(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, conn
             alter(mut x, conn) { mut g => wish = std.mem.take(mut g.wish); most = g.got.len() }
             (wish, if x.transfers.get_view(7) is .Some(t) { t.over() } else { true }, most)
         }
-        assert most <= AHEAD
+        assert most <= BATCH
         if over { return asked }
         if !wish.is_empty() { asked += 1 }
         for p in wish {
@@ -172,7 +180,7 @@ test "a computer that failed once is asked last, and pieces nobody needs any mor
             let b = fork { answer_all(w, two, parts) }
             fetch(w, Order { id: 7, box: "box", path: "a.txt", into: into.clone() })
             let (from_one, from_two) = (a.join_ok(), b.join_ok())
-            assert from_one == 1 && from_two > 1
+            assert from_one == 1 && from_two > 0
         }
         assert std.sys.Fs.read_text("$into/a.txt")? == std.text.join(parts, "")
     }
@@ -186,7 +194,7 @@ test "what was asked of another computer is forgotten when the next piece is due
     request(mut x, one, ["p", "q"])
     alter(mut x, one) { mut g => let _ = g.due.remove("p"); g.got.insert("p", [1u8]) }
     request(mut x, two, ["q"])
-    alter(mut x, one) { mut g => assert g.got.is_empty() && g.due.items() == ["q"] }
+    alter(mut x, one) { mut g => assert g.got.is_empty() && g.due.items().is_empty() }
 }
 
 test "a box that is no longer looked into is not taken up again" {
@@ -282,20 +290,173 @@ test "opened files go after a day or with their box, and nothing else does" {
         defer std.r#test.TempDir.close_quiet(move base)
         let home = std.r#test.TempDir.path(base).clone()
         let at = std.time.Timestamp { ns: 1_700_000_000_000_000_000 }
-        for name in ["one a 1 1700000000", "one b 1 1700000000", "two c 1 1700000000", ".samebox-x.partial"] { std.sys.Fs.make_dir_all("$home/opened/$name")?; std.sys.Fs.write_atomic("$home/opened/$name/f", "x")?; std.sys.Fs.set_times("$home/opened/$name/f", .Omit, .At(at))?; lock("$home/opened/$name/f") }
+        let (a, b, c) = ("one a 1 1700000000 ${tag("f")} 1", "one b 1 1700000000 ${tag("f")} 1", "two c 1 1700000000 ${tag("f")} 2")
+        for name in [a.clone(), b.clone(), c.clone(), ".samebox-x.partial"] { std.sys.Fs.make_dir_all("$home/opened/$name")?; std.sys.Fs.write_atomic("$home/opened/$name/f", "x")?; std.sys.Fs.set_times("$home/opened/$name/f", .Omit, .At(at))?; lock("$home/opened/$name/f") }
         let now = std.sys.Clock.wall().ns / 1_000_000_000
         clear(home, now)
         assert opened_in(home)?.len() == 4
-        std.sys.Fs.set_times("$home/opened/one a 1 1700000000", .Omit, .At(std.time.Timestamp { ns: (now - PEEK - 5) * 1_000_000_000 }))?
+        std.sys.Fs.set_times("$home/opened/$a", .Omit, .At(std.time.Timestamp { ns: (now - PEEK - 5) * 1_000_000_000 }))?
         clear(home, now)
-        assert opened_in(home)? == [".samebox-x.partial", "one b 1 1700000000", "two c 1 1700000000"]
+        assert opened_in(home)? == [".samebox-x.partial", b, c.clone()]
         clear(home, now, "one")
-        assert opened_in(home)? == [".samebox-x.partial", "two c 1 1700000000"]
-        for (name, text) in [("mine", "y"), (".DS_Store", "z")] { std.sys.Fs.write_atomic("$home/opened/two c 1 1700000000/$name", text)? }
+        assert opened_in(home)? == [".samebox-x.partial", c.clone()]
+        for (name, text) in [("mine", "y"), (".DS_Store", "z")] { std.sys.Fs.write_atomic("$home/opened/$c/$name", text)? }
         clear(home, now, "two")
-        assert !std.sys.Fs.exists("$home/opened/two c 1 1700000000/f")? && std.sys.Fs.read_text("$home/opened/two c 1 1700000000/mine")? == "y"
-        std.sys.Fs.remove("$home/opened/two c 1 1700000000/mine")?
+        assert !std.sys.Fs.exists("$home/opened/$c/f")? && std.sys.Fs.read_text("$home/opened/$c/mine")? == "y"
+        std.sys.Fs.remove("$home/opened/$c/mine")?
         clear(home, now, "two")
         assert opened_in(home)? == [".samebox-x.partial"]
     }
+}
+
+test "only the file that was put there goes, not a copy of it, and a linked folder is not followed" {
+    provide { std.sys.Host } {
+        let base = std.r#test.TempDir.with_prefix("samebox")?
+        defer std.r#test.TempDir.close_quiet(move base)
+        let home = std.r#test.TempDir.path(base).clone()
+        let (at, name) = (std.time.Timestamp { ns: 1_700_000_000_000_000_000 }, "one a 1 1700000000 ${tag("f")} 1")
+        std.sys.Fs.make_dir_all("$home/opened/$name")?
+        std.sys.Fs.make_dir_all("$home/mine")?
+        for path in ["$home/opened/$name/f", "$home/opened/$name/renamed", "$home/mine/f"] { std.sys.Fs.write_atomic(path, "x")?; std.sys.Fs.set_times(path, .Omit, .At(at))? }
+        if !samebox.config.windows() { std.sys.Fs.symlink("$home/mine", "$home/opened/one b 1 1700000000 ${tag("f")} 1")? }
+        clear(home, 0, "one")
+        assert std.sys.Fs.read_text("$home/mine/f")? == "x" && std.sys.Fs.read_text("$home/opened/$name/renamed")? == "x" && !std.sys.Fs.exists("$home/opened/$name/f")?
+    }
+}
+
+priv fn opening(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, conn: u64, path: str, into: str, answers: bool) -> samebox.control.Transfer
+    needs { samebeam.radio.Radio, std.sys.FsSys, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.tasks.Tasks } {
+    w.with_mutex { mut x => let _ = x.transfers.remove(7); samebox.parcel.list(mut x, samebox.control.Transfer { id: 7, sending: false, state: "waiting", name: "a.txt" }) }
+    scope {
+        let a = fork { if answers { play_host(w, conn, "hello", false) } }
+        fetch(w, Order { id: 7, box: "box", path: path.clone(), into: into.clone(), peek: true })
+        let _ = a.join_ok()
+    }
+    w.with_mutex { mut x => x.transfers.lookup(7) } ?? samebox.control.Transfer { id: 0, sending: false, state: "", name: "" }
+}
+
+test "opening takes one file, uses its copy again and never a copy that was changed" {
+    provide { std.sys.Host, std.sys.FsSys, samebeam.radio.Radio, std.tasks.PoolTasks } {
+        let base = std.r#test.TempDir.with_prefix("samebox")?
+        defer std.r#test.TempDir.close_quiet(move base)
+        let home = std.r#test.TempDir.path(base).clone()
+        let into = "$home/opened"
+        std.sys.Fs.make_dir_all(into)?
+        let x = world(home)
+        care(mut x, "box", std.sys.Clock.now())
+        let conn = seat(mut x, "box", "10.0.0.2:1", "bbbbbbbbbbbbbbbb", "b", "1", 9)
+        alter(mut x, conn) { mut g => g.ready = true }
+        let old = samebox.state.Entry { modified: -7_000_000_000, ..entry("sub/a.txt", "hello", false) }
+        let short = samebox.state.Entry { size: 9, ..entry("short.txt", "hello", false) }
+        shelve(mut x, "box") { mut c => samebox.look.take_in(mut c, conn, [old.clone(), short.clone(), entry(".samebox-x.pdf", "hello", false)]) }
+        let w = std.sync.Shared.new_mutex<samebox.world.World>(move x)
+        defer std.sync.Shared.release_mutex(move w)
+        assert opening(w, conn, "sub", into, false).why == "only a single file can be opened" && opened_in(home)?.is_empty()
+        assert opening(w, conn, "short.txt", into, true).why == "the other computer sent something unexpected" && opened_in(home)?.is_empty()
+        let first = opening(w, conn, "sub/a.txt", into, true)
+        assert first.state == "done" && std.sys.Fs.read_text(first.path)? == "hello" && std.sys.Fs.lstat(first.path)?.modified.ns == 0
+        assert opening(w, conn, "sub/a.txt", into, false).path == first.path
+        let odd = opening(w, conn, ".samebox-x.pdf", into, true)
+        assert odd.state == "done" && opening(w, conn, ".samebox-x.pdf", into, false).path == odd.path
+        std.sys.Fs.write_atomic(first.path, "HELLO")?
+        let second = opening(w, conn, "sub/a.txt", into, true)
+        assert second.state == "done" && second.path != first.path && std.sys.Fs.read_text(second.path)? == "hello" && std.sys.Fs.read_text(first.path)? == "HELLO"
+        clear(home, 0, "box")
+        assert std.sys.Fs.read_text(first.path)? == "HELLO" && !std.sys.Fs.exists(second.path)? && !std.sys.Fs.exists(odd.path)?
+    }
+}
+
+test "members the others know are taken over, and why a computer refuses is told" {
+    let x = world("/h")
+    care(mut x, "box", 9)
+    glance(mut x, "box") { mut v => v.why.insert("10.0.0.2:1", "the other computer did not accept us") }
+    assert begin(mut x, "box", "", "", 0, 9).0.why.contains("it does not let this one in")
+    let conn = seat(mut x, "box", "10.0.0.2:1", "bbbbbbbbbbbbbbbb", "b", "1", 9)
+    assert begin(mut x, "box", "", "", 0, 9).0.why == ""
+    let w = std.sync.Shared.new_mutex<samebox.world.World>(move x)
+    defer std.sync.Shared.release_mutex(move w)
+    let told = [samebox.config.Known { device: d.clone(), name: "n", address: "10.0.0.9:1", seen: 9 } for d in ["cccccccccccccccc", "aaaaaaaaaaaaaaaa", "nonsense"]]
+    let _ = take_in(w, "box", "10.0.0.2:1", conn, .Friends { known: told }, 10)
+    w.with_mutex { mut y => assert hints(y, "box").map({ k => k.device.clone() }) == ["cccccccccccccccc"] && y.config.looks[0].known.len() == 1 }
+}
+
+priv fn member(n: u64, seen: i64) -> samebox.config.Known { samebox.config.Known { device: std.enc.hex_str(Vec.filled<u8>(8, (n + 100).to_u8())), name: "n", address: "10.0.1.$n:1", seen } }
+
+test "computers one member names take only a few lines and push out nobody" {
+    let x = world("/h")
+    care(mut x, "box", 9)
+    let _ = seat(mut x, "box", "10.0.0.2:1", "bbbbbbbbbbbbbbbb", "b", "1", 9)
+    hear_of(mut x, "box", "bbbbbbbbbbbbbbbb", [member(n, n.to_i64()) for n in 0..70], 90)
+    hear_of(mut x, "box", "cccccccccccccccc", [samebox.config.Known { address: "10.0.9.9:1", ..member(1, 80) }, samebox.config.Known { address: "@1 10.0.0.1:1", ..member(2, 80) }], 90)
+    assert hints(x, "box")[0].address == "10.0.1.63:1" && hints(x, "box").any({ k => k.address == "10.0.1.1:1" }) && hints(x, "box").any({ k => k.address == "10.0.9.9:1" }) && !(hints(x, "box").any { k => k.address.contains("@") })
+    let called = guide(mut x, "box", 100, 50)
+    assert called.len() == HINTS && guide(mut x, "box", 100, 50).all({ a => !called.contains(a) })
+    for a in called { assert take_line(mut x, "box", a, true) != 0 }
+    hear_of(mut x, "box", "bbbbbbbbbbbbbbbb", [member(n, 9) for n in 40..50], 90)
+    assert guide(mut x, "box", 900, 50).is_empty() && take_line(mut x, "box", "10.0.1.45:1", true) == 0 && take_line(mut x, "box", "10.0.1.45:1") != 0
+    for n in 50..50 + HINTS { assert seat(mut x, "box", "10.0.1.$n:1", member(n, 9).device, "n", "$n", 9, true) != 0 }
+    assert x.config.looks[0].known.len() == HINTS
+    assert seat(mut x, "box", "10.0.1.30:1", "bbbbbbbbbbbbbbbb", "fake", "77", 9, true) == 0 && seat(mut x, "box", "10.0.1.50:1", "bbbbbbbbbbbbbbbb", "fake", "77", 9) == 0 && met(x, "box", "10.0.0.2:1", "")
+    for n in 0..20 { hear_of(mut x, "box", member(n, 9).device, [], 90) }
+    assert x.told.len() == LINES && x.told.contains("box bbbbbbbbbbbbbbbb")
+}
+
+test "a computer that answers at an address listed for another one keeps its newer connection" {
+    for hinted in [true, false] {
+        let x = world("/h")
+        care(mut x, "box", 9)
+        if hinted { hear_of(mut x, "box", "eeeeeeeeeeeeeeee", [member(1, 9)], 90) } else { x.config.looks[0].known = [member(1, 9)] }
+        let first = seat(mut x, "box", "10.0.0.2:1", "bbbbbbbbbbbbbbbb", "b", "1", 9)
+        let second = seat(mut x, "box", "10.0.1.1:1", "bbbbbbbbbbbbbbbb", "b", "1", 9, hinted)
+        assert first != 0 && second != 0 && x.guests.keys() == [second]
+        assert guide(mut x, "box", 100, 5).is_empty() && x.tries.lookup("box 10.0.1.1:1") is .Some(t) && t.device == "bbbbbbbbbbbbbbbb"
+    }
+}
+
+test "a computer named earlier is called before one named later" {
+    let x = world("/h")
+    care(mut x, "box", 9)
+    hear_of(mut x, "box", "bbbbbbbbbbbbbbbb", [member(1, 9)], 90)
+    assert guide(mut x, "box", 10, 5) == ["10.0.1.1:1"]
+    hear_of(mut x, "box", "bbbbbbbbbbbbbbbb", [member(1, 9), member(2, 80), member(3, 80), member(4, 80)], 90)
+    assert guide(mut x, "box", 20, 5)[0] == "10.0.1.1:1"
+}
+
+test "a piece larger than announced does not stay in memory" {
+    let x = world("/h")
+    care(mut x, "box", 9)
+    let conn = seat(mut x, "box", "10.0.0.2:1", "bbbbbbbbbbbbbbbb", "b", "1", 9)
+    request(mut x, conn, ["$n" for n in 0..BATCH])
+    let w = std.sync.Shared.new_mutex<samebox.world.World>(move x)
+    defer std.sync.Shared.release_mutex(move w)
+    for n in 0..BATCH { let _ = take_in(w, "box", "", conn, .Piece { piece: "$n", bytes: Vec.filled<u8>(samebox.state.MAX_CHUNK, 1u8) }, 0) }
+    w.with_mutex { mut y => alter(mut y, conn) { mut g => assert g.got.len() * samebox.state.MAX_CHUNK <= BULK + samebox.state.MAX_CHUNK && g.got.contains("0") } }
+}
+
+test "fetches from one box go one after the other, and another box does not wait" {
+    let x = world("/h")
+    for (id, box) in [(1u64, "box"), (2u64, "box"), (3u64, "other")] { assert order(mut x, Order { id, box: box.clone(), path: "a", into: "/h" }, samebox.control.Transfer { id, sending: false, state: "waiting", name: "a" }) }
+    assert x.transfers.values().map({ t => t.queued }) == [false, true, false]
+    assert next_order(mut x, "") is .Some(a) && a.id == 1 && next_order(mut x, "") is .Some(b) && b.id == 3 && next_order(mut x, "") is .None
+    assert next_order(mut x, "box") is .Some(c) && c.id == 2 && x.transfers.lookup(2) is .Some(t) && !t.queued && next_order(mut x, "box") is .None
+    for id in 10..10 + ORDERS { assert order(mut x, Order { id, box: "box", path: "a", into: "/h" }, samebox.control.Transfer { id, sending: false, state: "waiting", name: "a" }) }
+    assert !order(mut x, Order { id: 99, box: "box", path: "a", into: "/h" }, samebox.control.Transfer { id: 99, sending: false, state: "waiting", name: "a" }) && !x.transfers.contains(99)
+}
+
+test "the pieces of the next small files are asked for along" {
+    let small: Vec<samebox.look.Copy> = [samebox.look.Copy { entry: entry("$n", "$n", false), hosts: [1] } for n in 0..50]
+    assert ahead(small, 0, 0).len() == BATCH && ahead(small, 45, 0) == [samebox.store.hash("$n") for n in 45..50]
+    small[3].hosts = [2]
+    assert ahead(small, 0, 0).len() == 3
+    let big = samebox.look.Copy { entry: samebox.state.Entry { chunks: ["$n" for n in 0..20], size: 5_000_000, ..entry("big", "", false) }, hosts: [1] }
+    let all: Vec<samebox.look.Copy> = [big.clone(), samebox.look.Copy { entry: samebox.state.Entry { chunks: ["next $n" for n in 0..20], ..big.entry.clone() }, hosts: [1] }, big]
+    let before: Vec<str> = []
+    for step in 0..60 {
+        let (file, at) = (step / 20, step % 20)
+        let now = ahead(all, file, at)
+        assert now[0] == all[file].entry.chunks[at] && before.slice(std.num.min(1, before.len()), before.len()).all({ p => now.contains(p) })
+        before = now
+    }
+    let huge = samebox.look.Copy { entry: samebox.state.Entry { chunks: ["$n" for n in 0..40], size: 40 * samebox.state.CHUNK * 16384, ..entry("huge", "", false) }, hosts: [1] }
+    assert ahead([huge], 0, 0).len() == BULK / samebox.state.MAX_CHUNK
 }

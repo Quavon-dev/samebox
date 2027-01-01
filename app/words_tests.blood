@@ -119,6 +119,7 @@ test "long names keep their ending" {
 test "a transfer says where it stands" {
     let t = samebox.control.Transfer { id: 1, sending: true, state: "waiting", name: "film.mov", files: 1, bytes: 2_000_000, links: 2 }
     assert transfer_text(t) == "Waiting for the other computer. 2 links are left out."
+    assert transfer_text(samebox.control.Transfer { sending: false, queued: true, ..t.clone() }) == "Waiting for another copy to finish."
     t.phone = true
     assert transfer_text(t) == "Waiting for a phone to scan the code."
     t.with = "iPhone"
@@ -157,5 +158,6 @@ test "a transfer with only texts says so" {
 
 test "only files that cannot do anything by themselves are opened at once" {
     for name in ["a.pdf", "b.JPG", "c.d.txt"] { assert opens(name) }
+    for name in ["a.pages", "b.numbers", "c.key"] { assert opens(name) == (std.os.target() is .MacOs) }
     for name in ["a", "pdf", "a.pdf.exe", "b.command", "c.html", "d.docm", "e.app", "f.desktop", ".txt.sh"] { assert !opens(name) }
 }

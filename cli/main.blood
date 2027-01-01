@@ -141,16 +141,17 @@ priv fn look(home: str, b: samebox.control.Looked, folder: str, search: str, now
         if page.ready { break }
         std.sys.Clock.sleep(std.time.millis(100))
     }
-    if page.hosts.is_empty() { fail Wrong { why: "no computer with this box is on right now" } }
+    if page.hosts.is_empty() { fail Wrong { why: if page.why.is_empty() { "no computer with this box is on right now" } else { page.why } } }
     if page.missing && page.ready { fail Wrong { why: "there is no folder called $folder in ${b.name}; capital letters matter" } }
     let from: u64 = 0
     while !page.rows.is_empty() {
-        for r in page.rows { say("  ${if search.is_empty() { r.name } else { r.path }}${if r.folder { "/" } else { "" }}  ${size(r.size)}${if r.folder { "" } else { ", ${ago(now, r.modified / 1_000_000_000)}" }}") }
+        for r in page.rows { say("  ${if search.is_empty() { r.name } else { r.path }}${if r.folder { "/" } else { "" }}${if r.folder && !search.is_empty() { "" } else { "  ${size(r.size)}" }}${if r.folder { "" } else { ", ${ago(now, r.modified / 1_000_000_000)}" }}") }
         from += page.rows.len()
         if from >= page.total { break }
         page = ask(home, "files", b.id, folder, "$from $search")?.page
     }
     if from == 0 { say(if search.is_empty() { "nothing here" } else { "nothing found" }) }
+    if page.more { say("! there can be more matches than these; type more of the name to find them") }
     if page.crowded { say("! this box has more files than samebox can list; some are missing here") }
     if !page.ready { say("! the list is still arriving; look again in a moment") }
     say("on ${std.text.join(page.hosts, ", ")}")
@@ -260,7 +261,7 @@ priv fn typed(question: str) -> str needs { std.sys.Stdio } fails { std.sys.IoEr
 
 priv fn progress(t: samebox.control.Transfer) -> str {
     match t.state {
-        "waiting" => if t.near { "… waiting for ${t.with} to accept${if t.code.is_empty() { "" } else { ", code ${t.code}" }}" } else if t.phone && t.with.is_empty() { "… waiting for a phone" } else if t.texts > 0 { "… ${samebox.texts.count(t.texts)} from ${t.with}; waiting for more" } else if t.phone && !t.sending { "… waiting for a choice on the ${t.with}" } else if t.sending { "… waiting for the other computer" } else { "… looking for the other computer" },
+        "waiting" => if t.queued { "… waiting for another copy to finish" } else if t.near { "… waiting for ${t.with} to accept${if t.code.is_empty() { "" } else { ", code ${t.code}" }}" } else if t.phone && t.with.is_empty() { "… waiting for a phone" } else if t.texts > 0 { "… ${samebox.texts.count(t.texts)} from ${t.with}; waiting for more" } else if t.phone && !t.sending { "… waiting for a choice on the ${t.with}" } else if t.sending { "… waiting for the other computer" } else { "… looking for the other computer" },
         "asking" => "… ${t.with} offers ${t.name} (${size(t.bytes)}), code ${t.code}",
         "comparing" => "… ${t.with} accepted, code ${t.code}",
         "moving" => "${if t.sending { "↑" } else { "↓" }} ${t.name}, ${size(t.moved)} of ${size(t.bytes)}",

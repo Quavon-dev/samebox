@@ -17,7 +17,7 @@ priv struct Gift { key: str, name: str }
 @derive(std.Json)
 struct Load { files: u64, bytes: u64 }
 
-pub struct Target { pub box: str, pub address: str }
+pub struct Target { pub box: str, pub address: str, pub hinted: bool = false }
 
 struct Gone { why: str }
 
@@ -94,6 +94,7 @@ priv fn linked(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std.
     needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
     fails { std.sys.IoError, std.tasks.Timeout, samebox.session.Refused } {
     let h = introduce(w, fd, mut k)?
+    if h.looks && !dialed.is_empty() { fail bad() }
     let address = reach(h, dialed)
     let now = wall()
     let (found, root) = w.with_mutex { mut x =>
@@ -333,7 +334,7 @@ pub fn take(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, at: std.sys
 
 pub fn dial(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, t: Target)
     needs { std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
-    if (w.with_mutex { mut x => samebox.shelf.find(x, t.box) }) is .Some(looked) { samebox.shelf.visit(w, looked, t.address); return }
+    if (w.with_mutex { mut x => samebox.shelf.find(x, t.box) }) is .Some(looked) { samebox.shelf.visit(w, looked, t.address, t.hinted); return }
     let .Some(b) = w.with_mutex { mut x => if samebox.world.alive(x, t.box) { samebox.world.find(x, t.box) } else { Option<samebox.config.Saved>.None } } else { return }
     let line = w.with_mutex { mut x => samebox.world.line(mut x, t.box, t.address, samebox.world.TRIES) }
     if line == 0 { return }

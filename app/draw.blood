@@ -243,10 +243,10 @@ priv fn look_page(m: Model, b: samebox.control.Looked, l: Look, room: f32, mut v
 priv fn shelf(m: Model, l: Look, room: f32, mut v: ui.View<Msg>) {
     let p = m.shelf ?? { empty(mut v, l, "Looking."); return }
     if p.hosts.is_empty() {
-        empty(mut v, l, if m.now - m.missed < 6 { "Looking for a computer that has this box." } else { "No computer with this box is on right now. Turn one on to see its files." })
+        empty(mut v, l, if !p.why.is_empty() { "${std.text.upper(p.why[0..1])}${p.why[1..p.why.len()]}." } else if m.now - m.missed < 6 { "Looking for a computer that has this box." } else { "No computer with this box is on right now. Turn one on to see its files." })
         return
     }
-    if p.rows.is_empty() { empty(mut v, l, if !p.ready { "The list is arriving." } else if p.missing { "This folder is no longer there." } else if m.form.search.trim().is_empty() { "Nothing in here." } else { "Nothing in here matches that." }) }
+    if p.rows.is_empty() { empty(mut v, l, if m.sought != m.form.search { "Looking." } else if !p.ready { "The list is arriving." } else if p.missing { "This folder is no longer there." } else if m.form.search.trim().is_empty() { "Nothing in here." } else { "Nothing in here matches that." }) }
     for i in 0..p.rows.len() {
         if i > 0 { rule(mut v, l, "rule$i") }
         shelf_row(m, p.rows[i], l, room, mut v)
@@ -260,6 +260,7 @@ priv fn shelf(m: Model, l: Look, room: f32, mut v: ui.View<Msg>) {
         }
     }
     v.col("end", ui.Box { gap: 4.0, pad: ui.Insets { top: 14.0 } }) { mut v =>
+        if p.more { wide_text(mut v, "most", "There can be more matches than these. Type more of the name to find them.", font(12.5, ui.FACE_REGULAR), l.soft) }
         if p.crowded { wide_text(mut v, "crowded", "This box has more files than Samebox can list. Some are missing here.", font(12.5, ui.FACE_REGULAR), l.warn) }
         if !p.ready && !p.rows.is_empty() { wide_text(mut v, "arriving", "The list is still arriving.", font(12.5, ui.FACE_REGULAR), l.soft) }
         wide_text(mut v, "hosts", "From ${std.text.join(p.hosts, ", ")}. Computers that are off are not included.", font(12.5, ui.FACE_REGULAR), l.soft)
@@ -276,9 +277,10 @@ priv fn shelf_row(m: Model, r: samebox.look.Row, l: Look, room: f32, mut v: ui.V
                 let f = font(13.5, ui.FACE_MEDIUM)
                 text(mut v, "name", fit(mut v, r.name, f, room - 250.0), f, l.ink)
                 let small = font(12.0, ui.FACE_REGULAR)
-                let facts = if r.folder { size(r.size) } else { "${size(r.size)}, ${ago(m.now, r.modified / 1_000_000_000)}" }
+                let found = !m.sought.trim().is_empty()
+                let facts = if r.folder { if found { "Folder" } else { size(r.size) } } else { "${size(r.size)}, ${ago(m.now, r.modified / 1_000_000_000)}" }
                 let place = folder(r.path)
-                text(mut v, "facts", fit(mut v, if m.form.search.trim().is_empty() || place.is_empty() { facts } else { "$facts, in $place" }, small, room - 250.0), small, l.soft)
+                text(mut v, "facts", fit(mut v, if !found || place.is_empty() { facts } else { "$facts, in $place" }, small, room - 250.0), small, l.soft)
             }
         }
         if !r.folder && opens(r.name) { button(mut v, l, "open", "Open", .Quiet, .Hug, .Fetch { path: r.path.clone(), open: true }); v.describe_label("Open ${r.name}") }

@@ -57,6 +57,7 @@ pub struct Transfer {
     pub phone: bool = false,
     pub near: bool = false,
     pub look: bool = false,
+    pub queued: bool = false,
     pub code: str = "",
     pub texts: u64 = 0,
 }
@@ -78,7 +79,7 @@ pub struct Ask { pub verb: str, pub box: str, pub path: str, pub value: str, pub
 pub struct Looked { pub id: str, pub name: str }
 
 @derive(std.Json)
-pub struct Page { pub rows: Vec<samebox.look.Row> = [], pub total: u64 = 0, pub hosts: Vec<str> = [], pub ready: bool = false, pub crowded: bool = false, pub missing: bool = false }
+pub struct Page { pub rows: Vec<samebox.look.Row> = [], pub total: u64 = 0, pub hosts: Vec<str> = [], pub ready: bool = false, pub crowded: bool = false, pub missing: bool = false, pub more: bool = false, pub why: str = "" }
 
 @derive(std.Json)
 pub struct Reply {

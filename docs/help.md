@@ -95,7 +95,7 @@ From then on this computer neither gets nor sends changes in that folder. What i
 
 ## Look into a box without copying it
 
-On a computer that is short of space, you can look into a box and get single files out of it. On a computer that has the box, make a code as for joining. In the window, choose *Join a box*, type the code and choose *Just look*. You can then walk through the folders, search, open a file or save a copy of a file or folder. *Open* shows a read-only copy that is deleted after a day or when you stop looking. To change a file, save a copy somewhere else first. A changed file that you save next to an opened copy is not deleted; files that could be programs can only be saved. In a terminal:
+On a computer that is short of space, you can look into a box and get single files out of it. On a computer that has the box, make a code as for joining. In the window, choose *Join a box*, type the code and choose *Just look*. You can then walk through the folders, search, open a file or save a copy of a file or folder. *Open* shows a read-only copy that is deleted after a day or when you stop looking. To change a file, save a copy somewhere else first. Only that copy is deleted: what you save next to it, or a copy you change or rename, stays; files that could be programs can only be saved. In a terminal:
 
 ```sh
 samebox look new                     # asks for the code
@@ -109,7 +109,7 @@ samebox forget Work                  # stop looking
 
 If the computers do not find each other, add the address: `samebox look new 100.64.0.2`.
 
-Nothing is stored except what you fetch, and a fetched file is a copy: changes to it do not go back into the box. You see what the computers that are on right now have. If none is on, there is nothing to see. To keep everything here, choose *Sync this box here*; that needs no new code.
+Nothing is stored except what you fetch, and a fetched file is a copy: changes to it do not go back into the box. You see what the computers that are on right now have, at most eight of them at once, and at most three of those that only another computer has told of. What only a further one has is missing from the list. If none is on, there is nothing to see. To keep everything here, choose *Sync this box here*; that needs no new code.
 
 Someone who looks has the same key as everybody else in the box. Samebox changes nothing in the box while you look, but the code is no protection against a person: give it only to computers that could also join.
 

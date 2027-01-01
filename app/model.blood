@@ -99,6 +99,8 @@ struct Model {
     from: u64 = 0
     shelf: Option<samebox.control.Page> = .None
     missed: i64 = 0
+    typed: u8 = 0
+    sought: str = ""
     fetching: bool = false
     fetched: str = ""
     fetched_at: i64 = 0
@@ -250,6 +252,7 @@ priv fn enter(mut m: Model, folder: str) {
     m.folder = folder.clone()
     m.from = 0
     m.form.search = ""
+    m.typed = 0
     m.shelf = .None
     ask_files(mut m)
 }
@@ -345,12 +348,13 @@ priv fn decline(mut m: Model) {
 fn update(mut m: Model, move msg: Msg) {
     match move msg {
         .Tick => {
+            if m.typed > 0 { m.typed -= 1 }
             if !m.toast.is_empty() && m.now - m.toast_at >= TOAST_SECONDS { m.toast = "" }
             if m.sheet == .Linked && m.now - m.linked_at >= 3 { m.sheet = .None }
             if m.link == .Lost { return }
             ask_status(mut m, false)
             if m.page == .Box && m.tab == .Activity && m.link == .Ready && !m.box.is_empty() { ask_events(mut m) }
-            if m.page == .Look && m.link == .Ready { ask_files(mut m) }
+            if m.page == .Look && m.link == .Ready && m.typed == 0 { ask_files(mut m) }
             if m.link == .Ready { if m.page == .Send { ask_nearby(mut m) } else if m.moving() { ask_transfers(mut m) } }
         }
         .Readable { .. } => {}
@@ -402,7 +406,7 @@ fn update(mut m: Model, move msg: Msg) {
             .Search => {
                 m.form.search = move text
                 m.from = 0
-                if m.page == .Look { ask_files(mut m) } else { refresh_tab(mut m) }
+                if m.page == .Look { m.typed = 2 } else { refresh_tab(mut m) }
             }
         }
         .Submit => submit(mut m)
@@ -639,6 +643,7 @@ fn receive(mut m: Model, move about: About, move reply: samebox.control.Reply) {
                 return
             }
             m.shelf = .Some(reply.page.clone())
+            m.sought = search.clone()
         }
         .Fetch { open } => {
             m.fetches.insert(reply.transfers[0].id, open)
