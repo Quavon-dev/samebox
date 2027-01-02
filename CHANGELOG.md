@@ -8,6 +8,7 @@
 - A saved old version could be missing if the same file was replaced twice, by solving a conflict or bringing back an old version, at exactly the same clock value. The clocks used here count in steps of a microsecond or less, so this is very unlikely; it was found in a simulation whose clock stands still
 - After receiving files, a hidden folder called `.samebox-….partial` could still be in the target folder, on Windows above all if another program held a file open. Samebox now removes it before it says that the files are there, and tries for about two seconds
 - If the same file was on two of your computers and only one of them kept it private, so that other users of the computer cannot read it, it could stay readable for them on the others. Samebox now makes it private on all macOS and Linux computers with this version, also where this has happened already, unless it may not change the file
+- On Windows, if the other device cancelled while you were sending to a device nearby, Samebox could say that the connection was lost instead of that the other side cancelled
 
 ## 1.1.0
 

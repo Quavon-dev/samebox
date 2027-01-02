@@ -699,7 +699,7 @@ test "files go from one side to the other, and nothing stays when the person say
         if !(std.os.target() is .Windows) { std.sys.Fs.write_atomic("$base/trip/Icon\r", [])?; let odd: Option<Vec<Item>> = try samebeam.quick.items(["$base/trip/Icon\r"], { _ => false }); assert odd is .None }
         if std.os.target() is .Windows { std.sys.Fs.write_atomic("$base/direct", big)? } else { std.sys.Fs.symlink("$base/a", "$base/direct")? }
         for i in samebeam.quick.items(["$base/trip", "$base/direct"], { n => n == "none" })? { items.push(i.clone()) }
-        for (case, end) in [("good", ""), ("refused", "refused"), ("stuck", "the other side cancelled"), ("unsure", "the code was not confirmed"), ("stopped", "cancelled"), ("left", "the other side cancelled"), ("early", "the other side cancelled"), ("empty", "the other side cancelled"), ("unreadable", base.clone()), ("blocked", "")] {
+        for (case, end) in [("good", "sent"), ("refused", "refused"), ("stuck", "the other side cancelled"), ("unsure", "the code was not confirmed"), ("stopped", "cancelled"), ("left", "the other side cancelled"), ("early", "the other side cancelled"), ("empty", "the other side cancelled"), ("unreadable", base.clone()), ("blocked", "sent")] {
             let (to, good) = ("$base/$case", case == "good")
             let marks = std.sync.Mutex.new(Vec<u64>.new())
             defer { let _ = std.sync.Mutex.into_inner(move marks) }
@@ -709,13 +709,13 @@ test "files go from one side to the other, and nothing stays when the person say
             let port = std.sys.Net.local_port(door)?
             scope {
                 let guest = fork {
-                    let why = ""
+                    let why = "sent"
                     try {
                         let fd = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, port), .None)?
                         defer std.sys.Net.close_quiet(move fd)
                         let sure = send(fd, "Me", 3, sending, { => case != "unsure" }, { at => std.sync.Mutex.with(marks) { mut m => m.push(at) }; if case == "early" { std.sys.Clock.sleep(std.time.millis(40)) }; case != "stopped" || at < 50 }) { _ => }?
                         if !sure { why = "not confirmed" }
-                    } catch { Broken { why: said } => why = said, std.sys.IoError { path, .. } => why = path, _ => why = "lost" }
+                    } catch { Broken { why: said } => why = said, std.sys.IoError { path, kind } => why = if path.is_empty() { "connection: ${kind.message()}" } else { path }, _ => why = "lost" }
                     why
                 }
                 let got: Option<Vec<str>> = try {
@@ -726,7 +726,7 @@ test "files go from one side to the other, and nothing stays when the person say
                 let sent = guest.join_ok()
                 let seen = std.sync.Mutex.with(marks) { mut m => m.clone() }
                 assert !good || (seen.count({ p => p == 100 }) == 2 && seen.len() > 6)
-                assert sent == end && got is .Some(_) == (good || case == "blocked")
+                assert "$case: $sent" == "$case: $end" && got is .Some(_) == (good || case == "blocked")
             }
             if good { assert std.sys.Fs.read("$to/ü.png")? == big && std.sys.Fs.read("$to/2 ü.png")?.is_empty() && std.sys.Fs.read_text("$to/trip/day 1/ü")? == "ab" && std.sys.Fs.read("$to/direct")? == big && std.sys.Fs.list("$to/trip")?.len() == 1 } else if case == "blocked" { assert std.sys.Fs.read("$to.part/direct")? == big && std.sys.Fs.exists("$to/own")? } else { assert (try std.sys.Fs.stat(to)).is_err() }
         }

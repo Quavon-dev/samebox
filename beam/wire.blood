@@ -14,21 +14,18 @@ pub fn ready(fd: std.os.Fd, what: std.sys.Interest, end: i64) needs { std.sys.Cl
     if std.sys.Poll.wait(mut p, mut events, .Some(left.to_u64()))? == 0 { fail std.tasks.Timeout {} }
 }
 
-pub fn gone(fd: std.os.Fd) -> bool needs { std.sys.Poll } { seen(fd) { e => e.hangup || e.error } }
+pub fn gone(fd: std.os.Fd) -> bool needs { std.sys.Poll } { seen(fd, .Readable) { e => e.hangup || e.error } }
 
-pub fn waiting(fd: std.os.Fd) -> bool needs { std.sys.Poll } { seen(fd) { e => e.readable } }
+pub fn waiting(fd: std.os.Fd) -> bool needs { std.sys.Poll } { seen(fd, .Readable) { e => e.readable } }
 
-pub fn free(fd: std.os.Fd) -> bool needs { std.sys.Clock, std.sys.Poll } {
-    let room: Option<()> = try ready(fd, std.sys.Interest.of(.Writable), std.sys.Clock.now().to_i64() + 1_000_000)
-    room is .Some(_)
-}
+pub fn free(fd: std.os.Fd) -> bool needs { std.sys.Poll } { seen(fd, .Writable) { e => e.writable } }
 
-priv fn seen(fd: std.os.Fd, which: std.sys.PollEvent -> bool) -> bool needs { std.sys.Poll } {
+priv fn seen(fd: std.os.Fd, what: std.sys.InterestFlag, which: std.sys.PollEvent -> bool) -> bool needs { std.sys.Poll } {
     let events: Vec<std.sys.PollEvent> = []
     let _: Option<()> = try {
         let p = std.sys.Poll.open()?
         defer { let _ = try std.sys.Poll.close(mut p) }
-        std.sys.Poll.register_fd(mut p, fd.borrow(), std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
+        std.sys.Poll.register_fd(mut p, fd.borrow(), std.sys.Token { raw: 0 }, std.sys.Interest.of(what))?
         let _ = std.sys.Poll.wait(mut p, mut events, .Some(0))?
     }
     events.any { e => which(e) }
@@ -41,10 +38,11 @@ pub fn more(fd: std.os.Fd, mut into: std.bytes.Bytes, most: u64, end: i64) -> u6
 
 pub fn send(fd: std.os.Fd, bytes: [u8], end: i64 = std.i64.MAX) needs { std.sys.Net, std.sys.Clock, std.sys.Poll } fails { std.sys.IoError, std.tasks.Timeout } {
     std.sys.Net.set_nonblocking(fd, true)?
-    let done: u64 = 0
+    let (done, stall) = (0u64, within(STALL))
     while done < bytes.len {
-        ready(fd, std.sys.Interest.of(.Writable), std.num.min(within(STALL), end))?
-        done += std.sys.Net.send_vectored2(fd, bytes[done..bytes.len], [])?
+        ready(fd, std.sys.Interest.of(.Writable), std.num.min(stall, end))?
+        done += std.sys.Net.send_vectored2(fd, bytes[done..bytes.len], []) catch { std.sys.IoError { kind: .WouldBlock, .. } => { std.sys.Clock.sleep(std.time.millis(10)); continue }, _ => ? }
+        stall = within(STALL)
     }
 }
 
@@ -65,5 +63,29 @@ test "a peer that says nothing is given up on" {
         std.sys.Net.shutdown_write(quiet)?
         std.sys.Clock.sleep(std.time.millis(50))
         assert gone(fd)
+    }
+}
+
+test "a peer that has finished talking still gets everything, or the sender stops in time" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let door = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move door)
+        let (piece, all) = (Vec.filled(500_000, 7u8), 20_000_000u64)
+        for reads in [true, false] {
+            let peer = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, std.sys.Net.local_port(door)?), .None)?
+            defer std.sys.Net.close_quiet(move peer)
+            let fd = std.sys.Net.accept(door)?
+            defer std.sys.Net.close_quiet(move fd)
+            std.sys.Net.shutdown_write(peer)?
+            scope {
+                let sending = fork { try { let end = within(if reads { 30 } else { 2 }); for _ in 0..40 { send(fd, piece, end)? }; "sent" } catch { std.tasks.Timeout { .. } => "late", std.sys.IoError { kind, .. } => "${kind.message()}" } }
+                let (full, soon) = (false, within(10))
+                while !full && std.sys.Clock.now().to_i64() < soon { std.sys.Clock.sleep(std.time.millis(10)); full = !free(fd) }
+                let got: u64 = 0
+                while reads && got < all { let b = std.bytes.Bytes.new(); let n = more(peer, mut b, 1_000_000, within(5)) ?? 0; if n == 0 { break }; got += n }
+                let how = sending.join_ok()
+                assert full && how == (if reads { "sent" } else { "late" }) && (!reads || got == all)
+            }
+        }
     }
 }
