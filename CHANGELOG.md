@@ -4,6 +4,8 @@
 
 - Sending to a device nearby says that the files went there only after that device has confirmed it. If it just ends the connection or does not confirm within about a minute, Samebox says that they probably arrived and asks you to check there. What a phone confirms is the end of the transfer, see [the help](docs/help.md#send-something-once). A window from before this version, still open after the update, shows such a transfer as arrived
 - A computer whose remembered address once belonged to another of your computers is called there again. Before, this stopped for as long as that other computer was connected
+- With three or more computers, a conflict that you had just solved could come back, for example when one of them was switched off meanwhile. Once all of them have this version, new conflicts normally stay solved. No file was lost by this
+- A saved old version could be missing if the same file was replaced twice, by solving a conflict or bringing back an old version, at exactly the same clock value. The clocks used here count in steps of a microsecond or less, so this is very unlikely; it was found in a simulation whose clock stands still
 
 ## 1.1.0
 

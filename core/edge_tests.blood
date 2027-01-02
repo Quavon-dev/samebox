@@ -132,6 +132,20 @@ test "a file edited here while it became a folder there keeps both" {
 
 priv fn hostile(path: str) -> samebox.state.Entry { samebox.state.Entry { path: path.clone(), clock: [], chunks: [], size: 0, deleted: false, exec: false, modified: 0 } }
 
+test "of two offers that differ only in their marks every computer takes the same one" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        for first in [true, false] {
+            let n = boot(["/a"])?
+            for conn in 2..4u64 {
+                on(mut n.engines[0], .Joined { conn, device: "$conn", name: "computer $conn" })?
+                on(mut n.engines[0], .Index { conn, entries: [samebox.state.Entry { clock: [samebox.state.Tick { device: samebox.state.COPY, count: 1 }], chunks: [samebox.store.hash("x")], size: 1, exec: (conn == 2) == first, ..hostile("copy") }] })?
+            }
+            let .Some(o) = best(mut n.engines[0], "copy") else { assert false; return }
+            assert o.entry.exec
+        }
+    }
+}
+
 test "an entry that leaves no room for this computer is refused" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed } {
         let n = pair("/a", "/b")?
@@ -264,7 +278,7 @@ test "a save between preparing and swapping wins over the incoming version" {
         let entry = samebox.state.Entry { clock, size: 8, chunks: [piece], ..old }
         for late in [true, false] {
             let dirs: Set<str> = Set.new()
-            let ready = samebox.store.prepare(f, Map.new(), entry, false, 0, mut dirs)?
+            let ready = samebox.store.prepare(mut f, Map.new(), entry, false, 0, mut dirs)?
             if late { put("/a", "n.txt", "saved just now")? }
             let placed = try { samebox.store.place(f, mut ready, mut dirs)?; true } catch { samebox.store.Busy {} => false, std.sys.IoError { .. } => false }
             assert placed != late
@@ -333,7 +347,7 @@ test "a file that cannot be replaced is saved in the history once, not at every 
         for _ in 0..5 {
             std.sys.Clock.sleep(std.time.seconds(1))
             let dirs: Set<str> = Set.new()
-            let _ = samebox.store.prepare(f, Map.new(), entry, false, 0, mut dirs)?
+            let _ = samebox.store.prepare(mut f, Map.new(), entry, false, 0, mut dirs)?
         }
         assert samebox.store.versions("/a")?.len() == 1
     }
@@ -546,10 +560,10 @@ test "an old version counts its days from when it was really replaced" {
         let old = samebox.store.entries(f)[0].clone()
         let entry = samebox.state.Entry { clock: samebox.state.bump(old.clock, "right"), size: 8, chunks: [piece], ..old }
         let dirs: Set<str> = Set.new()
-        let _ = samebox.store.prepare(f, Map.new(), entry, false, 0, mut dirs)?
+        let _ = samebox.store.prepare(mut f, Map.new(), entry, false, 0, mut dirs)?
         std.sys.Clock.sleep(std.time.seconds(1000))
         let before = std.sys.Clock.wall().ns
-        let _ = samebox.store.prepare(f, Map.new(), entry, false, 0, mut dirs)?
+        let _ = samebox.store.prepare(mut f, Map.new(), entry, false, 0, mut dirs)?
         let _ = samebox.store.prune("/a", before)?
         assert samebox.store.versions("/a")?.len() == 1
     }

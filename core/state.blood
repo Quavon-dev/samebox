@@ -6,6 +6,7 @@ pub const META: str = ".samebox"
 pub const MAX_NAME: u64 = 255
 pub const MAX_DATE: i64 = 4_611_686_018_427_387_904
 pub const AUTHORS: u64 = 64
+pub const COPY: str = "conflict"
 priv const MAX_RULES: u64 = 1000
 priv const MARK: str = " (conflict "
 
