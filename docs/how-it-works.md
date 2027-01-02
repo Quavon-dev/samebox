@@ -38,6 +38,8 @@ A computer that only looks says so when it connects. It gets the list of files a
 
 A folder that is turned off on a computer works the same way, over the connection that syncs the box anyway. The other computers send the names of all their files there, and Samebox keeps those of the folders that are off in a list of their own, only in memory and at most 100 MB for all boxes together. That list never mixes with the one for syncing: this computer does not count as having those files and never tells others about them. A copy asks for at most 4 MB before it waits for an answer, so syncing always gets its turn.
 
+The lists take memory. Measured on a Mac with 100,000 files while nothing happened: 175 MB on the computer that keeps them, and 95 MB on one where their folder is turned off.
+
 ## Sending once
 
 `samebox send` makes a code like the one for pairing, but stretches it into a different key, so it cannot open a box. The other computer finds the sender by that code and gets a list of names and sizes. It checks every name, collects the files in a hidden folder and compares each with its SHA-256 fingerprint. Only when all have arrived do they appear in the folder you chose. A name that is taken gets a number. After a broken connection the transfer carries on where it stopped.
