@@ -130,7 +130,7 @@ test "files that arrived are kept when their folder cannot get its final name" {
             let why = ""
             let to = put_away("$notes/n", staging, into) catch { samebox.parcel.Stop { why: said, .. } => { why = said; "" } }
             assert why.starts_with("the files arrived and are in $staging/in.part. The reason: ") == blocked && to.is_empty() == blocked
-            samebox.parcel.drop_note("$notes/n")
+            let _ = samebox.parcel.drop_note("$notes/n")
             assert std.sys.Fs.read_text(if blocked { "$staging/in.part/a" } else { "$into/a" })? == "a"
         }
     }
@@ -369,6 +369,26 @@ test "files that others could have changed stay where they are, and the window s
             assert std.sys.Fs.exists("$staging/in/a")?
         }
     }
+}
+
+test "a folder that something still holds open is removed a moment later" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let (staging, notes) = ("${t.path()}/.samebox-00.partial", "${t.path()}/notes")
+        samebox.parcel.open_staging(notes, "$notes/n", staging)?
+        for n in 0..3 { std.sys.Fs.write("${t.path()}/held-$n", [])? }
+        provide { Held() } { samebox.parcel.clear_away("$notes/n") }
+        assert !std.sys.Fs.exists(staging)? && std.sys.Fs.list(t.path())?.len() == 1 && std.sys.Fs.list(notes)?.is_empty()
+    }
+}
+
+layer Held(): std.sys.Fs needs { std.sys.Fs } {
+    fn remove_tree(path: str) fails { std.sys.IoError } {
+        for n in 0..3 { let hold = "${std.path.parent(path) ?? ""}/held-$n"; if std.sys.Fs.exists(hold)? { std.sys.Fs.remove(hold)?; fail std.sys.io(.Denied, path) } }
+        std.sys.Fs.remove_tree(path)?
+    }
+    ..
 }
 
 layer Shaky(code: i32): std.sys.Fs needs { std.sys.Fs } {

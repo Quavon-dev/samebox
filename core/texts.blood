@@ -55,7 +55,7 @@ pub fn view(t: Text, open: bool) -> samebox.control.Text {
 
 pub fn save(t: str, notes: str, into: str) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.os.Errno, samebox.parcel.Stop } {
     let (note, staging) = ("$notes/${std.enc.hex_str(std.sys.Random.bytes(16)?)}", samebox.parcel.hidden(into)?)
-    defer samebox.parcel.drop_note(note)
+    defer samebox.parcel.clear_away(note)
     samebox.parcel.open_staging(notes, note, staging)?
     let part = "$staging/text"
     let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(part), .CreateNew, 0o600)?

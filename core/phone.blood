@@ -118,9 +118,9 @@ priv fn dismiss(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>) needs {
     for v in gone { if !v.place.is_empty() { clear(w, v) } }
 }
 
-priv fn clear(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, v: samebox.world.Visit) needs { std.sys.Fs } {
+priv fn clear(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, v: samebox.world.Visit) needs { std.sys.Fs, std.sys.Clock } {
     let name = samebox.parcel.note_name(v.key, v.into)
-    samebox.parcel.drop_note("${w.with_mutex { mut x => x.facts.home.clone() }}/parcels/$name")
+    samebox.parcel.clear_away("${w.with_mutex { mut x => x.facts.home.clone() }}/parcels/$name")
     w.with_mutex { mut x => let _ = x.receiving.remove(name) }
 }
 
@@ -403,7 +403,7 @@ priv fn moved(mut x: samebox.world.World, id: u64) {
 }
 
 priv fn expect(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64, given: Vec<Given>)
-    needs { std.sys.Fs, std.sys.Random } fails { samebox.parcel.Stop, std.sys.IoError, std.os.Errno, Ended } {
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { samebox.parcel.Stop, std.sys.IoError, std.os.Errno, Ended } {
     let v = seen(w, id)?
     if v.sending { fail Ended { why: LOST } }
     if given.len() > FILES { fail Ended { why: "That is more than $FILES files. Reload this page and choose fewer." } }
@@ -478,8 +478,8 @@ priv fn finish(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64)
         w.with_mutex { mut x => alter(mut x, id) { mut v => v.place = "" }; let _ = x.receiving.remove(name) }
         fail err
     } }
-    let _ = samebox.parcel.update(w, id) { mut t => t.state = "done"; t.moved = t.bytes; t.path = to.clone() }
     clear(w, v)
+    let _ = samebox.parcel.update(w, id) { mut t => t.state = "done"; t.moved = t.bytes; t.path = to.clone() }
 }
 
 priv fn wanted(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64, body: [u8]) -> (u64, u64, str, samebox.parcel.Item) fails { Ended } {
