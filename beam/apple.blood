@@ -341,6 +341,7 @@ test "files go from one side to the other, and nothing stays when the person say
                     done is .Some(_)
                 }
                 let got: Option<Vec<str>> = try {
+                    samebeam.wire.ready(door, std.sys.Interest.of(.Readable), samebeam.wire.within(10))?
                     let fd = std.sys.Net.accept(door)?
                     defer std.sys.Net.close_quiet(move fd)
                     receive(fd, "You", to, { who, what, _ => yes && who == "Me" && what == "3 files and folders" }) { _ => }?
@@ -407,6 +408,7 @@ test "only what the person accepted is stored, whole and marked, and nothing tha
             scope {
                 let other = fork { let _: Option<()> = try guest(port, files, parts, waits) }
                 got = try {
+                    samebeam.wire.ready(door, std.sys.Interest.of(.Readable), samebeam.wire.within(10))?
                     let fd = std.sys.Net.accept(door)?
                     defer std.sys.Net.close_quiet(move fd)
                     receive(fd, "You", to, { _, _, _ => true }) { _ => std.sync.Mutex.with(marks) { mut m => m += 1 } }?

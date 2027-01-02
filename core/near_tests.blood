@@ -182,7 +182,7 @@ priv fn live(base: str) -> Live needs { std.sys.Net, std.sys.Poll, std.sys.Fs, s
     if std.sys.Fs.exists("$base/words")? { items = [samebeam.quick.Item { path: "$base/words", name: "secret", size: std.sys.Fs.read("$base/words")?.len(), text: true }] }
     let (cancelled, told) = (true, "")
     scope {
-        let host = fork { let _: Option<()> = try { let fd = std.sys.Net.accept(door)?; defer std.sys.Net.close_quiet(move fd); take(w, fd, into, 1, "1") } }
+        let host = fork { let _: Option<()> = try { samebeam.wire.ready(door, std.sys.Interest.of(.Readable), samebeam.wire.within(10))?; let fd = std.sys.Net.accept(door)?; defer std.sys.Net.close_quiet(move fd); take(w, fd, into, 1, "1") } }
         try {
             let fd = std.sys.Net.connect(to, .None)?
             defer std.sys.Net.close_quiet(move fd)
@@ -234,11 +234,12 @@ test "what a device nearby did not confirm is not called sent" {
             defer std.sync.Channel.release(move gifts)
             scope {
                 let host = fork { let _: Option<()> = try {
+                    samebeam.wire.ready(door, std.sys.Interest.of(.Readable), samebeam.wire.within(10))?
                     let fd = std.sys.Net.accept(door)?
                     defer std.sys.Net.close_quiet(move fd)
                     let _ = samebeam.quick.receive(fd, "$base/b", { _, _, _, _ => true }, { part => if part == 100 { let _ = w.with_mutex({ mut y => samebox.parcel.cancel(mut y, 1) }); if !confirmed { samebeam.mdns.cut(fd) } }; true }) { _ => }?
                 } }
-                let user = fork { while !(w.with_mutex { mut y => if y.transfers.lookup(1) is .Some(t) { t.state == "comparing" } else { true } }) { std.sys.Clock.sleep(std.time.millis(20)) }; let _ = samebox.parcel.update(w, 1) { mut t => t.state = "moving" } }
+                let user = fork { while !(w.with_mutex { mut y => if y.transfers.lookup(1) is .Some(t) { t.state == "comparing" || t.over() } else { true } }) { std.sys.Clock.sleep(std.time.millis(20)) }; let _ = samebox.parcel.update(w, 1) { mut t => t.state = "moving" } }
                 let _ = gifts.send(Gift { id: 1, to: "s", items })
                 gifts.close()
                 give(w, gifts)
