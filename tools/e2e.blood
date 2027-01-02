@@ -94,7 +94,8 @@ priv fn play(a: samebox.tools.rig.Computer, b: samebox.tools.rig.Computer, c: sa
     check(both.contains("plan from a") && both.contains("plan from b"), "a version got lost: ${both[0]} / ${both[1]}")?
     let _ = c.say(["resolve", "Box", copies[0].clone(), "keep"])?
     settled("resolved", all)?
-    check(text(a.file("plan.txt")) == both[1] && !std.sys.Fs.exists(a.file(copies[0]))?, "the kept copy did not take the place of the original")?
+    let (now, back) = (text(a.file("plan.txt")), std.sys.Fs.exists(a.file(copies[0]))?)
+    check(now == both[1] && !back, "the kept copy did not take the place of the original: $now instead of ${both[1]}, the copy is still there: $back")?
 
     say("ignored files stay at home")
     write(a.file(".sameboxignore"), "build/\n*.log\n")?
