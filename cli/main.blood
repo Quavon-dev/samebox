@@ -33,6 +33,7 @@ priv const USAGE: str = "samebox keeps your folders the same on all your compute
 
   samebox folders BOX               which folders are on this computer
   samebox folders BOX NAME on|off   keep a folder on the other computers only
+                                    (look and fetch also work for folders that are off)
 
   samebox pause [BOX]               stop syncing for now
   samebox resume [BOX]
@@ -132,6 +133,19 @@ priv fn into_box(home: str, name: str) -> samebox.control.Looked needs { std.sys
     looked(home, name)? ?? { fail Wrong { why: "you do not look into a box called $name; start with: samebox look new" } }
 }
 
+priv fn open_box(home: str, name: str) -> samebox.control.Looked needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError, Wrong } {
+    let synced = called(home, name)?
+    if looked(home, name)? is .Some(b) { apart(b, name, synced)?; return b }
+    let b = pick(home, name) catch { Wrong { why } => if synced { fail Wrong { why } } else { return into_box(home, name)? }, _ => ? }
+    samebox.control.Looked { id: b.id, name: b.name }
+}
+
+priv fn called(home: str, name: str) -> bool needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError, Wrong } { boxes(home)?.any { b => std.text.ascii_lower_str(b.name) == std.text.ascii_lower_str(name) } }
+
+priv fn apart(l: samebox.control.Looked, name: str, synced: bool) fails { Wrong } {
+    if synced && l.id != name { fail Wrong { why: "a box here and one you only look into are both called $name; use the folder path or ${l.id} instead" } }
+}
+
 priv fn bare(path: str) -> str { if path.ends_with("/") { path[0..path.len() - 1].clone() } else { path.clone() } }
 
 priv fn look(home: str, b: samebox.control.Looked, folder: str, search: str, now: i64) needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, Wrong } {
@@ -152,7 +166,7 @@ priv fn look(home: str, b: samebox.control.Looked, folder: str, search: str, now
     }
     if from == 0 { say(if search.is_empty() { "nothing here" } else { "nothing found" }) }
     if page.more { say("! there can be more matches than these; type more of the name to find them") }
-    if page.crowded { say("! this box has more files than samebox can list; some are missing here") }
+    if page.crowded { say("! samebox cannot list all files of this box; some are missing here") }
     if !page.ready { say("! the list is still arriving; look again in a moment") }
     say("on ${std.text.join(page.hosts, ", ")}")
 }
@@ -414,13 +428,13 @@ priv fn obey(home: str, args: Vec<str>)
             let finding = args.len() > 2 && args[2] == "--find"
             need(args, if finding { 3 } else { 1 }, if finding { 20 } else { 2 })?
             if finding && rest(args, 3).trim().is_empty() { fail Wrong { why: "say what to look for" } }
-            look(home, into_box(home, args[1])?, if args.len() == 3 { bare(args[2]) } else { "" }, if finding { rest(args, 3) } else { "" }, now)?
+            look(home, open_box(home, args[1])?, if args.len() == 3 { bare(args[2]) } else { "" }, if finding { rest(args, 3) } else { "" }, now)?
         }
         "fetch" => {
             need(args, 2, 3)?
             let into = if args.len() > 3 { full(args[3])? } else { "${samebox.config.user_home()}/Downloads" }
             warn(home, into)?
-            accompany(home, ask(home, "fetch", into_box(home, args[1])?.id, bare(args[2]), into)?.transfers[0].id)?
+            accompany(home, ask(home, "fetch", open_box(home, args[1])?.id, bare(args[2]), into)?.transfers[0].id)?
         }
         "send" => {
             need(args, 1, 1000)?
@@ -550,6 +564,7 @@ priv fn obey(home: str, args: Vec<str>)
             if args.len() == 2 {
                 if b.parts.is_empty() { say("no folders in ${b.name}") }
                 for p in b.parts { say("  ${if p.here { "=" } else { "·" }} ${p.name}  ${if p.here { size(p.bytes) } else { "not on this computer" }}") }
+                if b.parts.any({ p => !p.here }) { say("look into those that are not here with: samebox look \"${b.name}\"") }
                 return
             }
             need(args, 3, 3)?
@@ -569,7 +584,7 @@ priv fn obey(home: str, args: Vec<str>)
         "forget" => {
             need(args, 1, 1)?
             if looked(home, args[1])? is .Some(l) {
-                if l.id != args[1] && boxes(home)?.any({ b => std.text.ascii_lower_str(b.name) == std.text.ascii_lower_str(args[1]) }) { fail Wrong { why: "a box here and one you only look into are both called ${args[1]}; use the folder path or ${l.id} instead" } }
+                apart(l, args[1], called(home, args[1])?)?
                 let _ = ask(home, "unlook", l.id, "", "")?; say("you no longer look into ${l.name}")
                 return
             }

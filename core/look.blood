@@ -154,6 +154,8 @@ pub fn Catalog.new() -> Catalog { Catalog {} }
 @derive(std.Json)
 pub struct Row { pub name: str, pub path: str, pub folder: bool, pub size: u64, pub modified: i64 }
 
+pub fn load(c: Catalog) -> u64 { c.load }
+
 priv fn put(mut c: Catalog, path: str, copies: Vec<Copy>) {
     c.stamp += 1
     for o in c.files.lookup(path) ?? [] { c.load -= samebox.state.weight(o.entry) }

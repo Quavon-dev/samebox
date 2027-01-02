@@ -16,7 +16,7 @@ fn draw(m: Model, mut v: ui.View<Msg>) {
                     let bar = v.style(ui.Style { bg: .Some(l.line), corners: .Sharp })
                     v.rect("edge", ui.Box { w: .Fixed(1.0), h: .Fill, style: bar })
                     if m.page == .Look {
-                        if m.looked() is .Some(b) { look_page(m, b, l, v.vp().w - SIDE_W - 1.0 - EDGE * 2.0, mut v) }
+                        look_page(m, l, v.vp().w - SIDE_W - 1.0 - EDGE * 2.0, mut v)
                         return
                     }
                     v.scroll("${m.box}${match m.page { .Box | .Look => "", .Send => "send", .Computer => "computer" }}", ui.Box { h: .Fill }) { mut v =>
@@ -152,7 +152,7 @@ priv fn sidebar(m: Model, l: Look, mut v: ui.View<Msg>) {
                 for b in m.status.boxes {
                     let state = if m.status.paused { "paused" } else { b.state.clone() }
                     let ink = match state { "same" => l.same, "syncing" | "error" => l.warn, _ => l.soft }
-                    side_row(mut v, l, b.id, state, ink, b.name, m.page == .Box && b.id == m.box, .Select { box: b.id.clone() })
+                    side_row(mut v, l, b.id, state, ink, b.name, (m.page == .Box || m.page == .Look) && b.id == m.box, .Select { box: b.id.clone() })
                 }
                 for b in m.status.looks { side_row(mut v, l, b.id, "look", l.soft, b.name, m.page == .Look && b.id == m.box, .Select { box: b.id.clone() }) }
             }
@@ -204,23 +204,32 @@ priv fn crumb(mut v: ui.View<Msg>, l: Look, key: str, words: str, move msg: Msg)
     v.button_box(key, words, .Hug, .Fixed(24.0), st, move msg)
 }
 
-priv fn look_page(m: Model, b: samebox.control.Looked, l: Look, room: f32, mut v: ui.View<Msg>) {
+priv fn look_page(m: Model, l: Look, room: f32, mut v: ui.View<Msg>) {
+    let (synced, off) = (m.index() is .Some(_), m.off() ?? "")
+    let title = if m.index() is .Some(i) { m.status.boxes[i].name.clone() } else if m.looked() is .Some(b) { b.name.clone() } else { return }
     v.col("look", ui.Box { h: .Fill }) { mut v =>
         v.col("page", ui.Box { pad: ui.Insets { left: EDGE, top: 34.0, right: EDGE } }) { mut v =>
             v.row("head", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
                 v.col("names", ui.Box { gap: 1.0 }) { mut v =>
                     let f = font(25.0, DISPLAY)
-                    text(mut v, "name", fit(mut v, b.name, f, room - 310.0), f, l.ink)
+                    text(mut v, "name", fit(mut v, title, f, room - 310.0), f, l.ink)
                     v.describe_heading()
-                    text(mut v, "what", "Nothing is kept here.", font(12.5, ui.FACE_REGULAR), l.soft)
+                    let small = font(12.5, ui.FACE_REGULAR)
+                    let what = if !synced { "Nothing is kept here." } else if m.folder.is_empty() { "Folders that are off here" } else { "$off is off here" }
+                    text(mut v, "what", fit(mut v, what, small, room - 310.0), small, l.soft)
                 }
-                button(mut v, l, "stop", "Stop looking", .Quiet, .Hug, .Open { sheet: .Forget })
-                button(mut v, l, "stay", "Sync this box here…", .Plain, .Hug, .Open { sheet: .Stay })
+                if synced {
+                    button(mut v, l, "back", "Back", .Quiet, .Hug, .Select { box: m.box.clone() })
+                    if !m.folder.is_empty() { button(mut v, l, "keep", "Keep on this computer", .Plain, .Hug, .Here { name: off.clone(), on: true }) }
+                } else {
+                    button(mut v, l, "stop", "Stop looking", .Quiet, .Hug, .Open { sheet: .Forget })
+                    button(mut v, l, "stay", "Sync this box here…", .Plain, .Hug, .Open { sheet: .Stay })
+                }
             }
-            v.row("search", ui.Box { pad: ui.Insets { top: 22.0, bottom: 10.0 } }) { mut v => field(mut v, l, "field", if m.folder.is_empty() { "Search this box" } else { "Search in ${leaf(m.folder)}" }, m.form.search, .Fill, .Search, .None) }
+            v.row("search", ui.Box { pad: ui.Insets { top: 22.0, bottom: 10.0 } }) { mut v => field(mut v, l, "field", if m.folder.is_empty() { if synced { "Search the folders that are off" } else { "Search this box" } } else { "Search in ${leaf(m.folder)}" }, m.form.search, .Fill, .Search, .None) }
             if !m.folder.is_empty() {
                 v.row("crumbs", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets { bottom: 8.0 } }) { mut v =>
-                    crumb(mut v, l, "top", "All files", .Enter { folder: "" })
+                    crumb(mut v, l, "top", if synced { "Folders that are off" } else { "All files" }, .Enter { folder: "" })
                     let above = folder(m.folder)
                     if !above.is_empty() {
                         text(mut v, "then", "/", font(13.0, ui.FACE_REGULAR), l.faint)
@@ -231,6 +240,8 @@ priv fn look_page(m: Model, b: samebox.control.Looked, l: Look, room: f32, mut v
                     text(mut v, "here", fit(mut v, leaf(m.folder), f, room * 0.4), f, l.ink)
                 }
             }
+            let note = m.note(full_path(m.form.into, m.home))
+            if !note.is_empty() { v.row("note", ui.Box { pad: ui.Insets { bottom: 8.0 } }) { mut v => wide_text(mut v, "text", note, font(12.0, ui.FACE_REGULAR), l.ink) } }
             rule(mut v, l, "line")
             let moving = m.transfers.filter { t => t.look && !t.over() }
             for i in 0..std.num.min<u64>(moving.len(), 3) { transfer_row(m, moving[i], l, room, mut v) }
@@ -261,7 +272,7 @@ priv fn shelf(m: Model, l: Look, room: f32, mut v: ui.View<Msg>) {
     }
     v.col("end", ui.Box { gap: 4.0, pad: ui.Insets { top: 14.0 } }) { mut v =>
         if p.more { wide_text(mut v, "most", "There can be more matches than these. Type more of the name to find them.", font(12.5, ui.FACE_REGULAR), l.soft) }
-        if p.crowded { wide_text(mut v, "crowded", "This box has more files than Samebox can list. Some are missing here.", font(12.5, ui.FACE_REGULAR), l.warn) }
+        if p.crowded { wide_text(mut v, "crowded", "Samebox cannot list all files of this box. Some are missing here.", font(12.5, ui.FACE_REGULAR), l.warn) }
         if !p.ready && !p.rows.is_empty() { wide_text(mut v, "arriving", "The list is still arriving.", font(12.5, ui.FACE_REGULAR), l.soft) }
         wide_text(mut v, "hosts", "From ${std.text.join(p.hosts, ", ")}. Computers that are off are not included.", font(12.5, ui.FACE_REGULAR), l.soft)
     }
@@ -579,6 +590,7 @@ priv fn settings(m: Model, b: samebox.control.Box, l: Look, mut v: ui.View<Msg>)
                     text(mut v, "name", fit(mut v, p.name, f, 210.0), f, if p.here { l.ink } else { l.soft })
                     v.space()
                     text(mut v, "size", if p.here { size(p.bytes) } else { "not on this computer" }, font(12.0, ui.FACE_REGULAR), l.soft)
+                    if !p.here { button(mut v, l, "inside", "Look inside", .Quiet, .Hug, .Inside { folder: p.name.clone() }); v.describe_label("Look inside ${p.name}") }
                     switch(mut v, l, "switch", "Keep ${p.name} on this computer", p.here, .Here { name: p.name.clone(), on: !p.here })
                 }
             }

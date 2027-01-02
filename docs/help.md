@@ -93,6 +93,15 @@ samebox folders Work Videos off
 
 From then on this computer neither gets nor sends changes in that folder. What is already there stays on the disk; delete it if you need the space, the other computers keep theirs. Switch the folder on again and the missing files come back. Files that are different by then are kept in both versions, and a file still on this disk comes back even if it was deleted elsewhere. To start fresh, delete the folder here before you switch it on.
 
+You can still get single files out of a folder that is off. Choose *Look inside* next to it in Settings. It works like [looking into a box](#look-into-a-box-without-copying-it): walk through the folders, search, open a file or save a copy. That does not switch the folder on, and changes to a copy do not go back into the box. An opened copy is deleted after a day, or when you forget the box or give it a new key. In a terminal:
+
+```sh
+samebox look Work Videos                 # what is in it
+samebox fetch Work "Videos/film.mov"     # a copy, into Downloads
+```
+
+You see what the connected computers have. While such a copy arrives, syncing goes on; both share the connection, and a speed limit for this box on the sending computer covers both. A copy saved inside the same box is synced like any other file, and Samebox refuses to save one where the folder that is off would be.
+
 ## Look into a box without copying it
 
 On a computer that is short of space, you can look into a box and get single files out of it. On a computer that has the box, make a code as for joining. In the window, choose *Join a box*, type the code and choose *Just look*. You can then walk through the folders, search, open a file or save a copy of a file or folder. *Open* shows a read-only copy that is deleted after a day or when you stop looking. To change a file, save a copy somewhere else first. Only that copy is deleted: what you save next to it, or a copy you change or rename, stays; files that could be programs can only be saved. In a terminal:

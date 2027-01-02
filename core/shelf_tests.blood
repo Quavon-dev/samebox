@@ -578,3 +578,159 @@ test "the pieces of the next small files are asked for along" {
     let huge = samebox.look.Copy { entry: samebox.state.Entry { chunks: ["$n" for n in 0..40], size: 40 * samebox.state.CHUNK * 16384, ..entry("huge", "", false) }, hosts: [1] }
     assert ahead([huge], 0, 0).len() == BULK / samebox.state.MAX_CHUNK
 }
+
+priv fn synced(skip: Vec<str>) -> samebox.world.World {
+    let x = world("/h")
+    let b = samebox.config.Saved { skip: skip.clone(), ..x.config.looks[0].clone() }
+    x.config.looks = []
+    samebox.world.put(mut x, b)
+    samebox.world.change(mut x, "box") { mut l => l.running = true; l.ready = true }
+    x
+}
+
+priv fn connect(mut x: samebox.world.World, device: str, looks: bool = false) -> u64 {
+    let conn = samebox.world.meet(mut x, samebox.world.Link {
+        box: "box", device: device.clone(), name: device.clone(), address: "10.0.0.2:1", instance: device.clone(), ours: false, closing: false, ready: true, left_files: 0, left_bytes: 0, owed: 0, asked: Set.new(), queued: 0, out: [], looks,
+    }) ?? 0
+    samebox.world.acquaint(mut x, "box", samebox.config.Known { device: device.clone(), name: device.clone(), address: "10.0.0.2:1", seen: 9 })
+    conn
+}
+
+priv fn edited(path: str, text: str, count: u64) -> samebox.state.Entry { samebox.state.Entry { clock: [samebox.state.Tick { device: "one", count }], ..entry(path, text, false) } }
+
+test "a synced box keeps a list only of folders that are off, and nobody counts as looking" {
+    let none = synced([])
+    let _ = connect(mut none, "bbbbbbbbbbbbbbbb")
+    assert none.guests.is_empty() && none.views.is_empty()
+    let x = synced(["Videos"])
+    let one = connect(mut x, "bbbbbbbbbbbbbbbb")
+    let _ = connect(mut x, "dddddddddddddddd", true)
+    x.live.insert("box", samebox.world.Live { inbox: [], ..x.live.lookup("box") ?? samebox.world.Live.new() })
+    let w = std.sync.Shared.new_mutex<samebox.world.World>(move x)
+    defer std.sync.Shared.release_mutex(move w)
+    overhear(w, one, [entry("Videos/a.mov", "a", false), entry("Videos 2/c.mov", "c", false), entry("note.txt", "n", false)])
+    w.with_mutex { mut y =>
+        assert y.guests.len() == 1 && y.guests.contains(one)
+        let (all, b) = (listing(mut y), samebox.world.view(y, y.config.boxes[0], 9))
+        assert all.rows.map({ r => r.path.clone() }) == ["Videos"] && all.hosts == ["bbbbbbbbbbbbbbbb"]
+        assert b.state == "same" && b.left_files == 0 && b.files == 0 && b.lookers == ["dddddddddddddddd"] && b.computers.len() == 2
+        assert y.live.get_view("box") is .Some(l) && l.inbox.is_empty()
+        expire(mut y, 1_000_000_000_000_000)
+        assert y.views.contains("box")
+        samebox.world.leave(mut y, one)
+        assert y.guests.is_empty() && y.views.is_empty()
+    }
+}
+
+test "the newest version of a file in a folder that is off is shown, and only its computers are asked" {
+    let x = synced(["v"])
+    let (one, two) = (connect(mut x, "bbbbbbbbbbbbbbbb"), connect(mut x, "cccccccccccccccc"))
+    let w = std.sync.Shared.new_mutex<samebox.world.World>(move x)
+    defer std.sync.Shared.release_mutex(move w)
+    overhear(w, one, [edited("v/a", "old", 1)])
+    overhear(w, two, [edited("v/a", "newer", 2)])
+    w.with_mutex { mut y =>
+        let .Some(v) = y.views.get_view("box") else { assert false; return }
+        let all = samebox.look.below(v.catalog, "v")
+        assert all.len() == 1 && all[0].hosts == [two] && all[0].entry.size == 5
+    }
+}
+
+test "a folder that is turned on while its list arrives does not stay in the list" {
+    let x = synced(["v", "w"])
+    let one = connect(mut x, "bbbbbbbbbbbbbbbb")
+    let w = std.sync.Shared.new_mutex<samebox.world.World>(move x)
+    defer std.sync.Shared.release_mutex(move w)
+    overhear(w, one, [entry("v/a", "a", false), entry("w/b", "b", false)])
+    w.with_mutex { mut y => samebox.world.put(mut y, samebox.config.Saved { skip: ["w"], ..y.config.boxes[0].clone() }); assert y.views.is_empty() && !keep_list(mut y, one, [entry("v/c", "c", false)]) }
+    overhear(w, one, [entry("v/c", "c", false)])
+    w.with_mutex { mut y =>
+        assert y.views.is_empty() && y.guests.is_empty()
+        let again = connect(mut y, "bbbbbbbbbbbbbbbb")
+        assert y.guests.keys() == [again]
+        samebox.world.leave(mut y, one)
+        assert y.guests.keys() == [again] && y.views.contains("box")
+    }
+}
+
+test "all boxes share one limit for the lists of folders that are off" {
+    let x = synced(["v"])
+    samebox.world.put(mut x, samebox.config.Saved { id: "two", ..x.config.boxes[0].clone() })
+    samebox.world.change(mut x, "two") { mut l => l.running = true }
+    let one = connect(mut x, "bbbbbbbbbbbbbbbb")
+    let other = samebox.world.meet(mut x, samebox.world.Link { box: "two", ..x.links.lookup(one) ?? samebox.world.Link { box: "", device: "", name: "", address: "", instance: "", ours: false, closing: false, ready: false, left_files: 0, left_bytes: 0, owed: 0, asked: Set.new(), queued: 0, out: [] } }) ?? 0
+    let weight = samebox.state.weight(entry("v/a", "a", false))
+    assert keep_list(mut x, one, [entry("v/a", "a", false)], weight * 2) && keep_list(mut x, other, [entry("v/b", "b", false), entry("v/c", "c", false)], weight * 2)
+    let (first, second) = (begin(mut x, "box", "v", "", 0, 9).0, begin(mut x, "two", "v", "", 0, 9).0)
+    assert !first.crowded && second.crowded
+    assert spare(x, "two", weight * 2) == weight && ASIDE == 100_000_000
+}
+
+test "a paused box says so, and a fetch ends when its folder is turned on" {
+    provide { std.sys.Host, std.sys.FsSys, samebeam.radio.Radio, std.tasks.PoolTasks } {
+        let base = std.r#test.TempDir.with_prefix("samebox")?
+        defer std.r#test.TempDir.close_quiet(move base)
+        let into = std.r#test.TempDir.path(base).clone()
+        let x = synced(["v"])
+        x.facts.home = into.clone()
+        let one = connect(mut x, "bbbbbbbbbbbbbbbb")
+        assert keep_list(mut x, one, [entry("v/a", "hello", false)])
+        finished(mut x, one, 1)
+        samebox.parcel.list(mut x, samebox.control.Transfer { id: 7, sending: false, state: "waiting", name: "a" })
+        let w = std.sync.Shared.new_mutex<samebox.world.World>(move x)
+        defer std.sync.Shared.release_mutex(move w)
+        scope {
+            let busy = fork { fetch(w, Order { id: 7, box: "box", path: "v/a", into: into.clone() }) }
+            for _ in 0..400 { if (w.with_mutex { mut y => if y.guests.get_view(one) is .Some(g) { !g.due.is_empty() } else { false } }) { break }; let _ = try std.tasks.sleep(std.time.millis(5)) }
+            w.with_mutex { mut y => samebox.world.put(mut y, samebox.config.Saved { skip: [], ..y.config.boxes[0].clone() }) }
+            busy.join_ok()
+        }
+        w.with_mutex { mut y =>
+            assert y.transfers.lookup(7) is .Some(t) && t.state == "failed" && t.why == "this folder is kept on this computer now"
+            samebox.world.put(mut y, samebox.config.Saved { skip: ["v"], paused: true, ..y.config.boxes[0].clone() })
+            samebox.shelf.join(mut y, 50, y.links.lookup(one) ?? samebox.world.Link {
+                box: "box", device: "bbbbbbbbbbbbbbbb", name: "b", address: "", instance: "b", ours: false, closing: true, ready: true, left_files: 0, left_bytes: 0, owed: 0, asked: Set.new(), queued: 0, out: [],
+            })
+            assert keep_list(mut y, 50, [entry("v/a", "hello", false)])
+            let p = begin(mut y, "box", "", "", 0, 9).0
+            assert p.why == PAUSED && p.ready && p.hosts.is_empty() && p.rows.is_empty()
+        }
+        assert std.sys.Fs.list("$into/parcels")?.is_empty() && !std.sys.Fs.exists("$into/a")?
+    }
+}
+
+test "a copy is refused when its destination is turned off on the way" {
+    provide { std.sys.Host, std.sys.FsSys, samebeam.radio.Radio, std.tasks.PoolTasks } {
+        let base = std.r#test.TempDir.with_prefix("samebox")?
+        defer std.r#test.TempDir.close_quiet(move base)
+        let home = std.r#test.TempDir.path(base).clone()
+        std.sys.Fs.make_dir_all("$home/box/photos")?
+        let x = synced(["v"])
+        x.facts.home = home.clone()
+        samebox.world.put(mut x, samebox.config.Saved { path: "$home/box", ..x.config.boxes[0].clone() })
+        let one = connect(mut x, "bbbbbbbbbbbbbbbb")
+        assert keep_list(mut x, one, [entry("v/a", "hello", false)])
+        finished(mut x, one, 1)
+        samebox.parcel.list(mut x, samebox.control.Transfer { id: 7, sending: false, state: "waiting", name: "a" })
+        let w = std.sync.Shared.new_mutex<samebox.world.World>(move x)
+        defer std.sync.Shared.release_mutex(move w)
+        scope {
+            let busy = fork { fetch(w, Order { id: 7, box: "box", path: "v/a", into: "$home/box/photos" }) }
+            for _ in 0..400 { if (w.with_mutex { mut y => if y.guests.get_view(one) is .Some(g) { !g.due.is_empty() } else { false } }) { break }; let _ = try std.tasks.sleep(std.time.millis(5)) }
+            w.with_mutex { mut y =>
+                y.config.boxes[0].skip = ["v", "photos"]
+                answer(mut y, one, samebox.store.hash("hello"), std.bytes.of_str("hello"))
+            }
+            busy.join_ok()
+        }
+        w.with_mutex { mut y => assert y.transfers.lookup(7) is .Some(t) && t.state == "failed" && t.why == OFF }
+        assert std.sys.Fs.list("$home/box/photos")?.is_empty()
+    }
+}
+
+test "a fetch beside syncing asks for little ahead" {
+    let all: Vec<samebox.look.Copy> = [samebox.look.Copy { entry: samebox.state.Entry { chunks: [samebox.store.hash("$n") for n in 0..90], size: 90 * samebox.state.CHUNK, ..entry("v/a", "", false) }, hosts: [1] }]
+    assert ahead(all, 0, 0, SHARE).len() == SHARE / samebox.state.CHUNK && ahead(all, 0, 0).len() == BATCH
+    let huge = samebox.look.Copy { entry: samebox.state.Entry { chunks: [samebox.store.hash("$n") for n in 0..9], size: 20000 * samebox.state.CHUNK, ..entry("v/b", "", false) }, hosts: [1] }
+    assert ahead([huge], 0, 0, SHARE).len() == 1
+}

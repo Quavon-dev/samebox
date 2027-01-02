@@ -1,9 +1,9 @@
 namespace samebox.app
 
-const SHOTS: [str; 27] = [
+const SHOTS: [str; 28] = [
     "first", "same", "syncing", "history", "conflict", "pair", "settings", "paused", "error"
     "alone", "many", "create", "join", "linked", "stop", "key", "computer", "lost", "loading", "send", "offer", "phone", "incoming"
-    "look", "search", "nobody", "peek"
+    "look", "search", "nobody", "inside", "peek"
 ]
 
 priv const NOW: i64 = 1_800_000_000
@@ -149,6 +149,14 @@ fn sample(name: str) -> Model {
             })
             if name == "search" { m.form.search = "a"; m.transfers = [samebox.control.Transfer { id: 3, sending: false, state: "moving", name: "Summer", with: "Studio", files: 210, bytes: 3_200_000_000, moved: 1_310_000_000, look: true }] }
             if name == "nobody" { m.folder = ""; m.shelf = .Some(samebox.control.Page {}) }
+        }
+        "inside" => {
+            m.status.boxes[0].parts = [samebox.control.Part { name: "Videos", bytes: 0, here: false }]
+            m.page = .Look
+            m.folder = "Videos/2026"
+            m.form.into = "/home/sample/Work"; m.status.notes.insert("/home/sample/Work", "Work is synced; files saved there go to the other computers too.")
+            m.status.boxes[0].path = "/home/sample/Work"
+            m.shelf = .Some(samebox.control.Page { rows: [samebox.look.Row { name: "Summer", path: "Videos/2026/Summer", folder: true, size: 3_200_000_000, modified: 0 }, sample_row("Beach.mov", 410_000_000)], total: 2, hosts: ["Studio"], ready: true })
         }
         "peek" => {
             m.sheet = .Join

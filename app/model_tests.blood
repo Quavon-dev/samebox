@@ -591,3 +591,22 @@ test "stopping to look goes back to what is left" {
     receive(mut alone, .Status, r)
     assert alone.page == .Look && alone.box == "archive"
 }
+
+test "a folder that is off can be looked into from the box, and turning it on ends that" {
+    let m = ready(["work"])
+    let r = status(["work"])
+    r.boxes[0].parts = [samebox.control.Part { name: "Photos", bytes: 5, here: false }, samebox.control.Part { name: "Notes", bytes: 5, here: true }]
+    receive(mut m, .Status, r.clone())
+    assert m.off() == .Some("Photos")
+    update(mut m, .Inside { folder: "Photos" })
+    assert m.page == .Look && m.box == "work" && asked(m).contains("files work Photos 0 ")
+    receive(mut m, .Status, r.clone())
+    assert m.page == .Look && m.folder == "Photos"
+    update(mut m, .Enter { folder: "Photos/2026" })
+    assert m.off() == .Some("Photos")
+    update(mut m, .Fetch { path: "Photos/2026/a.pdf", open: false })
+    assert asked(m).contains("fetch work Photos/2026/a.pdf ${home()}/Downloads")
+    r.boxes[0].parts[0].here = true
+    receive(mut m, .Status, r.clone())
+    assert m.page == .Box && m.box == "work" && m.off() is .None
+}

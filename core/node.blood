@@ -151,8 +151,21 @@ fn entries_of(message: Vec<u8>) -> Vec<samebox.state.Entry> fails { samebox.sess
     entries
 }
 
-priv fn wanted(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, conn: u64, piece: str) fails { samebox.session.Refused } {
-    if !(w.with_mutex { mut x => let known = false; samebox.world.alter(mut x, conn) { mut l => known = l.asked.remove(piece) }; known }) { fail bad() }
+priv fn claim(mut x: samebox.world.World, conn: u64, pieces: Vec<str>) -> Vec<str> {
+    let fresh: Vec<str> = []
+    samebox.world.alter(mut x, conn) { mut l => for p in pieces { let _ = l.asked.insert(p.clone()); if !l.peeked.contains(p) { fresh.push(p.clone()) } } }
+    fresh
+}
+
+priv fn wanted(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, conn: u64, piece: str, bytes: [u8]) -> bool fails { samebox.session.Refused } {
+    let (syncing, looking) = w.with_mutex { mut x =>
+        let (syncing, looking) = (false, false)
+        samebox.world.alter(mut x, conn) { mut l => syncing = l.asked.remove(piece); looking = l.peeked.remove(piece) }
+        if looking { samebox.shelf.answer(mut x, conn, piece, bytes) } else if syncing { samebox.shelf.alter(mut x, conn) { mut g => g.answers += 1 } }
+        (syncing, looking)
+    }
+    if !syncing && !looking { fail bad() }
+    syncing
 }
 
 priv fn take_turn(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: str) -> bool needs { std.tasks.Tasks } {
@@ -178,9 +191,11 @@ priv fn listen_on(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: s
         match message[0] {
             'K' => {}
             'I' => {
-                tell(w, id, .Index { conn, entries: entries_of(message)? })
+                let entries = entries_of(message)?
+                samebox.shelf.overhear(w, conn, entries)
+                tell(w, id, .Index { conn, entries })
             }
-            'D' => w.with_mutex { mut x => samebox.world.alter(mut x, conn) { mut l => l.ready = true } },
+            'D' => { let now = std.sys.Clock.now(); w.with_mutex { mut x => samebox.world.alter(mut x, conn) { mut l => l.ready = true }; samebox.shelf.finished(mut x, conn, now) } }
             'L' => {
                 let load = try { std.json.decode<Load>(text_of(message, 'L')?)? } catch { std.json.Bad { .. } => fail bad(), _ => ? }
                 w.with_mutex { mut x => samebox.world.alter(mut x, conn) { mut l => l.left_files = load.files; l.left_bytes = load.bytes } }
@@ -200,12 +215,12 @@ priv fn listen_on(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: s
                 if greedy { fail bad() }
                 tell(w, id, .Want { conn, pieces })
             }
-            'N' => for piece in hashes(text_of(message, 'N')?)? { wanted(w, conn, piece)?; tell(w, id, .Missing { conn, piece: piece.clone() }) },
+            'N' => for piece in hashes(text_of(message, 'N')?)? { if wanted(w, conn, piece, [])? { tell(w, id, .Missing { conn, piece: piece.clone() }) } },
             'C' => {
                 if message.len() > samebox.state.MAX_CHUNK + 1 { fail bad() }
                 let bytes = message.view_of()[1..message.len()]
                 let piece = samebox.store.hash(bytes)
-                wanted(w, conn, piece)?
+                if !wanted(w, conn, piece, bytes)? { continue }
                 w.with_mutex { mut x => samebox.world.change(mut x, id) { mut l => l.moved += message.len() } }
                 let kept = try { let _ = samebox.store.put_chunk(root, bytes)?; true } catch {
                     std.sys.IoError { path, kind } => {
@@ -243,6 +258,14 @@ priv fn speak(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std.o
     }
 }
 
+priv fn seek(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std.os.Fd, mut lane: samebox.session.Lane, conn: u64) -> bool
+    needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout, samebox.session.Refused } {
+    let pieces = w.with_mutex { mut x => samebox.shelf.ask(mut x, conn) }
+    if pieces.is_empty() { return false }
+    samebox.session.send(fd, mut lane, 'W', std.text.join(pieces, " "), 0)?
+    true
+}
+
 priv fn talk(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std.os.Fd, mut lane: samebox.session.Lane, conn: u64, id: str, root: str)
     needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
     fails { std.sys.IoError, std.tasks.Timeout, samebox.session.Refused, std.tasks.Cancelled } {
@@ -263,6 +286,10 @@ priv fn talk(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std.os
             (open, limit, jobs)
         }
         if !open { return }
+        if seek(w, fd, mut lane, conn)? {
+            last = std.sys.Clock.now()
+            worked = last
+        }
         for job in jobs {
             if !is_open(w, conn) { return }
             match job {
@@ -273,12 +300,13 @@ priv fn talk(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std.os
                 .Done => samebox.session.send(fd, mut lane, 'D', "", 0)?,
                 .Left { files, bytes } => samebox.session.send(fd, mut lane, 'L', std.json.encode(Load { files, bytes }), 0)?,
                 .Want { pieces } => {
-                    w.with_mutex { mut x => samebox.world.alter(mut x, conn) { mut l => for p in pieces { let _ = l.asked.insert(p.clone()) } } }
-                    samebox.session.send(fd, mut lane, 'W', std.text.join(pieces, " "), 0)?
+                    let fresh = w.with_mutex { mut x => claim(mut x, conn, pieces) }
+                    if !fresh.is_empty() { samebox.session.send(fd, mut lane, 'W', std.text.join(fresh, " "), 0)? }
                 }
                 .Give { pieces } => for g in pieces {
                     w.with_mutex { mut x => samebox.world.alter(mut x, conn) { mut l => l.owed = l.owed.saturating_sub(1) } }
                     if !is_open(w, conn) { return }
+                    let _ = seek(w, fd, mut lane, conn)?
                     let bytes: Option<Vec<u8>> = try samebox.store.read_chunk(root, g.places, g.piece)
                     let .Some(body) = bytes else { samebox.session.send(fd, mut lane, 'N', g.piece, 0)?; continue }
                     samebox.session.send(fd, mut lane, 'C', body, if limit == 0 { 0 } else { std.num.max(limit, LEAST_LIMIT) })?
