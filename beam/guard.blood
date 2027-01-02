@@ -6,19 +6,22 @@ priv const FORGET: i64 = 600
 priv const SEATS: u64 = 4
 priv const EACH: u64 = 2
 priv const SHY: i64 = 300
-priv const GRUDGE: i64 = 600
+priv const PAUSE: i64 = 120
 priv const MINUTE: i64 = 60
 priv const HOUR: i64 = 3600
 priv const TRIES: u64 = 24
 priv const HOURLY: u64 = 150
-priv const NOES: u64 = 20
+priv const SHARE: u64 = 12
+priv const NOES: u64 = 10
 priv const CALLERS: u64 = 64
 
 pub struct Guard { pub tries: u64 = 0, pub last: i64 = 0, pub next: i64 = 0 }
 
 pub struct Shy { pub refused: i64, pub quiet: i64 }
 
-pub struct Crowd { pub guests: Vec<str> = [], pub guards: Map<str, Guard> = Map.new(), pub tries: Vec<i64> = [], pub noes: Vec<i64> = [], pub shy: Map<str, Shy> = Map.new(), pub quiet: i64 = 0 }
+pub struct Try { pub from: str, pub at: i64 }
+
+pub struct Crowd { pub guests: Vec<str> = [], pub guards: Map<str, Guard> = Map.new(), pub tries: Vec<Try> = [], pub noes: Vec<i64> = [], pub shy: Map<str, Shy> = Map.new(), pub quiet: i64 = 0 }
 
 pub fn enter(mut g: Guard, now: i64) -> bool {
     if now < g.next { return false }
@@ -32,8 +35,8 @@ pub fn asked(mut g: Guard) { if g.tries > 0 { g.tries -= 1 } }
 
 pub fn admit(mut c: Crowd, from: str, now: i64) -> bool {
     if c.guests.len() >= SEATS || c.guests.count({ g => g == from }) >= EACH { return false }
-    c.tries.retain { at => at > now - HOUR }
-    if c.tries.len() >= HOURLY || c.tries.count({ at => at > now - MINUTE }) >= TRIES { return false }
+    c.tries.retain { t => t.at > now - HOUR }
+    if c.tries.len() >= HOURLY || c.tries.count({ t => t.at > now - MINUTE }) >= TRIES || c.tries.count({ t => t.from == from }) >= SHARE { return false }
     if c.guards.len() >= CALLERS && !c.guards.contains(from) {
         let oldest = from.clone()
         let at = std.i64.MAX
@@ -43,28 +46,29 @@ pub fn admit(mut c: Crowd, from: str, now: i64) -> bool {
     let g = c.guards.lookup(from) ?? Guard {}
     let good = enter(mut g, now)
     c.guards.insert(from.clone(), g)
-    if good { c.tries.push(now); c.guests.push(from.clone()) }
+    if good { c.tries.push(Try { from: from.clone(), at: now }); c.guests.push(from.clone()) }
     good
 }
 
 pub fn left(mut c: Crowd, from: str) { for i in 0..c.guests.len() { if c.guests[i] == from { let _ = c.guests.try_remove(i); return } } }
 
 pub fn may_ask(mut c: Crowd, from: str, now: i64) -> bool {
-    if c.quiet > now || (if c.shy.lookup(from) is .Some(it) { it.quiet > now } else { false }) { return false }
-    let _ = try c.tries.pop()
+    let worn = c.noes.len() > NOES && c.noes[c.noes.len() - 1] > now - SHY
+    if c.quiet > now || (if c.shy.lookup(from) is .Some(it) { it.quiet > now || (worn && it.refused > 1) } else { false }) { return false }
+    for i in 0..c.tries.len() { let last = c.tries.len() - 1 - i; if c.tries[last].from == from { let _ = c.tries.try_remove(last); break } }
     if c.guards.lookup(from) is .Some(g) { asked(mut g); c.guards.insert(from.clone(), g) }
     true
 }
 
 pub fn answered(mut c: Crowd, from: str, yes: bool, now: i64) {
-    c.shy.retain { _, it => it.quiet + GRUDGE > now }
+    c.shy.retain { _, it => it.quiet + HOUR > now }
     if yes { let _ = c.shy.remove(from); c.quiet = 0; return }
     let refused = std.num.min((c.shy.lookup(from) ?? Shy { refused: 0, quiet: 0 }).refused + 1, 10)
     c.shy.insert(from.clone(), Shy { refused, quiet: now + std.num.min(SHY, 5 * refused * refused) })
     c.noes.retain { at => at > now - HOUR }
     c.noes.push(now)
-    let others = if c.noes.len() > NOES { 10 } else { std.num.min(c.shy.len().to_i64() - 1, 10) }
-    c.quiet = now + std.num.min(SHY, 5 * others * others)
+    let others = c.shy.len().to_i64() - 1
+    c.quiet = now + std.num.min(PAUSE, 5 * others * others)
 }
 
 test "nobody can try connections until the four digits fit" {
@@ -94,8 +98,8 @@ test "one device that keeps trying does not shut out the others" {
     assert c.quiet == 19000 && c.shy.len() == 1
     answered(mut c, "1", true, 19001)
     assert c.shy.is_empty() && may_ask(mut c, "1", 19001)
-    for who in 0..25 { c.shy = Map.new(); answered(mut c, "$who", false, 30000) }
-    assert c.quiet == 30000 + SHY
+    for who in 0..25i64 { answered(mut c, "$who", false, 30000 + who * 140) }
+    assert c.quiet == 30000 + 24 * 140 + 120
 }
 
 test "one device cannot take every seat" {
@@ -104,4 +108,65 @@ test "one device cannot take every seat" {
     assert admit(mut c, "2", 1000) && admit(mut c, "3", 1000) && !admit(mut c, "4", 1000)
     left(mut c, "1")
     assert admit(mut c, "4", 1000)
+}
+
+priv fn welcome(c: Crowd, now: i64) -> bool { let peek = c.clone(); admit(mut peek, "new", now) && may_ask(mut peek, "new", now) }
+
+@derive(Copy, Eq) priv enum Plan { Silent, Both, Asks, Saves }
+
+priv fn siege(callers: u64, plan: Plan, answer: i64) -> (i64, u64, u64) {
+    let c = Crowd {}
+    let (open, silent): (Vec<(str, i64)>, Vec<i64>) = ([], [])
+    let (asking, until, questions, shut, longest, most) = ("", 0i64, 0u64, 0i64, 0i64, 0u64)
+    for now in 10_000..17_200i64 {
+        for o in open { if o.1 <= now { left(mut c, o.0) } }
+        open.retain { o => o.1 > now }
+        silent.retain { at => at > now - HOUR }
+        if until == now { answered(mut c, asking, false, now); left(mut c, asking) }
+        for n in 0..callers {
+            let who = "${(n + now.to_u64()) % callers}"
+            if plan == .Asks || plan == .Saves { let peek = c.clone(); if (until > now || !may_ask(mut peek, who, now)) && !(plan == .Saves && until <= now && welcome(c, now)) { continue } }
+            while admit(mut c, who, now) {
+                if plan != .Silent && until <= now && may_ask(mut c, who, now) { asking = who.clone(); until = now + answer; questions += 1; if plan != .Both { break } } else { silent.push(now); open.push((who.clone(), now + 23)) }
+            }
+        }
+        most = std.num.max(most, silent.len())
+        shut = if until <= now && welcome(c, now) { 0 } else { shut + 1 }
+        longest = std.num.max(longest, shut)
+    }
+    (longest, most, questions)
+}
+
+test "a few devices that never stop do not keep a new sender out" {
+    for (callers, limit) in [(1u64, 60i64), (2, 720), (3, 960), (5, 1800), (8, 3300)] { for plan in [Plan.Silent, .Both, .Asks, .Saves] {
+        let (longest, most, questions) = siege(callers, plan, 50)
+        assert longest < limit && most <= callers * SHARE && questions < 42
+    } }
+}
+
+test "many devices together get no more than 150 silent tries an hour" {
+    for callers in [13u64, 40, 90] { for plan in [Plan.Silent, .Both, .Saves] { assert siege(callers, plan, 5).1 <= 150 } }
+}
+
+test "the share of one device comes back after an hour, not by others coming or asking" {
+    let c = Crowd {}
+    let got: u64 = 0
+    for now in 1000..2500i64 { if admit(mut c, "1", now) { got += 1; left(mut c, "1") } }
+    assert got == SHARE
+    for n in 0..70i64 { assert admit(mut c, "a$n", 2500 + n * 10) && may_ask(mut c, "a$n", 2500 + n * 10); left(mut c, "a$n") }
+    assert !c.guards.contains("1") && c.tries.len() == SHARE && !admit(mut c, "1", 3300)
+    assert admit(mut c, "1", 1000 + HOUR)
+}
+
+test "a question gives back the try of the one who asks" {
+    let c = Crowd {}
+    assert admit(mut c, "1", 1000) && admit(mut c, "2", 1001) && may_ask(mut c, "1", 1002)
+    assert c.tries.len() == 1 && c.tries[0].from == "2"
+}
+
+test "someone who was declined once can ask again while others never stop" {
+    let c = Crowd {}
+    answered(mut c, "me", false, 1000)
+    for n in 0..30i64 { answered(mut c, "${n % 2}", false, 1000 + n * 20) }
+    assert c.quiet == 1600 && may_ask(mut c, "me", 1600) && !may_ask(mut c, "0", 1879)
 }
