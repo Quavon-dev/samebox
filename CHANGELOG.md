@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- With three or more computers, a conflict that you had just solved could come back, for example when one of them was switched off meanwhile. Once all of them have this version, new conflicts stay solved, unless Samebox is stopped in the moment it makes the copy. No file was lost by this
+
 ## 1.1.0
 
 - Get text from a phone: the page behind "From a phone" has a box for it, and text that an Android phone shares with Quick Share is now shown as text instead of arriving as `Text.txt`. You can copy it, save it or open a web address. Texts are not saved unless you do it; only an empty or very long one from Quick Share, or more than 20 at once, arrives as a file. In a terminal: `samebox phone --text` and `samebox texts`

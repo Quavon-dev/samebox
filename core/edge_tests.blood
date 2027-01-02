@@ -264,7 +264,7 @@ test "a save between preparing and swapping wins over the incoming version" {
         let entry = samebox.state.Entry { clock, size: 8, chunks: [piece], ..old }
         for late in [true, false] {
             let dirs: Set<str> = Set.new()
-            let ready = samebox.store.prepare(f, Map.new(), entry, false, 0, mut dirs)?
+            let ready = samebox.store.prepare(mut f, Map.new(), entry, false, 0, mut dirs)?
             if late { put("/a", "n.txt", "saved just now")? }
             let placed = try { samebox.store.place(f, mut ready, mut dirs)?; true } catch { samebox.store.Busy {} => false, std.sys.IoError { .. } => false }
             assert placed != late
@@ -333,7 +333,7 @@ test "a file that cannot be replaced is saved in the history once, not at every 
         for _ in 0..5 {
             std.sys.Clock.sleep(std.time.seconds(1))
             let dirs: Set<str> = Set.new()
-            let _ = samebox.store.prepare(f, Map.new(), entry, false, 0, mut dirs)?
+            let _ = samebox.store.prepare(mut f, Map.new(), entry, false, 0, mut dirs)?
         }
         assert samebox.store.versions("/a")?.len() == 1
     }
@@ -546,10 +546,10 @@ test "an old version counts its days from when it was really replaced" {
         let old = samebox.store.entries(f)[0].clone()
         let entry = samebox.state.Entry { clock: samebox.state.bump(old.clock, "right"), size: 8, chunks: [piece], ..old }
         let dirs: Set<str> = Set.new()
-        let _ = samebox.store.prepare(f, Map.new(), entry, false, 0, mut dirs)?
+        let _ = samebox.store.prepare(mut f, Map.new(), entry, false, 0, mut dirs)?
         std.sys.Clock.sleep(std.time.seconds(1000))
         let before = std.sys.Clock.wall().ns
-        let _ = samebox.store.prepare(f, Map.new(), entry, false, 0, mut dirs)?
+        let _ = samebox.store.prepare(mut f, Map.new(), entry, false, 0, mut dirs)?
         let _ = samebox.store.prune("/a", before)?
         assert samebox.store.versions("/a")?.len() == 1
     }

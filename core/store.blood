@@ -40,6 +40,7 @@ pub struct Folder {
     pub new_rules: bool,
     priv notes: Map<str, str>,
     pub conflicts: Set<str>,
+    pub made: Map<str, str>,
     priv changed: Vec<str>,
     pub edited: Vec<str>,
     priv known: Set<str>,
@@ -191,7 +192,7 @@ pub fn open(root: str, device: str, seen_at: str = "") -> Folder needs { std.sys
     let path = meta(root, "index")
     let folder = Folder {
         root: root.clone(), device: device.clone(), files: Map.new(), again: Set.new(), rules: samebox.state.rules(""), skip: [], new_rules: false, notes: Map.new(),
-        conflicts: Set.new(), changed: [], edited: [], known: Set.new(), turn: 0, journal_at: 0, index_size: 0, broken: true, weight: 0,
+        conflicts: Set.new(), made: Map.new(), changed: [], edited: [], known: Set.new(), turn: 0, journal_at: 0, index_size: 0, broken: true, weight: 0,
         refused: Set.new(), unreadable: Set.new(), blocked: [], seen: Seen {}, restored: false, seen_at: seen_at.clone(),
     }
     if !(lstat(path)? is .None) {
@@ -293,6 +294,7 @@ pub fn leave_out(mut f: Folder, skip: Vec<str>) needs { std.sys.Fs } fails { std
         let _ = f.conflicts.remove(path)
     }
     f.changed.retain { path => !samebox.state.under(skip, path) }
+    for path in f.made.keys() { if samebox.state.under(skip, path) { let _ = f.made.remove(path) } }
     for dir in f.known.items() { if samebox.state.under(skip, dir) { let _ = f.known.remove(dir) } }
     if !gone.is_empty() { save(mut f)? }
 }
@@ -451,9 +453,10 @@ pub fn scan(mut f: Folder, asked: Scope) -> Vec<str> needs { std.sys.Fs, std.sys
             }
             let dir = parent(full)
             while unsaved.insert(dir.clone()) && dir != f.root { dir = parent(dir) }
-            entry.clock = samebox.state.bump(entry.clock, f.device)
+            entry.clock = samebox.state.bump(entry.clock, if f.made.lookup(path) is .Some(tag) && tag == tag_of(entry) { samebox.state.COPY } else { f.device })
             f.edited.push(path.clone())
         }
+        let _ = f.made.remove(path)
         remember(mut f, move entry, snap.stat.modified.ns, snap.stat.inode, secluded(snap.stat))
     }
     let gone: Vec<str> = []
@@ -488,6 +491,7 @@ pub fn scan(mut f: Folder, asked: Scope) -> Vec<str> needs { std.sys.Fs, std.sys
     }
     sync_dirs(mut unsaved)?
     for dir in f.known.items() { if !found.scoped.contains(dir) && vanished("$dir/x", false, found) { let _ = f.known.remove(dir) } }
+    for path in f.made.keys() { if !(found.blocked.any { b => path.starts_with(b) }) && vanished(path, false, found) { let _ = f.made.remove(path) } }
     f.blocked.retain { b => !found.scoped.contains(b[0..b.len() - 1]) }
     for b in found.blocked { f.blocked.push(b.clone()) }
     if scope.deep.contains("") { f.notes = Map.new() }
@@ -658,7 +662,7 @@ pub fn adopt(mut f: Folder, remote: samebox.state.Entry) {
 
 priv fn tag_of(entry: samebox.state.Entry) -> str { hash(std.text.join(entry.chunks, ""))[0..12].clone() }
 
-pub fn prepare(f: Folder, have: Map<str, Vec<Place>>, remote: samebox.state.Entry, rescue: bool, slot: u64, mut dirs: Set<str>) -> Ready
+pub fn prepare(mut f: Folder, have: Map<str, Vec<Place>>, remote: samebox.state.Entry, rescue: bool, slot: u64, mut dirs: Set<str>) -> Ready
     needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, Busy } {
     let full = "${f.root}/${remote.path}"
     let known = f.files.lookup(remote.path)
@@ -674,9 +678,11 @@ pub fn prepare(f: Folder, have: Map<str, Vec<Place>>, remote: samebox.state.Entr
     if current is .Some(t) && !t.entry.folder {
         let tag = tag_of(t.entry)
         if rescue {
-            let copy = "${f.root}/${samebox.state.conflict_path(remote.path, tag)}"
+            let name = samebox.state.conflict_path(remote.path, tag)
+            let copy = "${f.root}/$name"
             if lstat(copy)? is .None {
                 std.sys.Fs.rename(stage(f, have, t.entry, there, "conflict-$slot")?, copy)?
+                f.made.insert(name, tag.clone())
                 let _ = dirs.insert(parent(copy))
             }
         }
@@ -734,15 +740,16 @@ pub fn record(mut f: Folder, r: Ready) {
     remember(mut f, samebox.state.Entry { clock: r.clock.clone(), exec: r.exec, ..r.remote.clone() }, r.modified, r.inode, r.private)
 }
 
-pub fn make_room(f: Folder, path: str, leaving: Set<str>) -> bool needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, Busy } {
+pub fn make_room(mut f: Folder, path: str, leaving: Set<str>) -> bool needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, Busy } {
     for i in 0..path.len() {
         if path.byte(i) != '/' { continue }
         let .Some(t) = f.files.lookup(path[0..i]) else { continue }
         if t.entry.deleted || t.entry.folder || leaving.contains(t.entry.path) { continue }
         let full = "${f.root}/${t.entry.path}"
-        let copy = "${f.root}/${samebox.state.conflict_path(t.entry.path, tag_of(t.entry))}"
+        let name = samebox.state.conflict_path(t.entry.path, tag_of(t.entry))
+        let copy = "${f.root}/$name"
         check(f, t)?
-        if lstat(copy)? is .None { std.sys.Fs.rename(full, copy)? } else {
+        if lstat(copy)? is .None { std.sys.Fs.rename(full, copy)?; f.made.insert(name, tag_of(t.entry)) } else {
             keep(f.root, t.entry.path, tag_of(t.entry))?
             std.sys.Fs.remove(full)?
         }

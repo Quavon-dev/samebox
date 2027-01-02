@@ -240,11 +240,157 @@ test "restore and resolve reach the other computer" {
         put("/b", "n.txt", "right")?
         let _ = settle(mut n)?
         let copy = n.engines[0].folder.conflicts.items()[0].clone()
-        on(mut n.engines[0], .Resolve { ticket: 8, path: copy, keep: true })?
+        on(mut n.engines[0], .Resolve { ticket: 8, path: copy.clone(), keep: true })?
         let _ = settle(mut n)?
         assert agree(n.roots)? && visible("/a")?.len() == 1 && n.engines[1].folder.conflicts.is_empty()
         let kept = all_texts(["/a", "/b"])?
         assert kept.contains("left") && kept.contains("right")
+    }
+}
+
+priv fn argue(mut n: Lan, old: bool, theirs: str = "plan.txt", ours: str = "plan.txt") -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    put(n.roots[0], "plan.txt", "base")?
+    let _ = settle(mut n)?
+    cut(mut n, 0, 1)?
+    cut(mut n, 0, 2)?
+    put(n.roots[0], theirs, "plan from a")?
+    put(n.roots[1], ours, "plan from b")?
+    let moved: u64 = 0
+    for i in 0..3 { on(mut n.engines[i], .Changed { scope: samebox.store.Scope.all() })? }
+    for _ in 0..40 { if !turn(mut n, mut moved)? { break } }
+    cut(mut n, 1, 2)?
+    plug(mut n, 0, 1)?
+    plug(mut n, 0, 2)?
+    for _ in 0..20 {
+        let _ = turn(mut n, mut moved)?
+        if old { n.engines[1].folder.made = Map.new() }
+        if n.engines[1].folder.conflicts.len() == 1 && n.engines[2].folder.conflicts.len() == 1 { break }
+    }
+    cut(mut n, 0, 1)?
+    cut(mut n, 0, 2)?
+    assert n.engines[1].folder.conflicts.len() == 1
+    n.engines[2].folder.conflicts.items()[0].clone()
+}
+
+priv fn known(n: Lan, at: u64, path: str) -> samebox.state.Entry { if n.engines[at].folder.files.get_view(path) is .Some(t) { t.entry.clone() } else { samebox.state.Entry { path: "", clock: [], chunks: [], size: 0, deleted: true, exec: false, modified: 0 } } }
+
+test "a solved conflict does not come back from a computer that was away" {
+    for (keep, old) in [(true, false), (false, false), (true, true), (false, true)] {
+        provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+            let n = boot(["/a", "/b", "/c"])?
+            for again in [false, true] {
+                let copy = argue(mut n, old)?
+                assert (samebox.state.order(known(n, 1, copy).clock, known(n, 2, copy).clock) is .Same) == !old && visible("/b")?.len() == 2
+                on(mut n.engines[2], .Resolve { ticket: 8, path: copy.clone(), keep })?
+                let _ = settle(mut n)?
+                assert agree(n.roots)? && text_at("/a/plan.txt")? == (if keep { "plan from b" } else { "plan from a" })
+                assert visible("/a")?.len() == (if old { 2 } else { 1 })
+                let kept = all_texts(["/c"])?
+                assert kept.contains("plan from a") && kept.contains("plan from b")
+                if old { break }
+            }
+            if old { continue }
+            let copy = argue(mut n, false)?
+            let _ = settle(mut n)?
+            assert agree(n.roots)? && text_at("/a/$copy")? == "plan from b"
+        }
+    }
+}
+
+test "a solved conflict between a file and a folder does not come back either" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let n = boot(["/a", "/b", "/c"])?
+        let copy = argue(mut n, false, "spot/in.txt", "spot")?
+        assert !n.engines[1].folder.conflicts.is_empty() && !n.engines[2].folder.conflicts.is_empty()
+        on(mut n.engines[2], .Resolve { ticket: 8, path: copy.clone(), keep: false })?
+        let _ = settle(mut n)?
+        assert agree(n.roots)? && visible("/b")?.len() == 2 && text_at("/b/spot/in.txt")? == "plan from a"
+    }
+}
+
+layer Shut(): std.sys.Fs needs { std.sys.Fs } {
+    fn list(dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError } { if dir.ends_with("/d") { fail std.sys.io(.Denied, dir) }; std.sys.Fs.list(dir)? }
+    ..
+}
+
+test "a copy that Samebox made is forgotten when it goes before it was noted" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let n = boot(["/a"])?
+        let both: Vec<str> = ["x (conflict 0123456789ab).txt", "d/y (conflict 0123456789ab).txt"]
+        put("/a", "d/a.txt", "a")?
+        for path in both { n.engines[0].folder.made.insert(path.clone(), "0123456789ab") }
+        provide { Shut() } { on(mut n.engines[0], .Changed { scope: samebox.store.Scope.all() })? }
+        assert n.engines[0].folder.made.keys() == [both[1].clone()]
+        on(mut n.engines[0], .Changed { scope: samebox.store.Scope.all() })?
+        assert n.engines[0].folder.made.is_empty()
+        for path in both { n.engines[0].folder.made.insert(path.clone(), "0123456789ab") }
+        samebox.store.leave_out(mut n.engines[0].folder, ["d"])?
+        assert n.engines[0].folder.made.keys() == [both[0].clone()]
+    }
+}
+
+test "a copy that was changed is stronger than solving the conflict elsewhere" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let n = boot(["/a", "/b", "/c"])?
+        let copy = argue(mut n, false)?
+        n.engines[1].folder.made.insert(copy.clone(), samebox.store.hash(samebox.store.hash("plan from b"))[0..12].clone())
+        put("/b", copy, "more work")?
+        on(mut n.engines[2], .Resolve { ticket: 8, path: copy.clone(), keep: false })?
+        let _ = settle(mut n)?
+        assert agree(n.roots)? && text_at("/a/$copy")? == "more work" && samebox.state.count_of(known(n, 1, copy).clock, samebox.state.COPY) == 1
+    }
+}
+
+test "a copy that came from elsewhere is not taken for our own" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let n = boot(["/a", "/b", "/c"])?
+        let copy = argue(mut n, false)?
+        on(mut n.engines[2], .Resolve { ticket: 8, path: copy.clone(), keep: false })?
+        let _ = settle(mut n)?
+        put("/d", copy, "plan from b")?
+        n.engines.push(Engine.new(samebox.store.open("/d", "dev9")?)?)
+        n.roots.push("/d")
+        let _ = settle(mut n)?
+        assert agree(n.roots)? && text_at("/a/$copy")? == "plan from b"
+    }
+}
+
+test "the same copy with other marks still ends the same everywhere" {
+    if samebox.config.windows() { return }
+    provide { std.sys.Host } {
+        for (exec, private, mode) in [(true, false, 0o755u32), (false, true, 0o600), (true, true, 0o700)] {
+            for at in [1u64, 2] {
+                let t = std.r#test.TempDir.new()?
+                defer std.r#test.TempDir.close_quiet(move t)
+                let n = boot(["${t.path()}/a", "${t.path()}/b", "${t.path()}/c"])?
+                let copy = argue(mut n, false)?
+                let full = "${n.roots[at]}/$copy"
+                std.sys.Fs.remove(full)?
+                let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(full), .CreateNew, mode)?
+                { defer std.sys.Fs.close_quiet(move fd); let _ = std.sys.Fs.write_at(fd, 0, std.bytes.of_str("plan from b"))? }
+                let (st, was) = (std.sys.Fs.lstat(full)?, known(n, at, copy))
+                samebox.store.remember(mut n.engines[at].folder, samebox.state.Entry { exec, private, ..was }, st.modified.ns, st.inode, private)
+                let _ = samebox.store.commit(mut n.engines[at].folder)?
+                let _ = settle(mut n)?
+                let first = known(n, 0, copy)
+                assert agree(n.roots)? && first.exec == exec && (exec || first.private)
+                for i in 1..3 { let e = known(n, i, copy); assert e.clock == first.clock && e.exec == exec && e.private == first.private }
+            }
+        }
+    }
+}
+
+test "a copy with too many names is named like any other file" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let n = boot(["/a", "/b", "/c"])?
+        let copy = argue(mut n, false)?
+        on(mut n.engines[2], .Resolve { ticket: 8, path: copy.clone(), keep: false })?
+        let _ = settle(mut n)?
+        let .Some(t) = n.engines[2].folder.files.lookup(copy) else { assert false; return }
+        samebox.store.remember(mut n.engines[2].folder, samebox.state.Entry { clock: [samebox.state.Tick { device: "old$i", count: 1 } for i in 0..samebox.state.AUTHORS], ..t.entry }, t.modified, t.inode, t.private)
+        let _ = samebox.store.commit(mut n.engines[2].folder)?
+        let _ = argue(mut n, false)?
+        assert worn(known(n, 2, copy)) && (n.engines[2].problems.lookup(copy) ?? "") == WORN
     }
 }
 
@@ -488,9 +634,10 @@ priv fn stormy(roots: Vec<str>, mut choices: Vec<Choice>, loose: bool, mut t: st
         choices[at] = next
     }
     for _ in 0..1 + t.pick(12) {
-        match t.pick(5) {
+        match t.pick(6) {
             0 | 1 | 2 => plug(mut n, t.pick(3), t.pick(3))?,
             3 => cut(mut n, t.pick(3), t.pick(3))?,
+            4 => { let at = t.pick(3); for copy in n.engines[at].folder.conflicts.items() { on(mut n.engines[at], .Resolve { ticket: 1, path: copy.clone(), keep: t.pick(2) == 1 })? } }
             _ => {}
         }
         let _ = turn(mut n, mut moved)?

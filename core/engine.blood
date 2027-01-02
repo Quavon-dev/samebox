@@ -340,7 +340,7 @@ priv fn failed(mut e: Engine, path: str, at: str, kind: std.sys.IoKind, now: u64
     if kind is .NotDir {
         let leaving: Set<str> = Set.new()
         for p in e.going { let _ = leaving.insert(p.clone()) }
-        let moved = try { samebox.store.make_room(e.folder, path, leaving)? } catch { _ => false }
+        let moved = try { samebox.store.make_room(mut e.folder, path, leaving)? } catch { _ => false }
         if moved { let _ = e.folder.again.insert(""); let _ = e.later.remove(path) }
     }
     if samebox.store.no_space(kind) {
@@ -366,7 +366,7 @@ priv fn apply(mut e: Engine, offers: Vec<Offer>, now: u64) needs { std.sys.Fs, s
             offer(mut e, r.path, [])
             continue
         }
-        try { ready.push((offers[i].clone(), samebox.store.prepare(e.folder, e.have, r, step_for(e, r) is .Rescue, i, mut dirs)?)) } catch {
+        try { ready.push((offers[i].clone(), samebox.store.prepare(mut e.folder, e.have, r, step_for(e, r) is .Rescue, i, mut dirs)?)) } catch {
             samebox.store.Busy {} => { busy(mut e, r.path, now); stale = true }
             std.sys.IoError { path, kind } => failed(mut e, r.path, path, kind, now),
         }
