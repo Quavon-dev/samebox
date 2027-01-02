@@ -132,6 +132,20 @@ test "a file edited here while it became a folder there keeps both" {
 
 priv fn hostile(path: str) -> samebox.state.Entry { samebox.state.Entry { path: path.clone(), clock: [], chunks: [], size: 0, deleted: false, exec: false, modified: 0 } }
 
+test "of two offers that differ only in their marks every computer takes the same one" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        for first in [true, false] {
+            let n = boot(["/a"])?
+            for conn in 2..4u64 {
+                on(mut n.engines[0], .Joined { conn, device: "$conn", name: "computer $conn" })?
+                on(mut n.engines[0], .Index { conn, entries: [samebox.state.Entry { clock: [samebox.state.Tick { device: samebox.state.COPY, count: 1 }], chunks: [samebox.store.hash("x")], size: 1, exec: (conn == 2) == first, ..hostile("copy") }] })?
+            }
+            let .Some(o) = best(mut n.engines[0], "copy") else { assert false; return }
+            assert o.entry.exec
+        }
+    }
+}
+
 test "an entry that leaves no room for this computer is refused" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed } {
         let n = pair("/a", "/b")?

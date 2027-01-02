@@ -317,7 +317,7 @@ priv fn best(mut e: Engine, path: str) -> Option<Offer> {
         kept.push(o.clone())
         let better = if out is .Some(b) {
             let relation = samebox.state.order(o.entry.clock, b.entry.clock)
-            relation is .Newer || (relation is .Split && samebox.state.wins(o.entry, b.entry))
+            relation is .Newer || (relation is .Same | .Split && samebox.state.wins(o.entry, b.entry))
         } else { true }
         if better { out = .Some(o.clone()) }
     }

@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- With three or more computers, a conflict that you had just solved could come back, for example when one of them was switched off meanwhile. Once all of them have this version, new conflicts stay solved, unless Samebox is stopped in the moment it makes the copy. No file was lost by this
+- With three or more computers, a conflict that you had just solved could come back, for example when one of them was switched off meanwhile. Once all of them have this version, new conflicts normally stay solved. No file was lost by this
+- A saved old version could be missing if the same file was replaced twice, by solving a conflict or bringing back an old version, at exactly the same clock value. The clocks used here count in steps of a microsecond or less, so this is very unlikely; it was found in a simulation whose clock stands still
 
 ## 1.1.0
 

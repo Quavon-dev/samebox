@@ -186,6 +186,21 @@ test "a conflict keeps both versions on every computer" {
     }
 }
 
+test "versions that are replaced at the same moment are all kept" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        put("/a", "plan.txt", "one")?
+        samebox.store.settle_in("/a")?
+        for text in ["two", "three", "four"] {
+            let copy = samebox.state.conflict_path("plan.txt", samebox.store.hash(text)[0..12])
+            put("/a", copy, text)?
+            samebox.store.resolve("/a", copy, true)?
+        }
+        for v in samebox.store.versions("/a")? { samebox.store.restore("/a", v.path, v.id)? }
+        let kept = all_texts(["/a"])?
+        assert ["one", "two", "three", "four"].all({ t => kept.contains(t) })
+    }
+}
+
 test "renaming sends no data and only changed pieces travel" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed } {
         let n = boot(["/a", "/b"])?
@@ -268,7 +283,7 @@ priv fn argue(mut n: Lan, old: bool, theirs: str = "plan.txt", ours: str = "plan
     }
     cut(mut n, 0, 1)?
     cut(mut n, 0, 2)?
-    assert n.engines[1].folder.conflicts.len() == 1
+    assert n.engines[1].folder.conflicts.len() == 1 && n.engines.all({ e => e.folder.made.is_empty() })
     n.engines[2].folder.conflicts.items()[0].clone()
 }
 
