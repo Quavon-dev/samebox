@@ -13,6 +13,11 @@ priv const USAGE: str = "samebox keeps your folders the same on all your compute
   samebox phone --text              print the texts a phone sends
   samebox texts [clear]             texts that arrived since samebox started
 
+  samebox look new [HOST]           look into a box without copying it; asks for the code
+  samebox look [BOX [FOLDER]]       what is in it (or: samebox look BOX --find TEXT)
+  samebox look BOX --sync FOLDER    keep all files of it in a folder here from now on
+  samebox fetch BOX NAME [FOLDER]   get one file or folder out of it, into Downloads
+
   samebox nearby                    phones and computers with Quick Share around you
   samebox nearby on|off [FOLDER]    let them see this computer and send to it, into Downloads
   samebox give NAME FILE...         send files or folders to one of them
@@ -117,6 +122,41 @@ priv fn pick(home: str, name: str) -> samebox.control.Box needs { std.sys.Unix, 
     fail Wrong { why: if all.is_empty() { "there is no box yet; make one with: samebox share FOLDER" } else { "there is no box called $name; you have: ${std.text.join(all.map { b => b.name.clone() }, ", ")}" } }
 }
 
+priv fn looked(home: str, name: str) -> Option<samebox.control.Looked> needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError, Wrong } {
+    let hits = ask(home, "status", "", "", "")?.looks.filter { b => b.id == name || std.text.ascii_lower_str(b.name) == std.text.ascii_lower_str(name) }
+    if hits.len() > 1 { fail Wrong { why: "you look into two boxes called $name; use one of these instead: ${std.text.join(hits.map { b => b.id.clone() }, ", ")}" } }
+    if hits.is_empty() { .None } else { .Some(hits[0].clone()) }
+}
+
+priv fn into_box(home: str, name: str) -> samebox.control.Looked needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError, Wrong } {
+    looked(home, name)? ?? { fail Wrong { why: "you do not look into a box called $name; start with: samebox look new" } }
+}
+
+priv fn bare(path: str) -> str { if path.ends_with("/") { path[0..path.len() - 1].clone() } else { path.clone() } }
+
+priv fn look(home: str, b: samebox.control.Looked, folder: str, search: str, now: i64) needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, Wrong } {
+    let page = samebox.control.Page {}
+    for _ in 0..150 {
+        page = ask(home, "files", b.id, folder, "0 $search")?.page
+        if page.ready { break }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    if page.hosts.is_empty() { fail Wrong { why: if page.why.is_empty() { "no computer with this box is on right now" } else { page.why } } }
+    if page.missing && page.ready { fail Wrong { why: "there is no folder called $folder in ${b.name}; capital letters matter" } }
+    let from: u64 = 0
+    while !page.rows.is_empty() {
+        for r in page.rows { say("  ${if search.is_empty() { r.name } else { r.path }}${if r.folder { "/" } else { "" }}${if r.folder && !search.is_empty() { "" } else { "  ${size(r.size)}" }}${if r.folder { "" } else { ", ${ago(now, r.modified / 1_000_000_000)}" }}") }
+        from += page.rows.len()
+        if from >= page.total { break }
+        page = ask(home, "files", b.id, folder, "$from $search")?.page
+    }
+    if from == 0 { say(if search.is_empty() { "nothing here" } else { "nothing found" }) }
+    if page.more { say("! there can be more matches than these; type more of the name to find them") }
+    if page.crowded { say("! this box has more files than samebox can list; some are missing here") }
+    if !page.ready { say("! the list is still arriving; look again in a moment") }
+    say("on ${std.text.join(page.hosts, ", ")}")
+}
+
 fn size(bytes: u64) -> str {
     if bytes < 1000 { return "$bytes B" }
     let units = ["kB", "MB", "GB", "TB"]
@@ -166,6 +206,7 @@ priv fn show(b: samebox.control.Box, now: i64) needs { std.sys.Stdio, std.sys.En
     say("${b.name}  $path")
     say("  ${headline(b, path)}")
     say("  ${files(b.files)}, ${size(b.bytes)}; old versions take ${size(b.history_bytes)}")
+    for l in b.lookers { say("  · $l only looks, and keeps no files") }
     for c in b.computers { say("  ${if c.online { if c.left > 0 { "≠" } else { "=" } } else { "·" }} ${c.name}${if c.online { if c.left > 0 { ", ${size(c.left)} to go" } else { "" } } else { ", last seen ${ago(now, c.seen)}" }}") }
     if !b.conflicts.is_empty() { say("  ! ${files(b.conflicts.len())} changed in two places; run: samebox conflicts") }
     for p in b.problems { say("  ! $p") }
@@ -220,7 +261,7 @@ priv fn typed(question: str) -> str needs { std.sys.Stdio } fails { std.sys.IoEr
 
 priv fn progress(t: samebox.control.Transfer) -> str {
     match t.state {
-        "waiting" => if t.near { "… waiting for ${t.with} to accept${if t.code.is_empty() { "" } else { ", code ${t.code}" }}" } else if t.phone && t.with.is_empty() { "… waiting for a phone" } else if t.texts > 0 { "… ${samebox.texts.count(t.texts)} from ${t.with}; waiting for more" } else if t.phone && !t.sending { "… waiting for a choice on the ${t.with}" } else if t.sending { "… waiting for the other computer" } else { "… looking for the other computer" },
+        "waiting" => if t.queued { "… waiting for another copy to finish" } else if t.near { "… waiting for ${t.with} to accept${if t.code.is_empty() { "" } else { ", code ${t.code}" }}" } else if t.phone && t.with.is_empty() { "… waiting for a phone" } else if t.texts > 0 { "… ${samebox.texts.count(t.texts)} from ${t.with}; waiting for more" } else if t.phone && !t.sending { "… waiting for a choice on the ${t.with}" } else if t.sending { "… waiting for the other computer" } else { "… looking for the other computer" },
         "asking" => "… ${t.with} offers ${t.name} (${size(t.bytes)}), code ${t.code}",
         "comparing" => "… ${t.with} accepted, code ${t.code}",
         "moving" => "${if t.sending { "↑" } else { "↓" }} ${t.name}, ${size(t.moved)} of ${size(t.bytes)}",
@@ -329,6 +370,7 @@ priv fn obey(home: str, args: Vec<str>)
             let r = ask(home, "status", "", "", "")?
             if r.boxes.is_empty() { say("No box yet. Make one with: samebox share FOLDER") }
             for b in r.boxes { show(b, now) }
+            for l in r.looks { say("you can look into ${l.name}: samebox look \"${l.name}\"") }
             if !r.near.is_empty() { say("devices nearby can send to this computer, into ${r.near}") }
             if !r.texts.is_empty() { say("${samebox.texts.count(r.texts.len())} from phones; read with: samebox texts") }
             let note = r.notes.lookup(r.near) ?? ""
@@ -345,6 +387,40 @@ priv fn obey(home: str, args: Vec<str>)
             let r = ask(home, "join", "", full(args[1])?, "$code $host".trim())?
             let b = pick(home, r.value)?
             say("joined ${b.name}; its files are on their way to ${b.path}\nfollow along with: samebox watch")
+        }
+        "look" => {
+            need(args, 0, 20)?
+            if args.len() == 1 {
+                let all = ask(home, "status", "", "", "")?.looks
+                if all.is_empty() { say("You do not look into any box yet. Start with: samebox look new") }
+                for b in all { say("  ${b.name}  ${b.id}") }
+                return
+            }
+            if args[1] == "new" {
+                need(args, 1, 2)?
+                let code = secret_code(args)?
+                say("looking for the other computer...")
+                let id = ask(home, "look", "", "", "$code ${if args.len() == 3 { args[2] } else { "" }}".trim())?.value
+                say("you can look into ${into_box(home, id)?.name} now; nothing is copied to this computer")
+                look(home, into_box(home, id)?, "", "", now)?
+                return
+            }
+            if args.len() > 2 && args[2] == "--sync" {
+                need(args, 3, 3)?
+                let b = pick(home, ask(home, "stay", into_box(home, args[1])?.id, full(args[3])?, "")?.value)?
+                say("joined ${b.name}; its files are on their way to ${b.path}\nfollow along with: samebox watch")
+                return
+            }
+            let finding = args.len() > 2 && args[2] == "--find"
+            need(args, if finding { 3 } else { 1 }, if finding { 20 } else { 2 })?
+            if finding && rest(args, 3).trim().is_empty() { fail Wrong { why: "say what to look for" } }
+            look(home, into_box(home, args[1])?, if args.len() == 3 { bare(args[2]) } else { "" }, if finding { rest(args, 3) } else { "" }, now)?
+        }
+        "fetch" => {
+            need(args, 2, 3)?
+            let into = if args.len() > 3 { full(args[3])? } else { "${samebox.config.user_home()}/Downloads" }
+            warn(home, into)?
+            accompany(home, ask(home, "fetch", into_box(home, args[1])?.id, bare(args[2]), into)?.transfers[0].id)?
         }
         "send" => {
             need(args, 1, 1000)?
@@ -490,7 +566,17 @@ priv fn obey(home: str, args: Vec<str>)
         "keep" => { need(args, 2, 2)?; let _ = ask(home, "keep", pick(home, args[1])?.id, "", args[2])?; say(if args[2] == "0" { "old versions stay for ever" } else { "old versions stay for ${args[2]} days" }) }
         "address" => { need(args, 2, 2)?; let _ = ask(home, "address", pick(home, args[1])?.id, "", args[2])?; say("done") }
         "rename" => { need(args, 2, 9)?; let _ = ask(home, "rename", pick(home, args[1])?.id, "", rest(args, 2))?; say("done") }
-        "forget" => { need(args, 1, 1)?; let b = pick(home, args[1])?; let _ = ask(home, "forget", b.id, "", "")?; say("${b.name} is no longer a box; every file stays in ${b.path}") }
+        "forget" => {
+            need(args, 1, 1)?
+            if looked(home, args[1])? is .Some(l) {
+                if l.id != args[1] && boxes(home)?.any({ b => std.text.ascii_lower_str(b.name) == std.text.ascii_lower_str(args[1]) }) { fail Wrong { why: "a box here and one you only look into are both called ${args[1]}; use the folder path or ${l.id} instead" } }
+                let _ = ask(home, "unlook", l.id, "", "")?; say("you no longer look into ${l.name}")
+                return
+            }
+            let b = pick(home, args[1])?
+            let _ = ask(home, "forget", b.id, "", "")?
+            say("${b.name} is no longer a box; every file stays in ${b.path}")
+        }
         "reset" => { need(args, 1, 1)?; let b = pick(home, args[1])?; let _ = ask(home, "reset", b.id, "", "")?; say("new key; add your other computers again with: samebox share \"${b.path}\"") }
         "autostart" => { need(args, 1, 1)?; let r = ask(home, "autostart", "", "", args[1])?; say(starting(r.autostart)) }
         "name" => { need(args, 1, 9)?; let _ = ask(home, "computer", "", "", rest(args, 1))?; say("done") }

@@ -1,0 +1,319 @@
+namespace samebox.look
+
+priv fn entry(path: str, count: u64, text: str) -> samebox.state.Entry {
+    samebox.state.Entry { path: path.clone(), clock: [samebox.state.Tick { device: "one", count }], chunks: [samebox.store.hash(text)], size: text.len(), deleted: false, exec: false, folder: false, modified: count.to_i64() }
+}
+
+priv fn rows(mut c: Catalog, folder: str, search: str, from: u64, count: u64, now: u64 = 0, arriving: bool = false) -> (Vec<Row>, u64) {
+    if !fresh(c, folder, search, now, arriving) {
+        let s = Search.new(folder, search)
+        while !step(mut c, mut s, 2) {}
+        keep(mut c, finish(move s, now))
+    }
+    let (found, total, _) = part(c, from, count)
+    (found, total)
+}
+
+priv fn serve(listener: std.os.Fd, key: [u8; 32], entries: Vec<samebox.state.Entry>, last: u8) -> str needs { std.os.Libc, std.sys.Net, std.sys.Random, std.tasks.Tasks } {
+    let kinds = ""
+    let _: Option<()> = try {
+        let fd = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move fd)
+        let (_, k) = samebox.session.answer(fd, [("box", key)])?
+        let hello = samebox.node.Hello { instance: "9999999999999999", device: "bbbbbbbbbbbbbbbb", name: "host", port: 1, addresses: [], version: "1.0.0" }
+        let theirs = samebox.node.greet(fd, mut k, hello)?
+        if theirs.looks && theirs.addresses.is_empty() && theirs.port > 0 { kinds.push("H") }
+        samebox.session.send(fd, mut k.send, 'M', "[]", 0)?
+        samebox.session.send(fd, mut k.send, 'K', "", 0)?
+        samebox.session.send(fd, mut k.send, 'I', std.json.encode(entries), 0)?
+        samebox.session.send(fd, mut k.send, 'D', "", 0)?
+        samebox.session.send(fd, mut k.send, 'L', "{\"files\":3,\"bytes\":4}", 0)?
+        while true {
+            let m = samebox.session.recv(fd, mut k.recv)?
+            kinds.push(std.text.from_utf8_lossy(m.view_of()[0..1]))
+            if m[0] == 'L' { assert samebox.node.text_of(m, 'L')? == "{\"files\":0,\"bytes\":10}" }
+            if m[0] != 'W' { continue }
+            if last != 0 { samebox.session.send(fd, mut k.send, last, "surprise", 0)?; continue }
+            for h in samebox.node.hashes(samebox.node.text_of(m, 'W')?)? {
+                if h == samebox.store.hash("gone") { samebox.session.send(fd, mut k.send, 'N', h, 0)? } else { samebox.session.send(fd, mut k.send, 'C', "hello", 0)? }
+            }
+        }
+    }
+    kinds
+}
+
+priv fn look_in(d: std.sync.Shared<std.sync.Mutex<Desk>>, at: std.sys.SocketAddr, key: [u8; 32]) -> str needs { std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    try {
+        let fd = std.sys.Net.connect(at, .None)?
+        defer std.sys.Net.close_quiet(move fd)
+        follow(d, fd, key, "5555555555555555", "aaaaaaaaaaaaaaaa", "me")?
+    } catch { samebox.session.Refused { why } => why, _ => "failed" }
+}
+
+priv fn visit(last: u8) -> (str, str, str) needs { std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError } {
+    let key = samebox.session.array32(Vec.filled<u8>(32, 1u8))
+    let (hello, missing) = (samebox.store.hash("hello"), samebox.store.hash("gone"))
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    let at = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, std.sys.Net.local_port(listener)?)
+    let d = std.sync.Shared.new_mutex<Desk>(Desk {})
+    defer std.sync.Shared.release_mutex(move d)
+    scope {
+        let hosting = fork { serve(listener, key, [entry("a", 1, "hello"), entry("b", 1, "hello")], last) }
+        welcome(d)
+        let visiting = fork { look_in(d, at, key) }
+        let (said, turns) = ("", 0u64)
+        while !said.contains("missing") && turns < 1000 {
+            turns += 1
+            if waits(d) { give_turn(d) }
+            for h in take(d) {
+                said.push(match h {
+                    .Met { name, .. } => "met $name, ",
+                    .Friends { known } => "${known.len()} friends, ",
+                    .Listed { entries } => "${entries.len()} files, ",
+                    .Ready => { want(d, [hello.clone(), hello.clone(), missing.clone()]); "ready, " }
+                    .Piece { bytes, .. } => "got ${bytes.len()}, ",
+                    .Missing { .. } => "missing",
+                    .Over { .. } => "",
+                })
+            }
+            if last != 0 && said.contains("ready") { break }
+            let _ = try std.tasks.sleep(std.time.millis(5))
+        }
+        if last == 0 { close(d) }
+        (visiting.join_ok(), hosting.join_ok(), said)
+    }
+}
+
+test "someone who only looks says hello, asks for pieces and never offers anything" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let (why, kinds, said) = visit(0)?
+        assert why == "" && said == "met host, 0 friends, 2 files, ready, got 5, got 5, missing"
+        for i in 0..kinds.len() { assert "HDLWK".contains(kinds[i..i + 1]) }
+        assert kinds.starts_with("H") && kinds.contains("DL") && kinds.contains("W")
+    }
+}
+
+test "pieces nobody asked for and requests from the other side end the visit" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let kinds: Vec<u8> = ['C', 'W', 'I']
+        for kind in kinds { assert visit(kind)?.0 == "the other computer sent something unexpected" }
+    }
+}
+
+test "at most a window of pieces is asked for, and a repeated piece waits for its first answer" {
+    let d = Desk {}
+    for i in 0..40 { d.wish.push("$i") }
+    assert next(mut d).len() == WINDOW && next(mut d).is_empty()
+    let _ = d.asked.remove("0")
+    assert next(mut d) == ["32"]
+    let twice = Desk { wish: ["a", "b", "a", "c"] }
+    assert next(mut twice) == ["a", "b"] && next(mut twice).is_empty()
+    let _ = twice.asked.remove("a")
+    assert next(mut twice) == ["a", "c"]
+}
+
+test "the newest version on the computers that are on is shown" {
+    let c = Catalog {}
+    take_in(mut c, 1, [entry("Photos/a.jpg", 1, "old"), entry("Photos/b/c.jpg", 1, "c"), entry("notes.txt", 1, "n")])
+    take_in(mut c, 2, [entry("Photos/a.jpg", 2, "newer"), entry("notes.txt", 1, "n")])
+    assert find(c, "Photos/a.jpg") is .Some(a) && a.entry.size == 5 && a.hosts == [2u64]
+    assert find(c, "notes.txt") is .Some(n) && n.hosts == [1u64, 2u64]
+    let (top, total) = rows(mut c, "", "", 0, 10)
+    assert total == 2 && top[0].folder && top[0].name == "Photos" && top[0].size == 6 && top[1].path == "notes.txt"
+    assert rows(mut c, "Photos", "", 1, 1).0[0].path == "Photos/a.jpg"
+    assert rows(mut c, "", "JPG", 0, 10).1 == 2 && rows(mut c, "Photos/b", "a.jpg", 0, 10).1 == 0
+    let (both, _) = rows(mut c, "", "photo", 0, 10)
+    assert both.len() == 1 && both[0].folder && both[0].path == "Photos" && rows(mut c, "Photos", "photo", 0, 10).1 == 0
+    gone(mut c, 2)
+    assert find(c, "Photos/a.jpg") is .Some(a) && a.entry.size == 3
+    take_in(mut c, 1, [samebox.state.Entry { deleted: true, size: 0, chunks: [], ..entry("notes.txt", 2, "") }])
+    assert find(c, "notes.txt") is .None && rows(mut c, "", "", 0, 10).1 == 1
+    gone(mut c, 1)
+    assert c.load == 0 && rows(mut c, "", "", 0, 10).1 == 0
+}
+
+test "a list that does not fit says so and keeps what it has" {
+    let c = Catalog { room: 1000 }
+    take_in(mut c, 1, [entry("a", 1, "a"), entry("b", 1, "b")])
+    take_in(mut c, 1, [entry("a", 2, "aa")])
+    assert !c.crowded && find(c, "a") is .Some(a) && a.entry.size == 2
+    take_in(mut c, 1, [entry("c", 1, "c")])
+    take_in(mut c, 2, [entry("a", 3, "aaa")])
+    assert c.crowded && rows(mut c, "", "", 0, 10).1 == 2 && find(c, "a") is .Some(kept) && kept.entry.size == 2
+    take_in(mut c, 2, [samebox.state.Entry { deleted: true, size: 0, chunks: [], ..entry("a", 4, "") }])
+    assert find(c, "a") is .None
+    for i in 0..50 { take_in(mut c, 3, [samebox.state.Entry { deleted: true, size: 0, chunks: [], ..entry("never seen $i", 1, "") }]) }
+    assert c.load < 2000
+    let many: Vec<samebox.state.Tick> = [samebox.state.Tick { device: "d$i", count: 1 } for i in 0..64]
+    take_in(mut c, 1, [samebox.state.Entry { deleted: true, size: 0, chunks: [], clock: many, ..entry("b", 1, "") }])
+    assert c.load <= 1000 && find(c, "b") is .None
+}
+
+test "a hello from a newer version is understood" {
+    let h = std.json.decode<samebox.node.Hello>("{\"instance\":\"i\",\"device\":\"d\",\"name\":\"n\",\"port\":1,\"addresses\":[],\"version\":\"9\",\"later\":true}")?
+    assert !h.looks
+}
+
+test "the same version is one, whatever order its authors are in and whatever its date" {
+    let c = Catalog {}
+    let (one, two) = (samebox.state.Tick { device: "one", count: 1 }, samebox.state.Tick { device: "two", count: 1 })
+    take_in(mut c, 1, [samebox.state.Entry { clock: [one.clone(), two.clone()], ..entry("a", 1, "a") }])
+    take_in(mut c, 2, [samebox.state.Entry { clock: [two, one], modified: 9, ..entry("a", 1, "a") }])
+    assert find(c, "a") is .Some(a) && a.hosts == [1u64, 2u64]
+}
+
+test "a private file stays private when one computer says it is not" {
+    for first in [true, false] {
+        let c = Catalog {}
+        take_in(mut c, 1, [samebox.state.Entry { private: first, ..entry("a", 1, "a") }])
+        take_in(mut c, 2, [samebox.state.Entry { private: !first, ..entry("a", 1, "a") }])
+        assert find(c, "a") is .Some(a) && a.entry.private && a.hosts == [1u64, 2u64]
+    }
+}
+
+test "a list is sorted again only when something changed, and now and then while it arrives" {
+    let c = Catalog {}
+    take_in(mut c, 1, [entry("a", 1, "a")])
+    assert rows(mut c, "", "", 0, 10, 5 * SECOND, true).1 == 1
+    take_in(mut c, 1, [entry("b", 1, "b")])
+    assert rows(mut c, "", "", 0, 10, 6 * SECOND, true).1 == 1 && rows(mut c, "", "", 0, 10, 6 * SECOND).1 == 2
+    take_in(mut c, 1, [entry("c", 1, "c")])
+    assert rows(mut c, "", "", 0, 10, 7 * SECOND, true).1 == 2 && rows(mut c, "", "c", 0, 10, 7 * SECOND, true).1 == 1
+    assert rows(mut c, "", "", 0, 10, 7 * SECOND, true).1 == 3
+    take_in(mut c, 1, [entry("d", 1, "d")])
+    assert rows(mut c, "", "", 0, 10, 9 * SECOND, true).1 == 4
+}
+
+test "the same version number with other contents is another version" {
+    let c = Catalog {}
+    take_in(mut c, 1, [entry("a", 1, "a")])
+    take_in(mut c, 2, [entry("a", 1, "b")])
+    assert find(c, "a") is .Some(a) && a.hosts.len() == 1 && c.files.lookup("a") is .Some(all) && all.len() == 2
+}
+
+test "a search stops at a number of matches, and a folder that holds many of them is one" {
+    let c = Catalog {}
+    take_in(mut c, 1, [entry("x/x$i", 1, "") for i in 0..FOUND + 50])
+    let (found, total) = rows(mut c, "", "x", 0, 2)
+    assert total == FOUND && found[0].folder && found[0].path == "x" && found[0].size == 0 && !found[1].folder && part(c, 0, 1).2
+    assert rows(mut c, "", "x1234", 0, 9).1 == 1 && !part(c, 0, 1).2
+    assert rows(mut c, "x", "", 0, 9).1 == FOUND + 50 && !part(c, 0, 1).2
+}
+
+test "deep folders cannot make a search endless" {
+    let c = Catalog {}
+    take_in(mut c, 1, [entry("$i${std.text.repeat("/a", 500)}", 1, "") for i in 0..400])
+    assert rows(mut c, "", "nowhere", 0, 9).1 == 0 && part(c, 0, 1).2
+    let s = Search.new("", "nowhere")
+    while !step(mut c, mut s, 50) {}
+    assert s.weight < FOLDERS + 2000
+}
+
+priv fn shout(listener: std.os.Fd, key: [u8; 32], kind: u8, text: str, times: u64 = 1) needs { std.os.Libc, std.sys.Net, std.sys.Random, std.tasks.Tasks } {
+    let _: Option<()> = try {
+        let fd = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move fd)
+        let (_, k) = samebox.session.answer(fd, [("box", key)])?
+        let _ = samebox.node.greet(fd, mut k, samebox.node.Hello { instance: "9999999999999999", device: "bbbbbbbbbbbbbbbb", name: "host", port: 1, addresses: [], version: "1.0.0" })?
+        for _ in 0..times { samebox.session.send(fd, mut k.send, kind, text, 0)? }
+        while true { let _ = samebox.session.recv(fd, mut k.recv)? }
+    }
+}
+
+priv fn hear_one(kind: u8, text: str, turn: bool) -> (str, bool, bool) needs { std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError } {
+    let key = samebox.session.array32(Vec.filled<u8>(32, 1u8))
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    let at = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, std.sys.Net.local_port(listener)?)
+    let d = std.sync.Shared.new_mutex<Desk>(Desk {})
+    defer std.sync.Shared.release_mutex(move d)
+    scope {
+        let hosting = fork { shout(listener, key, kind, text) }
+        welcome(d)
+        let visiting = fork { look_in(d, at, key) }
+        let (listed, waited) = (false, false)
+        for _ in 0..200 {
+            if waits(d) { waited = true; if turn { give_turn(d) } }
+            if (d.with_mutex { mut x => x.heard.any { h => h is .Listed { .. } } }) { assert !end_turn(d); listed = true; break }
+            let _ = try std.tasks.sleep(std.time.millis(10))
+        }
+        close(d)
+        let why = visiting.join_ok()
+        let _ = hosting.join_ok()
+        (why, waited, listed)
+    }
+}
+
+test "a large list waits for its turn, and a small one does not" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let large = std.json.encode([entry("${std.text.repeat("${std.text.repeat("x", 200)}/", 5)}$i", 1, "a") for i in 0..4000])
+        assert large.len() > samebox.state.MAX_CHUNK + 64
+        assert hear_one('I', large, false)? == ("", true, false)
+        assert hear_one('I', large, true)? == ("", true, true)
+        assert hear_one('I', std.json.encode([entry(p, 1, "a") for p in ["a"]]), false)? == ("", false, true)
+    }
+}
+
+test "only a list may be large" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        assert hear_one('K', std.text.repeat("x", samebox.state.MAX_CHUNK + 100), true)?.0 == "the other computer sent something unexpected"
+    }
+}
+
+test "too many members at once end the visit" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let k = samebox.config.Known { device: "cccccccccccccccc", name: "c", address: "10.0.0.9:1", seen: 5 }
+        assert hear_one('M', std.json.encode(Vec.filled<samebox.config.Known>(FRIENDS + 1, k)), false)?.0 == "the other computer sent something unexpected"
+    }
+}
+
+test "every large list needs a turn of its own" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let key = samebox.session.array32(Vec.filled<u8>(32, 1u8))
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let at = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, std.sys.Net.local_port(listener)?)
+        let d = std.sync.Shared.new_mutex<Desk>(Desk {})
+        defer std.sync.Shared.release_mutex(move d)
+        let large = std.json.encode([entry("${std.text.repeat("${std.text.repeat("x", 200)}/", 5)}$i", 1, "a") for i in 0..4000])
+        scope {
+            let hosting = fork { shout(listener, key, 'I', large, 2) }
+            welcome(d)
+        let visiting = fork { look_in(d, at, key) }
+            let listed = false
+            for _ in 0..400 {
+                if waits(d) { give_turn(d) }
+                if take(d).any({ h => h is .Listed { .. } }) { listed = true; break }
+                let _ = try std.tasks.sleep(std.time.millis(10))
+            }
+            let _ = try std.tasks.sleep(std.time.millis(300))
+            let (kept, ended) = (d.with_mutex { mut x => x.large }, end_turn(d))
+            let again = false
+            for _ in 0..200 { if waits(d) { again = true; break }; let _ = try std.tasks.sleep(std.time.millis(10)) }
+            close(d)
+            let _ = visiting.join_ok()
+            let _ = hosting.join_ok()
+            assert listed && !kept && ended && again
+        }
+    }
+}
+
+test "nobody learns that we look before they have a seat" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let key = samebox.session.array32(Vec.filled<u8>(32, 1u8))
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let at = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, std.sys.Net.local_port(listener)?)
+        let d = std.sync.Shared.new_mutex<Desk>(Desk {})
+        defer std.sync.Shared.release_mutex(move d)
+        scope {
+            let hosting = fork { serve(listener, key, [entry("a", 1, "hello")], 0) }
+            let visiting = fork { look_in(d, at, key) }
+            let met = false
+            for _ in 0..400 { if take(d).any({ h => h is .Met { .. } }) { met = true; break }; let _ = try std.tasks.sleep(std.time.millis(5)) }
+            close(d)
+            assert (visiting.join_ok(), hosting.join_ok(), met) == ("", "", true)
+        }
+    }
+}

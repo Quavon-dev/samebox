@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Look into a box without copying it to this computer: choose *Just look* when you join. Walk through its folders, search, open a file or save a copy, and sync the box later without a new code. In a terminal: `samebox look` and `samebox fetch`. See [the help](docs/help.md#look-into-a-box-without-copying-it)
+
 ## 1.1.1
 
 - Sending to a device nearby says that the files went there only after that device has confirmed it. If it just ends the connection or does not confirm within about a minute, Samebox says that they probably arrived and asks you to check there. What a phone confirms is the end of the transfer, see [the help](docs/help.md#send-something-once). A window from before this version, still open after the update, shows such a transfer as arrived

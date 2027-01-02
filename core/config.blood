@@ -24,7 +24,7 @@ pub struct Saved {
 }
 
 @derive(std.Json)
-pub struct Config { pub device: str, pub name: str, pub boxes: Vec<Saved>, pub updates: bool = false, pub near: str = "" }
+pub struct Config { pub device: str, pub name: str, pub boxes: Vec<Saved>, pub updates: bool = false, pub near: str = "", pub looks: Vec<Saved> = [] }
 
 pub struct Bad { pub why: str }
 
@@ -95,7 +95,7 @@ pub fn load(home: str, device: str, name: str) -> Config needs { std.sys.Fs } fa
         std.json.Bad { .. } | std.Malformed { .. } => fail Bad { why: "$path is damaged; move it away to start over, your files are not affected" },
         _ => ?,
     }
-    for b in config.boxes { if (std.enc.hex_decode_vec(b.key) ?? []).len() != 32 { fail Bad { why: "$path has a box without a valid key" } } }
+    for list in [config.boxes.clone(), config.looks.clone()] { for b in list { if (std.enc.hex_decode_vec(b.key) ?? []).len() != 32 { fail Bad { why: "$path has a box without a valid key" } } } }
     config
 }
 

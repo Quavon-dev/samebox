@@ -32,6 +32,7 @@ pub struct Box {
     pub addresses: Vec<str>,
     pub computers: Vec<Computer>,
     pub parts: Vec<Part> = [],
+    pub lookers: Vec<str> = [],
 }
 
 @derive(std.Json)
@@ -55,6 +56,8 @@ pub struct Transfer {
     pub why: str = "",
     pub phone: bool = false,
     pub near: bool = false,
+    pub look: bool = false,
+    pub queued: bool = false,
     pub code: str = "",
     pub texts: u64 = 0,
     pub unsure: bool = false,
@@ -72,6 +75,12 @@ pub fn Transfer.only_texts(t: Transfer) -> bool { t.texts > 0 && t.files == 0 &&
 
 @derive(std.Json)
 pub struct Ask { pub verb: str, pub box: str, pub path: str, pub value: str, pub pass: str = "" }
+
+@derive(std.Json)
+pub struct Looked { pub id: str, pub name: str }
+
+@derive(std.Json)
+pub struct Page { pub rows: Vec<samebox.look.Row> = [], pub total: u64 = 0, pub hosts: Vec<str> = [], pub ready: bool = false, pub crowded: bool = false, pub missing: bool = false, pub more: bool = false, pub why: str = "" }
 
 @derive(std.Json)
 pub struct Reply {
@@ -93,6 +102,8 @@ pub struct Reply {
     pub near: str = "",
     pub nearby: Vec<Near> = [],
     pub notes: Map<str, str> = Map.new(),
+    pub looks: Vec<Looked> = [],
+    pub page: Page = Page {},
 }
 
 pub fn Reply.new() -> Reply {

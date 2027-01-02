@@ -1,0 +1,272 @@
+namespace samebox.look
+
+priv const WINDOW: u64 = 32
+priv const SECOND: u64 = 1_000_000_000
+priv const QUEUE: u64 = 4
+priv const ROOM: u64 = 400_000_000
+priv const FOUND: u64 = 10_000
+priv const FOLDERS: u64 = 50_000_000
+priv const FRIENDS: u64 = 1000
+priv const LARGE: i64 = 150
+
+pub struct Desk { priv wish: Vec<str> = [], priv asked: Set<str> = Set.new(), priv ready: bool = false, priv bytes: u64 = 0, priv closing: bool = false, priv heard: Vec<Heard> = [], priv seated: bool = false, priv large: bool = false, priv turn: bool = false }
+
+pub fn Desk.new() -> Desk { Desk {} }
+
+pub enum Heard {
+    Met { device: str, name: str, instance: str },
+    Friends { known: Vec<samebox.config.Known> },
+    Listed { entries: Vec<samebox.state.Entry> },
+    Ready,
+    Piece { piece: str, bytes: Vec<u8> },
+    Missing { piece: str },
+    Over { why: str },
+}
+
+pub fn want(d: std.sync.Shared<std.sync.Mutex<Desk>>, pieces: Vec<str>) { d.with_mutex { mut x => for p in pieces { x.wish.push(p.clone()) } } }
+
+pub fn take(d: std.sync.Shared<std.sync.Mutex<Desk>>) -> Vec<Heard> { d.with_mutex { mut x => std.mem.take(mut x.heard) } }
+
+pub fn welcome(d: std.sync.Shared<std.sync.Mutex<Desk>>) { d.with_mutex { mut x => x.seated = true } }
+
+pub fn close(d: std.sync.Shared<std.sync.Mutex<Desk>>) { d.with_mutex { mut x => x.closing = true } }
+
+priv fn next(mut x: Desk) -> Vec<str> {
+    let out: Vec<str> = []
+    while out.len() < x.wish.len() && x.asked.len() < WINDOW && x.asked.insert(x.wish[out.len()].clone()) { out.push(x.wish[out.len()].clone()) }
+    x.wish.drop_front(out.len())
+    out
+}
+
+priv fn expected(d: std.sync.Shared<std.sync.Mutex<Desk>>, piece: str) fails { samebox.session.Refused } {
+    if !(d.with_mutex { mut x => x.asked.remove(piece) }) { fail samebox.node.bad() }
+}
+
+pub fn tell(d: std.sync.Shared<std.sync.Mutex<Desk>>, h: Heard) { d.with_mutex { mut x => x.heard.push(h.clone()) } }
+
+priv fn holds(x: Desk) -> bool { x.large || x.heard.any { h => h is .Listed { .. } } }
+
+pub fn waits(d: std.sync.Shared<std.sync.Mutex<Desk>>) -> bool { d.with_mutex { mut x => x.large && !x.turn } }
+
+pub fn give_turn(d: std.sync.Shared<std.sync.Mutex<Desk>>) { d.with_mutex { mut x => x.turn = true } }
+
+pub fn end_turn(d: std.sync.Shared<std.sync.Mutex<Desk>>) -> bool { d.with_mutex { mut x => if holds(x) { return false }; x.turn = false; true } }
+
+priv fn hear(d: std.sync.Shared<std.sync.Mutex<Desk>>, fd: std.os.Fd, mut lane: samebox.session.Lane)
+    needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout, samebox.session.Refused, std.tasks.Cancelled } {
+    while true {
+        while (d.with_mutex { mut x => x.heard.len() >= QUEUE || x.heard.any { h => h is .Listed { .. } } }) { std.tasks.sleep(std.time.millis(10))? }
+        let header = samebox.session.await_message(fd)?
+        let large = samebox.session.length(header) > samebox.state.MAX_CHUNK + 64
+        if large {
+            while (d.with_mutex { mut x => x.turn }) { std.tasks.sleep(std.time.millis(10))? }
+            d.with_mutex { mut x => x.large = true }
+            while !(d.with_mutex { mut x => x.turn }) { std.tasks.sleep(std.time.millis(10))? }
+        }
+        let (message, after) = with_timeout(std.time.seconds(LARGE)) { let after = lane.clone(); let m = samebox.session.recv_rest(fd, mut after, header)?; (m, after) }
+        lane = after
+        if large && message[0] != 'I' { fail samebox.node.bad() }
+        match message[0] {
+            'K' | 'L' => {}
+            'M' => {
+                let known = try { std.json.decode<Vec<samebox.config.Known>>(samebox.node.text_of(message, 'M')?)? } catch { std.json.Bad { .. } => fail samebox.node.bad(), _ => ? }
+                if known.len() > FRIENDS { fail samebox.node.bad() }
+                tell(d, .Friends { known })
+            }
+            'I' => {
+                let entries = samebox.node.entries_of(message)?
+                d.with_mutex { mut x => for e in entries { x.bytes = x.bytes.saturating_add(e.size) } }
+                tell(d, .Listed { entries })
+            }
+            'D' => { d.with_mutex { mut x => x.ready = true }; tell(d, .Ready) }
+            'C' => {
+                if message.len() > samebox.state.MAX_CHUNK + 1 { fail samebox.node.bad() }
+                let bytes = message.view_of()[1..message.len()].to_vec()
+                let piece = samebox.store.hash(bytes)
+                expected(d, piece)?
+                tell(d, .Piece { piece, bytes })
+            }
+            'N' => for piece in samebox.node.hashes(samebox.node.text_of(message, 'N')?)? { expected(d, piece)?; tell(d, .Missing { piece: piece.clone() }) },
+            _ => fail samebox.node.bad(),
+        }
+        d.with_mutex { mut x => x.large = false }
+    }
+}
+
+priv fn speak(d: std.sync.Shared<std.sync.Mutex<Desk>>, fd: std.os.Fd, mut lane: samebox.session.Lane, mine: samebox.node.Hello)
+    needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout, samebox.session.Refused, std.tasks.Cancelled } {
+    while !(d.with_mutex { mut x => x.seated }) { if (d.with_mutex { mut x => x.closing }) { return }; std.tasks.sleep(std.time.millis(5))? }
+    samebox.session.send(fd, mut lane, 'H', std.json.encode(mine), 0)?
+    let (last, worked, told) = (std.sys.Clock.now(), 0u64, false)
+    while true {
+        let (closing, ready, bytes, pieces) = d.with_mutex { mut x => (x.closing, x.ready, x.bytes, next(mut x)) }
+        if closing { return }
+        let now = std.sys.Clock.now()
+        if ready && !told {
+            samebox.session.send(fd, mut lane, 'D', "", 0)?
+            samebox.session.send(fd, mut lane, 'L', std.json.encode(samebox.node.Load { files: 0, bytes }), 0)?
+            told = true
+            last = now
+        }
+        if !pieces.is_empty() {
+            samebox.session.send(fd, mut lane, 'W', std.text.join(pieces, " "), 0)?
+            last = now
+            worked = now
+        } else if now - last > 5 * SECOND {
+            samebox.session.send(fd, mut lane, 'K', "", 0)?
+            last = now
+        }
+        std.tasks.sleep(std.time.millis(if now - worked < SECOND { 5 } else { 50 }))?
+    }
+}
+
+priv fn heeding(d: std.sync.Shared<std.sync.Mutex<Desk>>, fd: std.os.Fd, from: samebox.session.Lane, host: samebox.node.Hello) -> str needs { std.sys.Net, std.tasks.Tasks } {
+    let lane = from.clone()
+    tell(d, .Met { device: host.device.clone(), name: host.name.clone(), instance: host.instance.clone() })
+    try { hear(d, fd, mut lane)?; "" } catch { samebox.session.Refused { why } => why, std.tasks.Timeout {} => "stopped answering", std.tasks.Cancelled { .. } => "", std.sys.IoError { path, kind } => samebox.node.reason(std.sys.IoError { path, kind }) }
+}
+
+priv fn speaking(d: std.sync.Shared<std.sync.Mutex<Desk>>, fd: std.os.Fd, from: samebox.session.Lane, mine: samebox.node.Hello) -> str needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
+    let lane = from.clone()
+    try { speak(d, fd, mut lane, mine)?; "" } catch { samebox.session.Refused { why } => why, std.tasks.Timeout {} => "stopped answering", std.tasks.Cancelled { .. } => "", std.sys.IoError { path, kind } => samebox.node.reason(std.sys.IoError { path, kind }) }
+}
+
+pub fn follow(d: std.sync.Shared<std.sync.Mutex<Desk>>, fd: std.os.Fd, key: [u8; 32], instance: str, device: str, name: str) -> str
+    needs { std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.tasks.Tasks }
+    fails { std.sys.IoError, std.tasks.Timeout, std.os.Errno, samebox.session.Refused } {
+    let k = try { with_timeout(std.time.seconds(samebox.node.DOORSTEP)) { samebox.session.call(fd, key)? } } catch {
+        std.sys.IoError { kind: .UnexpectedEof, .. } => fail samebox.session.Refused { why: "the other computer did not accept us" },
+        _ => ?,
+    }
+    let mine = samebox.node.Hello { instance: instance.clone(), device: device.clone(), name: name.clone(), port: samebox.config.PORT.to_u64(), addresses: [], version: samebox.control.VERSION.clone(), looks: true }
+    let (theirs, k) = with_timeout(std.time.seconds(20)) { let after = k.clone(); let h = samebox.node.greeting(fd, mut after, mine)?; (h, after) }
+    race { heeding(d, fd, k.recv, theirs), speaking(d, fd, k.send, mine) }
+}
+
+pub struct Copy { pub entry: samebox.state.Entry, pub hosts: Vec<u64> }
+
+pub struct Kept { priv folder: str = "", priv search: str = "", priv stamp: u64 = 0, priv made: u64 = 0, priv rows: Vec<Row> = [], priv more: bool = false }
+
+pub struct Catalog { priv files: Map<str, Vec<Copy>> = Map.new(), priv load: u64 = 0, priv stamp: u64 = 0, priv kept: Kept = Kept {}, pub room: u64 = ROOM, pub crowded: bool = false }
+
+pub fn Catalog.new() -> Catalog { Catalog {} }
+
+@derive(std.Json)
+pub struct Row { pub name: str, pub path: str, pub folder: bool, pub size: u64, pub modified: i64 }
+
+priv fn put(mut c: Catalog, path: str, copies: Vec<Copy>) {
+    c.stamp += 1
+    for o in c.files.lookup(path) ?? [] { c.load -= samebox.state.weight(o.entry) }
+    for o in copies { c.load += samebox.state.weight(o.entry) }
+    if copies.is_empty() { let _ = c.files.remove(path) } else { c.files.insert(path.clone(), copies.clone()) }
+}
+
+priv fn without(copies: Vec<Copy>, host: u64) -> Vec<Copy> {
+    let out: Vec<Copy> = []
+    for o in copies { let hosts = o.hosts.filter { h => h != host }; if !hosts.is_empty() { out.push(Copy { entry: o.entry.clone(), hosts }) } }
+    out
+}
+
+pub fn take_in(mut c: Catalog, host: u64, entries: Vec<samebox.state.Entry>) {
+    for e in entries {
+        let before = c.files.lookup(e.path) ?? []
+        let copies = without(before, host)
+        let known = false
+        for i in 0..copies.len() { if samebox.state.order(copies[i].entry.clock, e.clock) is .Same && samebox.state.same_content(copies[i].entry, e) { copies[i].hosts.push(host); copies[i].entry.private = copies[i].entry.private || e.private; known = true; break } }
+        if !known { copies.push(Copy { entry: e.clone(), hosts: [host] }) }
+        put(mut c, e.path, copies)
+        if c.load > c.room { c.crowded = true; put(mut c, e.path, if e.deleted { [] } else { before }) }
+    }
+}
+
+pub fn gone(mut c: Catalog, host: u64) { for path in c.files.keys() { if c.files.get_view(path) is .Some(all) && all.any({ o => o.hosts.contains(host) }) { put(mut c, path, without(c.files.lookup(path) ?? [], host)) } } }
+
+priv fn newest(copies: [Copy]) -> u64 {
+    let out: u64 = 0
+    for i in 1..copies.len {
+        let relation = samebox.state.order(copies[i].entry.clock, copies[out].entry.clock)
+        if relation is .Newer || (relation is .Split | .Same && samebox.state.wins(copies[i].entry, copies[out].entry)) { out = i }
+    }
+    out
+}
+
+pub fn find(c: Catalog, path: str) -> Option<Copy> {
+    let copies = c.files.lookup(path) ?? return .None
+    let best = copies[newest(copies)].clone()
+    if best.entry.deleted { .None } else { .Some(best) }
+}
+
+pub fn below(c: Catalog, path: str) -> Vec<Copy> {
+    let out: Vec<Copy> = []
+    for copies in c.files.values_view() {
+        let at = copies[0].entry.path.clone()
+        if at != path && !at.starts_with("$path/") { continue }
+        let best = copies[newest(copies)].clone()
+        if !best.entry.deleted { out.push(best) }
+    }
+    out
+}
+
+pub struct Search { priv folder: str, priv search: str, priv top: str, priv term: str, priv at: u64 = 0, priv stamp: u64 = 0, priv folders: Map<str, Row> = Map.new(), priv seen: Set<str> = Set.new(), priv weight: u64 = 0, priv found: Vec<Row> = [], priv more: bool = false }
+
+pub fn Search.new(folder: str, search: str) -> Search {
+    Search { folder: folder.clone(), search: search.clone(), top: if folder.is_empty() { "" } else { "$folder/" }, term: std.text.lower(search) }
+}
+
+priv fn row(path: str, e: samebox.state.Entry) -> Row { Row { name: samebox.state.leaf(path), path: path.clone(), folder: false, size: e.size, modified: e.modified } }
+
+priv fn add(mut s: Search, path: str, size: u64) {
+    let was: u64 = if s.folders.get_view(path) is .Some(r) { r.size } else { 0 }
+    s.folders.insert(path.clone(), Row { name: samebox.state.leaf(path), path: path.clone(), folder: true, size: was.saturating_add(size), modified: 0 })
+}
+
+priv fn match_up(mut s: Search, e: samebox.state.Entry) {
+    if !e.folder && std.text.lower(samebox.state.leaf(e.path)).contains(s.term) { s.found.push(row(e.path, e)) }
+    let path = if e.folder { e.path.clone() } else { samebox.state.folder_of(e.path) }
+    while path.len() > s.folder.len() && !s.seen.contains(path) {
+        if s.weight > FOLDERS || s.found.len() >= FOUND { s.more = true; return }
+        s.weight += path.len() + 64
+        let _ = s.seen.insert(path.clone())
+        if std.text.lower(samebox.state.leaf(path)).contains(s.term) { s.found.push(Row { folder: true, size: 0, modified: 0, ..row(path, e) }) }
+        path = samebox.state.folder_of(path)
+    }
+}
+
+priv fn place(mut s: Search, e: samebox.state.Entry) {
+    if e.deleted || !e.path.starts_with(s.top) { return }
+    if !s.term.is_empty() { match_up(mut s, e); return }
+    let rest = e.path[s.top.len()..e.path.len()]
+    let end = std.text.find(rest, "/") ?? rest.len()
+    if end == rest.len() && !e.folder { s.found.push(row(e.path, e)) } else { add(mut s, "${s.top}${rest[0..end]}", e.size) }
+}
+
+pub fn step(mut c: Catalog, mut s: Search, count: u64) -> bool {
+    if s.at == 0 { s.stamp = c.stamp }
+    let end = std.num.min(c.files.len(), s.at.saturating_add(count))
+    while s.at < end {
+        if !s.term.is_empty() && s.found.len() >= FOUND { s.more = true; return true }
+        c.files.with_value_mut(s.at) { mut copies => place(mut s, copies[newest(copies)].entry) }
+        s.at += 1
+    }
+    s.at >= c.files.len()
+}
+
+pub fn finish(move s: Search, now: u64) -> Kept {
+    let keyed: Vec<(str, Row)> = []
+    for r in s.found { keyed.push(("${if r.folder { "0" } else { "1" }}${std.text.lower(r.path)}", r.clone())) }
+    for r in s.folders.values() { keyed.push(("0${std.text.lower(r.path)}", r.clone())) }
+    keyed.sort_by { (one: (str, Row), two: (str, Row)) -> Ordering => one.0.cmp(two.0) }
+    Kept { folder: s.folder.clone(), search: s.search.clone(), stamp: s.stamp, made: now, rows: [r.clone() for (_, r) in keyed], more: s.more }
+}
+
+pub fn keep(mut c: Catalog, k: Kept) { c.kept = k.clone() }
+
+pub fn fresh(c: Catalog, folder: str, search: str, now: u64, arriving: bool) -> bool {
+    c.kept.folder == folder && c.kept.search == search && (c.kept.stamp == c.stamp || (arriving && now < c.kept.made + 2 * SECOND))
+}
+
+pub fn part(c: Catalog, from: u64, count: u64) -> (Vec<Row>, u64, bool) {
+    let total = c.kept.rows.len()
+    let start = std.num.min(from, total)
+    (c.kept.rows.view_of()[start..std.num.min(total, start.saturating_add(count))].to_vec(), total, c.kept.more)
+}

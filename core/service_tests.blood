@@ -41,8 +41,10 @@ test "a question without the right password is not answered" {
         defer std.sync.Channel.release(move errands)
         let gifts = std.sync.Channel.new<samebox.near.Gift>(1)
         defer std.sync.Channel.release(move gifts)
-        for pass in ["", "wrong", "right "] { assert reply_to(w, errands, gifts, std.json.encode(samebox.control.Ask { verb: "events", box: "", path: "", value: "0", pass: pass.clone() })).error == "not allowed" }
-        assert reply_to(w, errands, gifts, std.json.encode(samebox.control.Ask { verb: "events", box: "", path: "", value: "0", pass: "right" })).error.is_empty()
+        let bells = std.sync.Channel.new<bool>(1)
+        defer std.sync.Channel.release(move bells)
+        for pass in ["", "wrong", "right "] { assert reply_to(w, errands, gifts, bells, std.json.encode(samebox.control.Ask { verb: "events", box: "", path: "", value: "0", pass: pass.clone() })).error == "not allowed" }
+        assert reply_to(w, errands, gifts, bells, std.json.encode(samebox.control.Ask { verb: "events", box: "", path: "", value: "0", pass: "right" })).error.is_empty()
     }
 }
 
@@ -164,6 +166,79 @@ test "older settings do not bring an old name back" {
         keep(w, samebox.config.Saved { limit: 5, ..b }) catch { No { .. } => assert false }
         let .Some(now) = w.with_mutex { mut x => samebox.world.find(x, "b") } else { assert false; return }
         assert now.limit == 5 && samebox.config.author(now) == name
+    }
+}
+
+test "one caller cannot keep more than a few lines busy, however many addresses it claims" {
+    let x = samebox.world.World.new(samebox.world.Facts { home: "/h", user: "/u", search: 1, unit: "" }, samebox.config.Config { device: "aaaaaaaaaaaaaaaa", name: "me", boxes: [] }, "5555555555555555")
+    let let_in = 0u64
+    for i in 0..50 { if fresh(mut x, "box", "9999999999999999", "10.0.0.$i:1", 5) { let_in += 1 } }
+    assert let_in == ECHOES && fresh(mut x, "box", "8888888888888888", "10.0.0.1:1", 5)
+    assert !fresh(mut x, "box", "9999999999999999", "10.0.0.9:1", CALLING) && fresh(mut x, "box", "9999999999999999", "10.0.0.1:1", 3 * SECOND)
+    assert fresh(mut x, "box", "9999999999999999", "10.0.0.9:1", CALLING + 5)
+}
+
+test "a computer another one names is called, and one that never answers waits behind the rest" {
+    let b = samebox.config.Saved { addresses: ["10.0.0.2:1"], ..blank(std.enc.hex_str(Vec.filled<u8>(32, 1u8)), "Work", "", "0000000000000001") }
+    let x = samebox.world.World.new(samebox.world.Facts { home: "/h", user: "/u", search: 1, unit: "" }, samebox.config.Config { device: "aaaaaaaaaaaaaaaa", name: "me", boxes: [], looks: [b.clone()] }, "5555555555555555")
+    samebox.shelf.care(mut x, b.id, 0)
+    x.told.insert("${b.id} bbbbbbbbbbbbbbbb", [samebox.shelf.Hint { who: samebox.config.Known { device: "cccccccccccccccc", name: "c", address: "10.0.0.3:1", seen: 5 } }])
+    let (starts, calls): (Vec<str>, Vec<samebox.node.Target>) = ([], [])
+    plan(mut x, 5, mut starts, mut calls)
+    assert calls.map({ c => c.address.clone() }) == ["10.0.0.2:1", "10.0.0.3:1"] && calls.map({ c => c.hinted }) == [false, true]
+    x.config.looks[0].addresses.push("10.0.0.4:1")
+    calls = []
+    plan(mut x, 20 * SECOND, mut starts, mut calls)
+    assert calls.map({ c => c.address.clone() }) == ["10.0.0.4:1", "10.0.0.2:1", "10.0.0.3:1"]
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/h")?
+        assert samebox.shelf.hints(x, b.id).len() == 1 && take_in(mut x, samebox.config.Saved { path: "/v", ..b.clone() }) == "" && x.told.is_empty()
+    }
+}
+
+test "an address of a connected computer is tried again after a minute, and another one that answers there is let in" {
+    let b = samebox.config.Saved { addresses: ["10.0.0.1:1"], ..blank(std.enc.hex_str(Vec.filled<u8>(32, 1u8)), "Work", "", "0000000000000001") }
+    let x = samebox.world.World.new(samebox.world.Facts { home: "/h", user: "/u", search: 1, unit: "" }, samebox.config.Config { device: "aaaaaaaaaaaaaaaa", name: "me", boxes: [], looks: [b.clone()] }, "5555555555555555")
+    samebox.shelf.care(mut x, b.id, 0)
+    x.tries.insert("${b.id} 10.0.0.1:1", samebox.world.Try { next: 0, wait: SECOND, device: "bbbbbbbbbbbbbbbb" })
+    x.guests.insert(1, samebox.shelf.Guest { box: b.id.clone(), device: "bbbbbbbbbbbbbbbb", name: "b", instance: "1", address: "10.0.0.3:1" })
+    let (starts, calls): (Vec<str>, Vec<samebox.node.Target>) = ([], [])
+    for at in 5..65 { plan(mut x, at * SECOND, mut starts, mut calls) }
+    assert calls.is_empty()
+    plan(mut x, 65 * SECOND, mut starts, mut calls)
+    assert calls.len() == 1
+    plan(mut x, 90 * SECOND, mut starts, mut calls)
+    assert calls.len() == 1
+    x.guests = Map.new()
+    plan(mut x, 91 * SECOND, mut starts, mut calls)
+    assert calls.len() == 2
+}
+
+priv fn of(device: str, address: str) -> samebox.config.Known { samebox.config.Known { device: device.clone(), name: "n", address: address.clone(), seen: 1 } }
+
+test "an address saved for two computers is one address, and one in use is left alone" {
+    let b = samebox.config.Saved { known: [of("bbbbbbbbbbbbbbbb", "10.0.0.1:1"), of("bbbbbbbbbbbbbbbb", "10.0.0.3:1"), of("cccccccccccccccc", "10.0.0.1:1")], ..blank(std.enc.hex_str(Vec.filled<u8>(32, 1u8)), "Work", "", "0000000000000001") }
+    let x = samebox.world.World.new(samebox.world.Facts { home: "/h", user: "/u", search: 1, unit: "" }, samebox.config.Config { device: "aaaaaaaaaaaaaaaa", name: "me", boxes: [], looks: [b.clone()] }, "5555555555555555")
+    samebox.shelf.care(mut x, b.id, 0)
+    x.guests.insert(1, samebox.shelf.Guest { box: b.id.clone(), device: "bbbbbbbbbbbbbbbb", name: "b", instance: "1", address: "10.0.0.3:1" })
+    let (starts, calls): (Vec<str>, Vec<samebox.node.Target>) = ([], [])
+    for at in 5..65 { plan(mut x, at * SECOND, mut starts, mut calls) }
+    assert calls.is_empty()
+    for at in 65..69 { plan(mut x, at * SECOND, mut starts, mut calls) }
+    assert calls.map({ c => c.address.clone() }).all({ a => a == "10.0.0.1:1" }) && calls.len() == 1
+}
+
+test "somebody who only looks does not stop the call to that computer, and syncing a box ends looking into it" {
+    let b = samebox.config.Saved { addresses: ["10.0.0.2:1"], ..blank(std.enc.hex_str(Vec.filled<u8>(32, 1u8)), "Work", "/w", "0000000000000001") }
+    let x = samebox.world.World.new(samebox.world.Facts { home: "/h", user: "/u", search: 1, unit: "" }, samebox.config.Config { device: "aaaaaaaaaaaaaaaa", name: "me", boxes: [b.clone()], looks: [b.clone()] }, "5555555555555555")
+    let l = samebox.world.Link { box: b.id.clone(), device: "bbbbbbbbbbbbbbbb", name: "other", address: "10.0.0.2:1", instance: "9", ours: false, looks: true, closing: false, ready: true, left_files: 0, left_bytes: 0, owed: 0, asked: Set.new(), queued: 0, out: [] }
+    x.links.insert(1, l.clone())
+    assert !known_links(x, b, "10.0.0.2:1", "bbbbbbbbbbbbbbbb")
+    x.links.insert(2, samebox.world.Link { looks: false, ..l })
+    assert known_links(x, b, "10.0.0.2:1", "") && known_links(x, b, "", "bbbbbbbbbbbbbbbb")
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/h")?
+        assert take_in(mut x, samebox.config.Saved { path: "/v", ..b.clone() }) == "" && x.config.looks.is_empty()
     }
 }
 

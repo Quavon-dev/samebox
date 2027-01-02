@@ -66,7 +66,7 @@ test "a box says what is true about it" {
 test "news about members spreads, but not about ourselves, strangers' nonsense or long gone computers" {
     let w = sample()
     let now: i64 = 100_000_000
-    gossip(mut w, "one", [k("aaaaaaaaaaaaaaaa", "a", now), k("not hex", "b", now), k("cccccccccccccccc", "c", now), k("dddddddddddddddd", "d", 5), k("eeeeeeeeeeeeeeee", "e", now * 2)], now)
+    gossip(mut w, "one", [k("aaaaaaaaaaaaaaaa", "a", now), k("not hex", "b", now), k("cccccccccccccccc", "c", now), k("dddddddddddddddd", "d", 5), k("eeeeeeeeeeeeeeee", "e", now * 2), k("ffffffffffffffff", "", now)], now)
     assert w.config.boxes[0].known.len() == 1 && w.config.boxes[0].known[0].address == "c"
     gossip(mut w, "one", [k("cccccccccccccccc", "old", now - 9)], now)
     assert w.config.boxes[0].known[0].address == "c"
@@ -104,4 +104,33 @@ test "troubles from countless computers stay few" {
     for i in 0..1000 { complain(mut w, "$i", "no") }
     complain(mut w, "3", "still no")
     assert w.trouble.len() < 100 && w.trouble.lookup("3") == .Some("still no")
+}
+
+test "a computer that only looks changes nothing about the box" {
+    let w = sample()
+    let .Some(conn) = meet(mut w, Link { looks: true, left_bytes: 9, ready: false, ..link("9999999999999999", false) }) else { assert false; return }
+    assert state(w) == "alone" && view(w, w.config.boxes[0], 100).lookers == ["other"]
+    assert w.live.get_view("one") is .Some(l) && l.inbox.len() == 1 && l.inbox[0] is .Looks { .. }
+    leave(mut w, conn)
+    assert view(w, w.config.boxes[0], 100).lookers.is_empty()
+    acquaint(mut w, "one", k("bbbbbbbbbbbbbbbb", "x", 50))
+    let .Some(again) = meet(mut w, Link { looks: true, ..link("9999999999999999", false) }) else { assert false; return }
+    assert state(w) == "waiting" && !view(w, w.config.boxes[0], 100).computers[0].online && friends(w, "one", 100)[0].seen == 50
+    assert meet(mut w, link("9999999999999999", true)) is .Some(_)
+    assert open_links(w) == 2 && state(w) == "same"
+    leave(mut w, again)
+    assert state(w) == "same"
+}
+
+test "one address is called once at a time, and one box cannot take every line" {
+    let w = sample()
+    w.config.looks = [samebox.config.Saved { id: id.clone(), ..w.config.boxes[0].clone() } for id in ["one", "two", "three"]]
+    w.lines.insert(99, "synced a:1")
+    let first = line(mut w, "one", "a:1", 3)
+    assert first != 0 && line(mut w, "one", "a:1", 3) == 0 && line(mut w, "two", "a:1", 3) != 0
+    w.lines.insert(first, "one ")
+    assert line(mut w, "one", "a:1", 3) != 0 && line(mut w, "one", "b:1", 3) != 0 && line(mut w, "one", "c:1", 3) == 0
+    assert line(mut w, "two", "b:1", 3) != 0 && line(mut w, "two", "c:1", 3) != 0 && line(mut w, "three", "a:1", 3) == 0
+    let _ = w.lines.remove(first)
+    assert line(mut w, "three", "a:1", 3) != 0
 }

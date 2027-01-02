@@ -26,6 +26,7 @@ pub enum Job {
 
 pub enum Note {
     Joined { conn: u64, device: str, name: str },
+    Looks { conn: u64 },
     Left { conn: u64 },
     Sent { conn: u64 },
     Index { conn: u64, entries: Vec<samebox.state.Entry> },
@@ -68,6 +69,7 @@ pub struct Engine {
     pub room: u64 = MAX_OFFERS,
     pub outrun: bool = false,
     priv listed: Map<u64, u64>,
+    priv lookers: Set<u64> = Set.new(),
     priv told: (u64, u64),
     priv next_tell: u64,
     priv next_sweep: Option<u64>,
@@ -217,6 +219,7 @@ priv fn tidy(mut e: Engine, for_room: bool) -> bool needs { std.sys.Fs, std.sys.
 priv fn drop_peer(mut e: Engine, conn: u64) {
     let _ = e.peers.remove(conn)
     let _ = e.listed.remove(conn)
+    let _ = e.lookers.remove(conn)
     for piece in e.asked.keys() { if e.asked.lookup(piece) == .Some(conn) { let _ = e.asked.remove(piece); let _ = e.excused.remove(piece) } }
     for path in e.offers.keys() {
         let kept = (e.offers.lookup(path) ?? []).filter { o => o.conn != conn }
@@ -237,6 +240,12 @@ pub fn on(mut e: Engine, move note: Note) needs { std.sys.Fs, std.sys.Clock } fa
             if e.peers.len() == 1 { for path in e.problems.keys() { if !here(e, path) { hush(mut e, path) } } }
             e.news.push(News { kind: "connected", path: "", from: name, size: 0 })
             publish(mut e)?
+            e.listed.insert(conn, 0)
+            go_on(mut e, conn)
+        }
+        .Looks { conn } => {
+            publish(mut e)?
+            let _ = e.lookers.insert(conn)
             e.listed.insert(conn, 0)
             go_on(mut e, conn)
         }
@@ -307,6 +316,7 @@ priv fn publish(mut e: Engine) needs { std.sys.Fs } fails { std.sys.IoError } {
     for entry in changed { if entry.deleted { hush(mut e, entry.path) } else if worn(entry) { say(mut e, entry.path, WORN) } }
     for entry in changed { hold(mut e, entry) }
     for conn in e.peers.keys() { send_index(mut e, conn, changed) }
+    for conn in e.lookers.items() { send_index(mut e, conn, changed) }
 }
 
 priv fn best(mut e: Engine, path: str) -> Option<Offer> {

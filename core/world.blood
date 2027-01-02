@@ -24,6 +24,7 @@ pub struct Link {
     pub asked: Set<str>,
     pub queued: u64,
     pub out: Vec<samebox.engine.Job>,
+    pub looks: bool = false,
 }
 
 pub struct Live {
@@ -108,7 +109,14 @@ pub struct World {
     pub phone_port: u16,
     pub receiving: Set<str>,
     pub texts: Vec<samebox.texts.Text> = [],
+    pub views: Map<str, samebox.shelf.View> = Map.new(),
+    pub guests: Map<u64, samebox.shelf.Guest> = Map.new(),
+    pub orders: Vec<samebox.shelf.Order> = [],
+    pub fetching: Set<str> = Set.new(),
+    pub told: Map<str, Vec<samebox.shelf.Hint>> = Map.new(),
+    pub led: Map<u64, str> = Map.new(),
     pub tries: Map<str, Try>,
+    pub lines: Map<u64, str> = Map.new(),
     pub probed: u64 = 0,
     pub seeking: Vec<[u8; 32]>,
     pub sought: Map<str, Vec<str>>,
@@ -201,19 +209,27 @@ pub fn meet(mut w: World, link: Link) -> Option<u64> {
     let ours_first = w.instance < link.instance
     for conn in w.links.keys() {
         let .Some(old) = w.links.get_view(conn) else { continue }
-        if old.box != link.box || old.device != link.device || old.closing { continue }
+        if old.box != link.box || old.device != link.device || old.looks != link.looks || old.closing { continue }
         if old.instance == link.instance && old.ours == ours_first && link.ours != ours_first { return .None }
         alter(mut w, conn) { mut l => l.closing = true }
     }
     let conn = next_id(mut w)
     w.links.insert(conn, link.clone())
-    tell(mut w, link.box, .Joined { conn, device: link.device.clone(), name: link.name.clone() })
+    tell(mut w, link.box, if link.looks { .Looks { conn } } else { .Joined { conn, device: link.device.clone(), name: link.name.clone() } })
     .Some(conn)
 }
 
 pub fn leave(mut w: World, conn: u64) {
     let .Some(l) = w.links.remove(conn) else { return }
     tell(mut w, l.box, .Left { conn })
+}
+
+pub fn line(mut w: World, box: str, address: str, most: u64) -> u64 {
+    let names = w.lines.values()
+    if names.contains("$box $address") || names.filter({ n => w.config.looks.any { b => n.starts_with("${b.id} ") } }).len() >= most * 2 || names.filter({ n => n.starts_with("$box ") }).len() >= most { return 0 }
+    let id = next_id(mut w)
+    w.lines.insert(id, "$box $address")
+    id
 }
 
 pub fn acquaint(mut w: World, id: str, who: samebox.config.Known) {
@@ -232,7 +248,7 @@ pub fn friends(w: World, id: str, now: i64) -> Vec<samebox.config.Known> {
     let out: Vec<samebox.config.Known> = []
     for k in b.known {
         if now - k.seen > FORGOTTEN { continue }
-        let online = w.links.values().any { l => l.box == id && l.device == k.device && !l.closing }
+        let online = w.links.values().any { l => l.box == id && l.device == k.device && !l.looks && !l.closing }
         out.push(samebox.config.Known { seen: if online { now / 3600 * 3600 } else { k.seen }, ..k.clone() })
     }
     out
@@ -240,16 +256,20 @@ pub fn friends(w: World, id: str, now: i64) -> Vec<samebox.config.Known> {
 
 pub fn gossip(mut w: World, id: str, known: Vec<samebox.config.Known>, now: i64) {
     let .Some(b) = find(w, id) else { return }
+    if learn(w.config.device, mut b.known, known, now) { put(mut w, b) }
+}
+
+pub fn learn(me: str, mut all: Vec<samebox.config.Known>, told: Vec<samebox.config.Known>, now: i64) -> bool {
     let news = false
-    for k in known {
-        if k.device == w.config.device || k.device.len() != 16 || !std.enc.is_lower_hex(k.device) || k.address.len() > 260 || k.seen < 0 || k.seen > now + 86400 || now - k.seen > FORGOTTEN { continue }
-        let mine = b.known.filter { o => o.device == k.device }
-        if (if mine.is_empty() { b.known.len() >= MEMBERS } else { mine[0].seen >= k.seen || mine[0].address == k.address }) { continue }
-        b.known.retain { o => o.device != k.device }
-        b.known.push(samebox.config.Known { name: samebox.config.plain(k.name), ..k.clone() })
+    for k in told {
+        if k.device == me || k.device.len() != 16 || !std.enc.is_lower_hex(k.device) || k.address.len() > 260 || k.address.contains(" ") || k.seen < 0 || k.seen > now + 86400 || now - k.seen > FORGOTTEN { continue }
+        let mine = all.filter { o => o.device == k.device }
+        if (if mine.is_empty() { k.address.is_empty() || all.len() >= MEMBERS } else { mine[0].seen >= k.seen || mine[0].address == k.address }) { continue }
+        all.retain { o => o.device != k.device }
+        all.push(samebox.config.Known { name: samebox.config.plain(k.name), ..k.clone() })
         news = true
     }
-    if news { put(mut w, b) }
+    news
 }
 
 pub fn note(mut w: World, at: i64, box: str, news: samebox.engine.News) {
@@ -266,7 +286,7 @@ priv fn state_of(w: World, b: samebox.config.Saved, l: Live) -> str {
     let online = false
     let busy = l.left_files > 0
     for x in w.links.values_view() {
-        if x.box != b.id || x.closing { continue }
+        if x.box != b.id || x.closing || x.looks { continue }
         online = true
         if !x.ready || x.left_files > 0 { busy = true }
     }
@@ -282,7 +302,7 @@ priv fn shown(w: World, b: samebox.config.Saved, l: Live, now: i64) -> samebox.c
     let computers: Vec<samebox.control.Computer> = []
     for k in b.known {
         let c = samebox.control.Computer { id: k.device.clone(), name: k.name.clone(), address: k.address.clone(), online: false, seen: k.seen, left: 0 }
-        for x in w.links.values_view() { if x.box == b.id && x.device == k.device && !x.closing { c.online = true; c.seen = now; c.left = x.left_bytes; c.name = x.name.clone() } }
+        for x in w.links.values_view() { if x.box == b.id && x.device == k.device && !x.looks && !x.closing { c.online = true; c.seen = now; c.left = x.left_bytes; c.name = x.name.clone() } }
         computers.push(c)
     }
     computers.sort_by { (one: samebox.control.Computer, two: samebox.control.Computer) -> Ordering => one.name.cmp(two.name) }
@@ -293,5 +313,6 @@ priv fn shown(w: World, b: samebox.config.Saved, l: Live, now: i64) -> samebox.c
         id: b.id.clone(), name: b.name.clone(), path: b.path.clone(), state: state_of(w, b, l), detail: l.error.clone(), files: l.files, bytes: l.bytes,
         ready: l.ready, history_bytes: l.history_bytes, left_files: l.left_files, left_bytes: l.left_bytes, speed: l.speed, keep_days: b.keep_days, limit: b.limit,
         conflicts: l.conflicts.clone(), problems: l.problems.clone(), addresses: b.addresses.clone(), computers, parts,
+        lookers: [x.name.clone() for x in w.links.values().filter { x => x.box == b.id && x.looks && !x.closing }],
     }
 }

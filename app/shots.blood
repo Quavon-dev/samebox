@@ -1,8 +1,9 @@
 namespace samebox.app
 
-const SHOTS: [str; 23] = [
+const SHOTS: [str; 27] = [
     "first", "same", "syncing", "history", "conflict", "pair", "settings", "paused", "error"
     "alone", "many", "create", "join", "linked", "stop", "key", "computer", "lost", "loading", "send", "offer", "phone", "incoming"
+    "look", "search", "nobody", "peek"
 ]
 
 priv const NOW: i64 = 1_800_000_000
@@ -27,6 +28,8 @@ priv fn sample_event(id: u64, minutes: i64, kind: str, path: str, from: str) -> 
 priv fn sample_version(path: str, hours: i64, size: u64, live: bool) -> samebox.control.Version {
     samebox.control.Version { path: path.clone(), id: "$path$hours", at: NOW - hours * 3600, size, live }
 }
+
+priv fn sample_row(name: str, size: u64) -> samebox.look.Row { samebox.look.Row { name: name.clone(), path: "Photos/2026/$name", folder: false, size, modified: (NOW - 90_000) * 1_000_000_000 } }
 
 fn sample(name: str) -> Model {
     let m = Model { home: "/home/sample", now: NOW, link: .Ready, calm: true }
@@ -134,6 +137,23 @@ fn sample(name: str) -> Model {
                 return m
             }
             if name != "send" { show_code(mut m, 4) } else { m.problem = "The code has 12 letters and digits." }
+        }
+        "look" | "search" | "nobody" => {
+            m.status.looks = [samebox.control.Looked { id: "archive", name: "Archive" }]
+            m.box = "archive"
+            m.page = .Look
+            m.folder = "Photos/2026"
+            m.shelf = .Some(samebox.control.Page {
+                rows: [samebox.look.Row { name: "Summer", path: "Photos/2026/Summer", folder: true, size: 3_200_000_000, modified: 0 }, sample_row("Beach.jpg", 4_100_000), sample_row("Mountain hut in the evening light.heic", 2_900_000), sample_row("backup.tar", 820_000_000)]
+                total: 1_320, hosts: ["Studio", "ThinkPad"], ready: true
+            })
+            if name == "search" { m.form.search = "a"; m.transfers = [samebox.control.Transfer { id: 3, sending: false, state: "moving", name: "Summer", with: "Studio", files: 210, bytes: 3_200_000_000, moved: 1_310_000_000, look: true }] }
+            if name == "nobody" { m.folder = ""; m.shelf = .Some(samebox.control.Page {}) }
+        }
+        "peek" => {
+            m.sheet = .Join
+            m.form.code = "k7qp-3m9x-tw4c"
+            m.peek = true
         }
         "stop" => m.sheet = .Forget
         "key" => m.sheet = .Reset

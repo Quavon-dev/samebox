@@ -32,6 +32,10 @@ Each computer calls out on the local network every five seconds, and every secon
 
 A pairing code has 60 random bits. Both computers stretch it into a temporary key, prove to each other that they know it, and the first one hands over the real key of the box through the encrypted connection. The code is then used up.
 
+## Looking without keeping
+
+A computer that only looks says so when it connects. It gets the list of files and asks for pieces like any other, but it never sends a list, and the others do not count it as a computer that has the files. When several computers are on, their lists are put together and the newest version of each file is shown, by the same rule that syncing uses. The list is only in memory and goes half a minute after the last look. A fetched file is put together next to its destination, piece by piece, each checked against its fingerprint. If a computer leaves, the next one that has the same version carries on. A file you only open goes into `opened` in the folder of the settings, and is used again if it is still the same version.
+
 ## Sending once
 
 `samebox send` makes a code like the one for pairing, but stretches it into a different key, so it cannot open a box. The other computer finds the sender by that code and gets a list of names and sizes. It checks every name, collects the files in a hidden folder and compares each with its SHA-256 fingerprint. Only when all have arrived do they appear in the folder you chose. A name that is taken gets a number. After a broken connection the transfer carries on where it stopped.
@@ -77,6 +81,8 @@ This runs 3,000 stories of three computers. In each, files are edited, renamed, 
 | `core/air.blood` | direct Wi-Fi between Macs |
 | `core/phone.blood`, `core/page.blood`, `core/qr.blood` | sending with a phone: the service, its page and the QR code |
 | `core/near.blood` | devices nearby |
+| `core/look.blood` | looking into a box: the connection, and one list from several computers; no files, no settings |
+| `core/shelf.blood` | the same in the service: who is asked, what is shown, fetching |
 | `core/texts.blood` | texts that arrived: limits, what is shown, saving one |
 | `beam/` | Samebeam, the library that speaks Quick Share and AirDrop |
 | `core/world.blood`, `core/service.blood` | boxes, computers and the background service |
