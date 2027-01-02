@@ -100,6 +100,9 @@ test "a folder for receiving says when it is synced, and never lies in the histo
         let boxes: Vec<samebox.config.Saved> = [samebox.config.Saved { id: "b", name: "Box", path: "$root/all/Box", key: "", device: "aaaaaaaaaaaaaaaa", begun: true, paused: false, keep_days: 30, limit: 0, addresses: [], known: [] }]
         for name in ["all/Box", "all/Box/photos", "all/Box/not/yet"] { assert note(boxes, "$root/$name").starts_with("This folder is synced.") }
         assert note(boxes, "$root/all").starts_with("One of your synced folders")
+        let without = samebox.config.Saved { skip: ["photos", "gone"], ..boxes[0].clone() }
+        for name in ["photos", "photos/new", "gone", "gone/new"] { assert turned_off(without, "$root/all/Box/$name") && note([without.clone()], "$root/all/Box/$name") == "This folder is turned off here, so nothing in it is synced." }
+        for name in ["all/Box", "all/Box/other", "other/photos"] { assert !turned_off(without, "$root/$name") }
         if std.os.target() is .MacOs {
             let off = samebox.config.Saved { skip: ["B\u{fc}cher"], ..boxes[0].clone() }
             assert !turned_off(off, "$root/all/Box/Bu\u{308}cher/a")
@@ -293,7 +296,6 @@ test "a copy is never put where a folder that is off would be" {
         for p in ["/w/v/deep", "/w/other", "/elsewhere/v"] { std.sys.Fs.make_dir_all(p)? }
         let b = samebox.config.Saved { skip: ["v"], ..blank(std.enc.hex_str(Vec.filled<u8>(32, 1u8)), "Work", "/w", "0000000000000001") }
         for p in ["/w/v", "/w/v/a", "/w/v/deep/new/a"] { assert turned_off(b, p) }
-        assert note([b.clone()], "/w/v").contains("turned off here") && note([b.clone()], "/w/other").contains("also goes to your other computers")
         for p in ["/w/a", "/w/other/v", "/w/v2/a", "/elsewhere/v/a", "/w"] { assert !turned_off(b, p) }
     }
 }
