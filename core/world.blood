@@ -109,6 +109,7 @@ pub struct World {
     pub receiving: Set<str>,
     pub texts: Vec<samebox.texts.Text> = [],
     pub tries: Map<str, Try>,
+    pub probed: u64 = 0,
     pub seeking: Vec<[u8; 32]>,
     pub sought: Map<str, Vec<str>>,
     pub looking: u64,

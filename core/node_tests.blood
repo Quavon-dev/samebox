@@ -147,12 +147,37 @@ test "calling a connected computer at another address does not disturb the conne
             defer { std.sync.Shared.release_mutex(move me); std.sync.Shared.release_mutex(move host) }
             scope {
                 let called = fork { guest(host, listener) }
-                dial(me, Target { box: "b", address: at.clone() })
+                dial(me, Target { box: "b", address: at.clone(), probe: true })
                 called.join_ok()
             }
             host.with_mutex { mut x => assert undisturbed(x) }
             me.with_mutex { mut x => assert undisturbed(x) && x.tries.get_view("b $at") is .Some(t) && t.device == "bbbbbbbbbbbbbbbb" }
         }
+    }
+}
+
+test "a call to an address that is not known yet replaces a connection that may be dead" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let at = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        let (me, host) = (linked_to("1111111111111111", "aaaaaaaaaaaaaaaa", "2222222222222222"), linked_to("2222222222222222", "bbbbbbbbbbbbbbbb", "1111111111111111"))
+        defer { std.sync.Shared.release_mutex(move me); std.sync.Shared.release_mutex(move host) }
+        let replaced = false
+        scope {
+            let called = fork { guest(host, listener) }
+            let calling = fork { dial(me, Target { box: "b", address: at.clone() }) }
+            for _ in 0..300 {
+                replaced = (me.with_mutex { mut x => x.last > 0 && x.links.get_view(7) is .Some(l) && l.closing }) && (host.with_mutex { mut x => x.last > 0 })
+                if replaced { break }
+                std.sys.Clock.sleep(std.time.millis(10))
+            }
+            me.with_mutex { mut x => samebox.world.part(mut x, "b") }
+            host.with_mutex { mut x => samebox.world.part(mut x, "b") }
+            called.join_ok()
+            calling.join_ok()
+        }
+        assert replaced
     }
 }
 

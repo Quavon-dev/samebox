@@ -211,11 +211,13 @@ priv fn plan(mut x: samebox.world.World, now: u64, mut starts: Vec<str>, mut cal
             let name = "${b.id} $address"
             let t = x.tries.lookup(name) ?? samebox.world.Try { next: 0, wait: SECOND, device: device.clone() }
             if known_links(x, b, address, "") { continue }
-            let (call, next, idle) = rest(known_links(x, b, address, if t.device.is_empty() { device } else { t.device }), t.next, t.idle, now)
+            let busy = known_links(x, b, address, if t.device.is_empty() { device } else { t.device })
+            let (call, next, idle) = rest(busy, t.next, t.idle, now)
             if !call { if idle != t.idle { x.tries.insert(name, samebox.world.Try { next, wait: t.wait, device: t.device, idle }) }; continue }
+            if busy { if now < x.probed + SECOND { continue }; x.probed = now }
             let wait = std.num.min(t.wait * 2, MAX_WAIT)
             x.tries.insert(name, samebox.world.Try { next: now + wait, wait, device: t.device })
-            calls.push(samebox.node.Target { box: b.id.clone(), address: address.clone() })
+            calls.push(samebox.node.Target { box: b.id.clone(), address: address.clone(), probe: busy })
         }
     }
     for id in starts { samebox.world.change(mut x, id) { mut l => l.running = true } }
