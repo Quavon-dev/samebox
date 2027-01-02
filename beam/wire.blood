@@ -18,6 +18,11 @@ pub fn gone(fd: std.os.Fd) -> bool needs { std.sys.Poll } { seen(fd) { e => e.ha
 
 pub fn waiting(fd: std.os.Fd) -> bool needs { std.sys.Poll } { seen(fd) { e => e.readable } }
 
+pub fn free(fd: std.os.Fd) -> bool needs { std.sys.Clock, std.sys.Poll } {
+    let room: Option<()> = try ready(fd, std.sys.Interest.of(.Writable), std.sys.Clock.now().to_i64() + 1_000_000)
+    room is .Some(_)
+}
+
 priv fn seen(fd: std.os.Fd, which: std.sys.PollEvent -> bool) -> bool needs { std.sys.Poll } {
     let events: Vec<std.sys.PollEvent> = []
     let _: Option<()> = try {
@@ -34,11 +39,11 @@ pub fn more(fd: std.os.Fd, mut into: std.bytes.Bytes, most: u64, end: i64) -> u6
     std.sys.Net.recv_upto(fd, mut into, most)?
 }
 
-pub fn send(fd: std.os.Fd, bytes: [u8]) needs { std.sys.Net, std.sys.Clock, std.sys.Poll } fails { std.sys.IoError, std.tasks.Timeout } {
+pub fn send(fd: std.os.Fd, bytes: [u8], end: i64 = std.i64.MAX) needs { std.sys.Net, std.sys.Clock, std.sys.Poll } fails { std.sys.IoError, std.tasks.Timeout } {
     std.sys.Net.set_nonblocking(fd, true)?
     let done: u64 = 0
     while done < bytes.len {
-        ready(fd, std.sys.Interest.of(.Writable), within(STALL))?
+        ready(fd, std.sys.Interest.of(.Writable), std.num.min(within(STALL), end))?
         done += std.sys.Net.send_vectored2(fd, bytes[done..bytes.len], [])?
     }
 }

@@ -224,8 +224,8 @@ priv fn progress(t: samebox.control.Transfer) -> str {
         "asking" => "… ${t.with} offers ${t.name} (${size(t.bytes)}), code ${t.code}",
         "comparing" => "… ${t.with} accepted, code ${t.code}",
         "moving" => "${if t.sending { "↑" } else { "↓" }} ${t.name}, ${size(t.moved)} of ${size(t.bytes)}",
-        "placing" => "… putting everything in place",
-        "done" => if t.only_texts() { "= ${samebox.texts.count(t.texts)} from ${t.with}; read with: samebox texts" } else if t.sending { "= ${t.with} has it" } else { "= ${t.name} from ${t.with} is in ${t.path}${if t.texts > 0 { "; read ${samebox.texts.count(t.texts)} with: samebox texts" } else { "" }}" },
+        "placing" => if t.sending { "… waiting for ${t.with} to confirm" } else { "… putting everything in place" },
+        "done" => if t.unsure { "? probably arrived; ${t.with} did not confirm it, so please check there" } else if t.only_texts() { "= ${samebox.texts.count(t.texts)} from ${t.with}; read with: samebox texts" } else if t.sending { "= ${t.with} has it" } else { "= ${t.name} from ${t.with} is in ${t.path}${if t.texts > 0 { "; read ${samebox.texts.count(t.texts)} with: samebox texts" } else { "" }}" },
         "cancelled" => "× cancelled",
         _ => "! ${t.why}",
     }
@@ -255,12 +255,16 @@ priv fn agreed(code: str) -> bool needs { std.sys.Stdio } fails { std.sys.IoErro
 priv fn accompany(home: str, id: u64, texts: bool = false) needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, Wrong } {
     let bell = std.sys.Signals.open([.Int, .Term, .Hup])?
     defer { let _ = try std.sys.Signals.close(move bell) }
-    let (last, spoken, shown) = ("", 0u64, 0u64)
+    let (last, spoken, shown, stop) = ("", 0u64, 0u64, false)
     loop {
         let mine = ask(home, "transfers", "", "", "")?.transfers.filter { t => t.id == id }
         if mine.is_empty() { fail Wrong { why: "the background service was restarted; start again. samebox get carries on with the same code" } }
-        if std.sys.Signals.try_recv(bell)? is .Some(_) { let _: Option<samebox.control.Reply> = try ask(home, "cancel", "", "", "$id") }
         let t = mine[0].clone()
+        if std.sys.Signals.try_recv(bell)? is .Some(_) { stop = true }
+        if stop {
+            if t.sending && t.state == "placing" { fail Wrong { why: "everything was sent, so the files may still arrive on ${t.with}" } }
+            let _: Option<samebox.control.Reply> = try ask(home, "cancel", "", "", "$id")
+        }
         if texts {
             for n in ask(home, "texts", "", "", "")?.texts { if n.by == id && n.id > shown { if text_of(home, n.id)? is .Some(text) { show_text(text, std.sys.Stdio.is_tty(1)) }; shown = n.id } }
         }

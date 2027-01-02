@@ -57,6 +57,7 @@ pub struct Transfer {
     pub near: bool = false,
     pub code: str = "",
     pub texts: u64 = 0,
+    pub unsure: bool = false,
 }
 
 @derive(std.Json)

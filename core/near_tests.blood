@@ -186,7 +186,7 @@ priv fn live(base: str) -> Live needs { std.sys.Net, std.sys.Poll, std.sys.Fs, s
         try {
             let fd = std.sys.Net.connect(to, .None)?
             defer std.sys.Net.close_quiet(move fd)
-            samebeam.quick.send(fd, "Me", 1, items, { => true }, { _ => true }) { _ => }?
+            let _ = samebeam.quick.send(fd, "Me", 1, items, { => true }, { _ => true }) { _ => }?
             cancelled = w.with_mutex { mut y => samebox.parcel.cancel(mut y, 1) }
         } catch { samebeam.quick.Broken { why } => told = why, _ => told = "?" }
         host.join_ok()
@@ -211,6 +211,42 @@ test "a cancel after the sender was told does not take the files away" {
             } else {
                 assert got.how.state == "done" && got.how.path == "$into/a" && std.sys.Fs.read_text("$into/a")? == "a" && std.sys.Fs.list(into)?.len() == 1
             }
+        }
+    }
+}
+
+test "what a device nearby did not confirm is not called sent" {
+    provide { std.sys.Host, std.tasks.PoolTasks, samebeam.mdns.Ether } {
+        for (confirmed, body) in [(true, "a"), (false, "a"), (true, "")] {
+            let t = std.r#test.TempDir.new()?
+            defer std.r#test.TempDir.close_quiet(move t)
+            let base = t.path().clone()
+            std.sys.Fs.write("$base/a", std.bytes.of_str(body))?
+            let items = samebeam.quick.items(["$base/a"], { _ => false })?
+            let door = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+            defer std.sys.Net.close_quiet(move door)
+            let x = world()
+            x.near.spots.push(Spot { id: "s", name: "S", kind: 1, at: [std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, std.sys.Net.local_port(door)?)], seen: 0 })
+            x.transfers.insert(1, samebox.control.Transfer { id: 1, sending: true, state: "waiting", name: "a", near: true, bytes: 1 })
+            let w = std.sync.Shared.new_mutex<samebox.world.World>(move x)
+            defer std.sync.Shared.release_mutex(move w)
+            let gifts = std.sync.Channel.new<Gift>(1)
+            defer std.sync.Channel.release(move gifts)
+            scope {
+                let host = fork { let _: Option<()> = try {
+                    let fd = std.sys.Net.accept(door)?
+                    defer std.sys.Net.close_quiet(move fd)
+                    let _ = samebeam.quick.receive(fd, "$base/b", { _, _, _, _ => true }, { part => if part == 100 { let _ = w.with_mutex({ mut y => samebox.parcel.cancel(mut y, 1) }); if !confirmed { samebeam.mdns.cut(fd) } }; true }) { _ => }?
+                } }
+                let user = fork { while !(w.with_mutex { mut y => if y.transfers.lookup(1) is .Some(t) { t.state == "comparing" } else { true } }) { std.sys.Clock.sleep(std.time.millis(20)) }; let _ = samebox.parcel.update(w, 1) { mut t => t.state = "moving" } }
+                let _ = gifts.send(Gift { id: 1, to: "s", items })
+                gifts.close()
+                give(w, gifts)
+                user.join_ok()
+                host.join_ok()
+            }
+            let how = w.with_mutex { mut y => y.transfers.lookup(1) ?? samebox.control.Transfer { id: 0, sending: true, state: "", name: "" } }
+            assert how.state == "done" && how.unsure == !confirmed && how.moved == 1 && std.sys.Fs.read_text("$base/b/a")? == body
         }
     }
 }

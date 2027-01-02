@@ -5,6 +5,7 @@ priv const CALLERS: u64 = 40
 priv const HISTORY: str = "Samebox keeps old versions in this folder; choose another one"
 priv const DIALERS: u64 = 24
 priv const PATIENCE: u64 = 15_000_000_000
+priv const MINUTE: u64 = 60_000_000_000
 priv const MAX_WAIT: u64 = 30_000_000_000
 priv const PARCELS: u64 = 16
 priv const ERRANDS: u64 = 4
@@ -189,6 +190,12 @@ priv fn known_links(x: samebox.world.World, b: samebox.config.Saved, address: st
     x.links.values().any { l => l.box == b.id && !l.closing && (l.address == address || (!device.is_empty() && l.device == device)) }
 }
 
+priv fn rest(busy: bool, next: u64, idle: bool, now: u64) -> (bool, u64, bool) {
+    if busy && !idle { return (false, now + MINUTE, true) }
+    if idle && !busy { return (true, now, false) }
+    (now >= next, next, idle)
+}
+
 priv fn plan(mut x: samebox.world.World, now: u64, mut starts: Vec<str>, mut calls: Vec<samebox.node.Target>) {
     if x.tries.len() > samebox.world.TRIES { x.tries = Map.new() }
     for b in x.config.boxes {
@@ -203,10 +210,14 @@ priv fn plan(mut x: samebox.world.World, now: u64, mut starts: Vec<str>, mut cal
         for (address, device) in to {
             let name = "${b.id} $address"
             let t = x.tries.lookup(name) ?? samebox.world.Try { next: 0, wait: SECOND, device: device.clone() }
-            if now < t.next || known_links(x, b, address, if t.device.is_empty() { device } else { t.device }) { continue }
+            if known_links(x, b, address, "") { continue }
+            let busy = known_links(x, b, address, if t.device.is_empty() { device } else { t.device })
+            let (call, next, idle) = rest(busy, t.next, t.idle, now)
+            if !call { if idle != t.idle { x.tries.insert(name, samebox.world.Try { next, wait: t.wait, device: t.device, idle }) }; continue }
+            if busy { if now < x.probed + SECOND { continue }; x.probed = now }
             let wait = std.num.min(t.wait * 2, MAX_WAIT)
             x.tries.insert(name, samebox.world.Try { next: now + wait, wait, device: t.device })
-            calls.push(samebox.node.Target { box: b.id.clone(), address: address.clone() })
+            calls.push(samebox.node.Target { box: b.id.clone(), address: address.clone(), probe: busy })
         }
     }
     for id in starts { samebox.world.change(mut x, id) { mut l => l.running = true } }

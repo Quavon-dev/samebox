@@ -17,7 +17,7 @@ priv struct Gift { key: str, name: str }
 @derive(std.Json)
 priv struct Load { files: u64, bytes: u64 }
 
-pub struct Target { pub box: str, pub address: str }
+pub struct Target { pub box: str, pub address: str, pub probe: bool = false }
 
 struct Gone { why: str }
 
@@ -61,13 +61,20 @@ pub fn locate(address: str) -> Vec<std.sys.SocketAddr> needs { std.sys.Dns } {
     out ?? []
 }
 
-pub fn introduce(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std.os.Fd, mut k: samebox.session.Keys) -> Hello
-    needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout, samebox.session.Refused } {
+priv fn myself(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>) -> Hello needs { std.sys.Net } {
     let addresses = locals()
-    let mine = w.with_mutex { mut x =>
+    w.with_mutex { mut x =>
         Hello { instance: x.instance.clone(), device: x.config.device.clone(), name: x.config.name.clone(), port: x.port.to_u64(), addresses, version: samebox.control.VERSION.clone() }
     }
+}
+
+pub fn introduce(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std.os.Fd, mut k: samebox.session.Keys) -> Hello needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout, samebox.session.Refused } {
+    let mine = myself(w)
     samebox.session.send(fd, mut k.send, 'H', std.json.encode(mine), 0)?
+    greeting(fd, mut k, mine)?
+}
+
+fn greeting(fd: std.os.Fd, mut k: samebox.session.Keys, mine: Hello) -> Hello needs { std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout, samebox.session.Refused } {
     let theirs = try { std.json.decode<Hello>(text_of(samebox.session.recv(fd, mut k.recv)?, 'H')?)? } catch { std.json.Bad { .. } => fail bad(), _ => ? }
     if theirs.device.len() != 16 || !std.enc.is_lower_hex(theirs.device) || theirs.instance.len() != 16 || theirs.port == 0 || theirs.port > 65535 { fail bad() }
     if theirs.device == mine.device && theirs.instance != mine.instance {
@@ -86,10 +93,16 @@ priv fn reach(h: Hello, dialed: str) -> str needs { std.sys.Net } {
     if best.is_empty() { "" } else { "$best:${h.port}" }
 }
 
-priv fn linked(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std.os.Fd, mut k: samebox.session.Keys, id: str, dialed: str) -> str
+priv fn linked(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std.os.Fd, mut k: samebox.session.Keys, id: str, dialed: str, probe: bool = false) -> str
     needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
     fails { std.sys.IoError, std.tasks.Timeout, samebox.session.Refused } {
-    let h = introduce(w, fd, mut k)?
+    let h = if !probe { introduce(w, fd, mut k)? } else {
+        let mine = myself(w)
+        let theirs = greeting(fd, mut k, mine)?
+        if (w.with_mutex { mut x => x.links.values().any { l => l.box == id && !l.closing && l.instance == theirs.instance } }) { return theirs.device }
+        samebox.session.send(fd, mut k.send, 'H', std.json.encode(mine), 0)?
+        theirs
+    }
     let address = reach(h, dialed)
     let now = wall()
     let (found, root) = w.with_mutex { mut x =>
@@ -329,7 +342,7 @@ pub fn dial(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, t: Target)
             let fd = std.sys.Net.connect(at, .Some(std.os.Timespec { sec: 5, nsec: 0 }))?
             defer std.sys.Net.close_quiet(move fd)
             let k = with_timeout(std.time.seconds(DOORSTEP)) { samebox.session.call(fd, samebox.config.key_of(b))? }
-            linked(w, fd, mut k, t.box, t.address)?
+            linked(w, fd, mut k, t.box, t.address, t.probe)?
         }
         let .Some(who) = device else { continue }
         let soon = std.sys.Clock.now() + SECOND
