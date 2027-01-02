@@ -91,7 +91,7 @@ The files go straight from one device to the other, encrypted. With *Nearby*, co
 - **Works offline.** Everything is an ordinary folder on your disk. Changes go across when the other computer is back.
 - **Pause, speed limit, ignore rules.** Put a [`.sameboxignore`](docs/help.md#leave-files-out) in the folder to leave things out.
 - **Reach home from anywhere.** Add an address, for example from Tailscale or WireGuard, and it works outside your network too.
-- **Light and dark, small and quiet.** About 0.4% of one core and 10 to 50 MB of memory while nothing happens.
+- **Light and dark, small and quiet.** About 0.4% of one core and 10 to 50 MB of memory while nothing happens, more with very many files.
 
 <table>
 <tr>

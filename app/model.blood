@@ -70,6 +70,7 @@ enum Msg {
     Resolve { path: str, keep: bool }
     Only { look: bool }
     Enter { folder: str }
+    Inside { folder: str }
     Turn { from: u64 }
     Fetch { path: str, open: bool }
     Retry
@@ -142,6 +143,12 @@ fn Model.index(m: Model) -> Option<u64> {
 
 fn Model.looked(m: Model) -> Option<samebox.control.Looked> {
     for b in m.status.looks { if b.id == m.box { return .Some(b.clone()) } }
+    .None
+}
+
+fn Model.off(m: Model) -> Option<str> {
+    let parts = if m.index() is .Some(i) { m.status.boxes[i].parts.filter { p => !p.here } } else { [] }
+    for p in parts { if m.folder.is_empty() || samebox.state.under([p.name.clone()], m.folder) { return .Some(p.name.clone()) } }
     .None
 }
 
@@ -472,6 +479,11 @@ fn update(mut m: Model, move msg: Msg) {
             m.problem = ""
         }
         .Enter { folder } => enter(mut m, folder)
+        .Inside { folder } => {
+            m.page = .Look
+            m.missed = m.now
+            enter(mut m, folder)
+        }
         .Turn { from } => {
             m.from = from
             m.shelf = .None
@@ -526,7 +538,7 @@ priv fn take_status(mut m: Model, move reply: samebox.control.Reply) {
     incoming(mut m, m.status.transfers.clone())
     watch_clashes(mut m)
     let (synced, looked) = (m.index() is .Some(_), m.looked() is .Some(_))
-    let fits = match m.page { .Box => synced, .Look => looked, _ => synced || looked }
+    let fits = match m.page { .Box => synced, .Look => looked || m.off() is .Some(_), _ => synced || looked }
     if !fits && !(m.box.is_empty() && m.status.boxes.is_empty() && m.status.looks.is_empty()) {
         if m.sheet == .Pair || m.sheet == .Forget || m.sheet == .Reset || m.sheet == .Stay { m.sheet = .None }
         let page = m.page

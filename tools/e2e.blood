@@ -666,6 +666,73 @@ priv fn looking(host: samebox.tools.rig.Computer, guest: samebox.tools.rig.Compu
     for _ in 0..200 { if samebox.tools.rig.tree(guest.folder())? == samebox.tools.rig.tree(host.folder())? { break }; std.sys.Clock.sleep(std.time.millis(100)) }
     check(samebox.tools.rig.tree(guest.folder())? == samebox.tools.rig.tree(host.folder())?, "the box did not arrive")?
     check(guest.ask("status", "", "", "")?.looks.is_empty(), "the box is listed twice")?
+
+    say("a folder that is turned off can be looked into, and that does not turn it on")
+    guest.refuses(["look", "Box"], "no folder of Box is turned off")?
+    let _ = guest.say(["folders", "Box", "many", "off"])?
+    std.sys.Fs.remove_tree(guest.file("many"))?
+    let big = noise(1 << 20)?
+    let whole: Vec<u8> = []
+    for i in 0..40 { big[i] = big[i] ^ 255; whole.append_cloned(big) }
+    write(host.file("many/big.bin"), whole)?
+    write(guest.file("many/own.txt"), "only here")?
+    for _ in 0..100 { now = guest.say(["look", "Box", "many"])?; if now.contains("big.bin") { break }; std.sys.Clock.sleep(std.time.millis(100)) }
+    check(now.contains("big.bin") && now.contains("folder 1/") && !now.contains("own.txt"), "the list of the folder is wrong: $now")?
+    let top = guest.say(["look", "Box"])?
+    check(top.contains("many/") && !top.contains("fresh.txt"), "the list shows more than what is off: $top")?
+    check(guest.say(["look", "Box", "--find", "file 1.txt"])?.contains("many/folder 1/file 1.txt"), "a file in the folder was not found")?
+    guest.refuses(["look", "Box", "zeros.bin"], "not a folder that is turned off")?
+    guest.refuses(["fetch", "Box", "zeros.bin", into.clone()], "not a folder that is turned off")?
+    guest.refuses(["fetch", "Box", "many/big.bin", guest.file("many")], "this folder is turned off on this computer")?
+    guest.refuses(["fetch", "Box", "many", guest.folder()], "this folder is turned off on this computer")?
+    let here = samebox.tools.rig.tree(guest.folder())?
+    let _ = guest.say(["fetch", "Box", "many/folder 1", "$into/part"])?
+    check(samebox.tools.rig.tree("$into/part/folder 1")? == samebox.tools.rig.tree(host.file("many/folder 1"))?, "the folder arrived different")?
+    opened = open_one(guest, id, "many/folder 1/file 1.txt")?
+    check(opened.contains("/opened/") && text(opened) == text(host.file("many/folder 1/file 1.txt")), "a file of the folder could not be opened")?
+    check(samebox.tools.rig.tree(guest.folder())? == here && guest.box()?.state == "same" && guest.box()?.left_files == 0, "looking changed the box")?
+    check(host.box()?.lookers.is_empty() && guest.box()?.lookers.is_empty() && host.box()?.computers.len() == 1, "a computer that syncs is shown as looking")?
+
+    say("syncing goes on beside a large copy, also when both want the same pieces")
+    let _ = host.say(["limit", "Box", "20MB"])?
+    let ticket = guest.ask("fetch", id, "many/big.bin", into)?.transfers[0].id
+    write(host.file("twin.bin"), whole)?
+    write(host.file("small.txt"), "in between")?
+    for _ in 0..400 { if text(guest.file("small.txt")) == "in between" { break }; std.sys.Clock.sleep(std.time.millis(10)) }
+    check(text(guest.file("small.txt")) == "in between" && !transfer(guest, ticket)?.over(), "a small file had to wait for the copy")?
+    for _ in 0..400 { if transfer(guest, ticket)?.over() && std.sys.Fs.exists(guest.file("twin.bin"))? { break }; std.sys.Clock.sleep(std.time.millis(50)) }
+    check(transfer(guest, ticket)?.state == "done", "the large copy ended with: ${transfer(guest, ticket)?.state} ${transfer(guest, ticket)?.why}")?
+    check(std.sys.Fs.read("$into/big.bin")? == whole && std.sys.Fs.read(guest.file("twin.bin"))? == whole, "a piece got lost between copying and syncing")?
+
+    say("a copy does not wait for everything that is being sent the other way")
+    let _ = guest.say(["limit", "Box", "500kB"])?
+    let fresh: Vec<u8> = []
+    for _ in 0..4 { fresh.append_cloned(noise(1 << 20)?) }
+    write(guest.file("up.bin"), fresh)?
+    for _ in 0..300 { if guest.box()?.computers[0].left > 0 { break }; std.sys.Clock.sleep(std.time.millis(20)) }
+    std.sys.Clock.sleep(std.time.millis(500))
+    let _ = guest.say(["fetch", "Box", "many/folder 2/file 2.txt", "$into/part"])?
+    check(text("$into/part/file 2.txt") == "file number 2" && !std.sys.Fs.exists(host.file("up.bin"))?, "a small copy had to wait for the upload")?
+    for _ in 0..600 { if std.sys.Fs.exists(host.file("up.bin"))? { break }; std.sys.Clock.sleep(std.time.millis(50)) }
+    let _ = guest.say(["limit", "Box", "0"])?
+
+    say("turning the folder on ends the copy and brings everything")
+    let cut = guest.ask("fetch", id, "many/big.bin", into)?.transfers[0].id
+    let _ = guest.say(["folders", "Box", "many", "on"])?
+    let _ = host.say(["limit", "Box", "0"])?
+    settled("the folder is on", [host.clone(), guest.clone()])?
+    check(transfer(guest, cut)?.state == "done" || transfer(guest, cut)?.why.contains("kept on this computer now"), "the copy ended with: ${transfer(guest, cut)?.why}")?
+    check(text(host.file("many/own.txt")) == "only here" && !names(into)?.any { n => n.starts_with(".samebox") }, "something got lost or was left behind")?
+    guest.refuses(["look", "Box"], "no folder of Box is turned off")?
+
+    say("a paused box and a computer that is off say so")
+    let _ = guest.say(["folders", "Box", "many", "off"])?
+    let _ = guest.say(["pause"])?
+    guest.refuses(["look", "Box"], "paused on this computer")?
+    guest.refuses(["fetch", "Box", "many/own.txt", into.clone()], "paused on this computer")?
+    let _ = guest.say(["resume"])?
+    let _ = host.say(["stop"])?
+    guest.refuses(["look", "Box"], "no computer with this box is on right now")?
 }
 
 priv fn kill(c: samebox.tools.rig.Computer) needs { std.sys.Process } fails { std.sys.IoError, samebox.tools.rig.Broken } {

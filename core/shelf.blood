@@ -17,6 +17,9 @@ pub const PAGE: u64 = 200
 priv const STEP: u64 = 2000
 priv const BATCH: u64 = 32
 priv const BULK: u64 = 32_000_000
+priv const SHARE: u64 = 4_194_304
+priv const WINDOW: u64 = 32
+pub const ASIDE: u64 = 100_000_000
 priv const ORDERS: u64 = 50
 
 pub struct View { pub until: u64, pub catalog: samebox.look.Catalog = samebox.look.Catalog.new(), pub large: u64 = 0, pub ready: u64 = 0, pub why: Map<str, str> = Map.new() }
@@ -41,6 +44,10 @@ pub struct Order { pub id: u64, pub box: str, pub path: str, pub into: str, pub 
 pub fn find(x: samebox.world.World, id: str) -> Option<samebox.config.Saved> {
     for b in x.config.looks { if b.id == id { return .Some(b.clone()) } }
     .None
+}
+
+pub fn open(x: samebox.world.World, id: str) -> Option<samebox.config.Saved> {
+    if samebox.world.find(x, id) is .Some(b) && !b.skip.is_empty() { .Some(b) } else { find(x, id) }
 }
 
 pub fn care(mut x: samebox.world.World, id: str, now: u64) {
@@ -82,6 +89,71 @@ pub fn leave(mut x: samebox.world.World, id: str) {
     if find(x, id) is .Some(b) { let _ = x.trouble.remove(about(b)) }
     let _ = x.views.remove(id)
     for conn in x.guests.keys() { if x.guests.get_view(conn) is .Some(g) && g.box == id { let _ = x.guests.remove(conn) } }
+}
+
+pub fn join(mut x: samebox.world.World, conn: u64, link: samebox.world.Link) {
+    if link.looks || !(samebox.world.find(x, link.box) is .Some(b) && !b.skip.is_empty()) { return }
+    if !x.views.contains(link.box) { x.views.insert(link.box.clone(), View { until: std.u64.MAX }) }
+    x.guests.insert(conn, Guest { box: link.box.clone(), device: link.device.clone(), name: link.name.clone(), instance: link.instance.clone(), address: link.address.clone() })
+}
+
+pub fn part(mut x: samebox.world.World, conn: u64) {
+    let .Some(g) = x.guests.remove(conn) else { return }
+    if (x.guests.values_view().any { o => o.box == g.box }) { shelve(mut x, g.box) { mut c => samebox.look.gone(mut c, conn) } } else { let _ = x.views.remove(g.box) }
+}
+
+pub fn finished(mut x: samebox.world.World, conn: u64, now: u64) {
+    let box = if x.guests.get_view(conn) is .Some(g) { g.box.clone() } else { return }
+    alter(mut x, conn) { mut g => g.ready = true }
+    glance(mut x, box) { mut v => if v.ready == 0 { v.ready = now } }
+}
+
+pub fn overhear(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, conn: u64, entries: Vec<samebox.state.Entry>) {
+    let skip = w.with_mutex { mut x => if x.guests.get_view(conn) is .Some(g) && samebox.world.find(x, g.box) is .Some(b) { b.skip } else { [] } }
+    if skip.is_empty() { return }
+    let all = entries.filter { e => samebox.state.under(skip, e.path) }
+    let at: u64 = 0
+    while at < all.len() {
+        let end = std.num.min(at + STEP, all.len())
+        let some = all.slice(at, end)
+        let there = w.with_mutex { mut x => keep_list(mut x, conn, some) }
+        if !there { return }
+        at = end
+    }
+}
+
+fn spare(x: samebox.world.World, box: str, most: u64) -> u64 {
+    let others: u64 = 0
+    for id in x.views.keys() { if id != box && find(x, id) is .None && x.views.get_view(id) is .Some(v) { others += samebox.look.load(v.catalog) } }
+    most.saturating_sub(others)
+}
+
+priv fn keep_list(mut x: samebox.world.World, conn: u64, entries: Vec<samebox.state.Entry>, most: u64 = ASIDE) -> bool {
+    let box = if x.guests.get_view(conn) is .Some(g) { g.box.clone() } else { return false }
+    let room = spare(x, box, most)
+    shelve(mut x, box) { mut c => c.room = room; samebox.look.take_in(mut c, conn, entries) }
+    true
+}
+
+pub fn ask(mut x: samebox.world.World, conn: u64) -> Vec<str> {
+    let (next, out): (Vec<str>, Vec<str>) = ([], [])
+    let room = if x.links.get_view(conn) is .Some(l) { WINDOW.saturating_sub(l.peeked.len()) } else { 0 }
+    alter(mut x, conn) { mut g =>
+        let taken: u64 = 0
+        while taken < g.wish.len() && next.len() < room { if g.due.contains(g.wish[taken]) { next.push(g.wish[taken].clone()) }; taken += 1 }
+        g.wish.drop_front(taken)
+    }
+    if !next.is_empty() { samebox.world.alter(mut x, conn) { mut l => for p in next { if l.peeked.insert(p.clone()) && !l.asked.contains(p) { out.push(p.clone()) } } } }
+    out
+}
+
+pub fn answer(mut x: samebox.world.World, conn: u64, piece: str, bytes: [u8]) { alter(mut x, conn) { mut g => receive(mut g, piece, bytes) } }
+
+priv fn receive(mut g: Guest, piece: str, bytes: [u8]) {
+    g.answers += 1
+    let held = bytes.len
+    for b in g.got.values_view() { held += b.len() }
+    if g.due.remove(piece) && held <= BULK + samebox.state.MAX_CHUNK { g.got.insert(piece.clone(), bytes.to_vec()) }
 }
 
 pub fn expire(mut x: samebox.world.World, now: u64) {
@@ -195,8 +267,8 @@ priv fn take_in(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: str
             .Listed { entries } => shelve(mut x, id) { mut c => samebox.look.take_in(mut c, conn, entries) },
             .Friends { known } => if x.guests.get_view(conn) is .Some(g) { let device = g.device.clone(); hear_of(mut x, id, device, known, seen) },
             .Ready => alter(mut x, conn) { mut g => g.ready = true },
-            .Piece { piece, bytes } => alter(mut x, conn) { mut g => g.answers += 1; let held = bytes.len(); for b in g.got.values_view() { held += b.len() }; if g.due.remove(piece) && held <= BULK + samebox.state.MAX_CHUNK { g.got.insert(piece.clone(), bytes.clone()) } },
-            .Missing { piece } => alter(mut x, conn) { mut g => g.answers += 1; if g.due.remove(piece) { g.got.insert(piece.clone(), []) } },
+            .Piece { piece, bytes } => alter(mut x, conn) { mut g => receive(mut g, piece, bytes) },
+            .Missing { piece } => alter(mut x, conn) { mut g => receive(mut g, piece, []) },
             .Over { .. } => {}
         }
         conn
@@ -283,6 +355,7 @@ priv fn closed(x: samebox.world.World, id: str) -> str {
 }
 
 fn begin(mut x: samebox.world.World, id: str, folder: str, search: str, from: u64, now: u64) -> (samebox.control.Page, bool) {
+    if samebox.world.find(x, id) is .Some(b) && b.paused { return (samebox.control.Page { why: PAUSED, ready: true }, true) }
     let p = samebox.control.Page {}
     let (ready, waiting) = lists(x, id)
     p.ready = ready && !waiting
@@ -321,6 +394,10 @@ priv fn settle(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: str,
 }
 
 priv fn stop(why: str) -> samebox.parcel.Stop { samebox.parcel.Stop { why: why.clone() } }
+
+pub const PAUSED: str = "this box is paused on this computer"
+
+pub const OFF: str = "this folder is turned off on this computer; choose another one for the copy"
 
 priv const LEFT: str = "no computer with this box is on right now"
 
@@ -361,12 +438,12 @@ priv fn request(mut x: samebox.world.World, conn: u64, pieces: Vec<str>) {
 }
 
 priv fn alive(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, o: Order, now: u64) fails { samebox.parcel.Stop } {
-    let fine = w.with_mutex { mut x =>
-        if x.closing || find(x, o.box) is .None || (if x.transfers.get_view(o.id) is .Some(t) { t.over() } else { true }) { return false }
+    let why = w.with_mutex { mut x =>
+        if x.closing || (if x.transfers.get_view(o.id) is .Some(t) { t.over() } else { true }) { return "cancelled" }
         care(mut x, o.box, now)
-        true
+        if samebox.world.find(x, o.box) is .Some(b) { if b.paused { PAUSED } else if samebox.state.under(b.skip, o.path) { "" } else { "this folder is kept on this computer now" } } else if find(x, o.box) is .None { "cancelled" } else { "" }
     }
-    if !fine { fail stop("cancelled") }
+    if !why.is_empty() { fail stop(why) }
 }
 
 priv fn piece(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, o: Order, conn: u64, pieces: Vec<str>, patience: u64) -> Option<Vec<u8>>
@@ -388,7 +465,7 @@ priv fn piece(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, o: Order,
     .None
 }
 
-fn ahead(copies: Vec<samebox.look.Copy>, n: u64, at: u64) -> Vec<str> {
+fn ahead(copies: Vec<samebox.look.Copy>, n: u64, at: u64, most: u64 = BULK) -> Vec<str> {
     let c = copies[n]
     let (out, bytes, from): (Vec<str>, u64, u64) = ([], 0, at)
     for i in n..copies.len() {
@@ -396,7 +473,7 @@ fn ahead(copies: Vec<samebox.look.Copy>, n: u64, at: u64) -> Vec<str> {
         if copies[i].hosts != c.hosts { break }
         for k in from..e.chunks.len() {
             bytes += std.num.min(samebox.state.chunk_size(e.size), e.size)
-            if out.len() == BATCH || (bytes > BULK && !out.is_empty()) { return out }
+            if out.len() == BATCH || (bytes > most && !out.is_empty()) { return out }
             out.push(e.chunks[k].clone())
         }
         from = 0
@@ -410,6 +487,7 @@ priv fn pour(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, o: Order, 
     let fd = samebox.parcel.open_part(part)?
     defer std.sys.Fs.close_quiet(move fd)
     let at = 0u64
+    let most = if (w.with_mutex { mut x => find(x, o.box) }) is .Some(_) { BULK } else { SHARE }
     for n in 0..c.entry.chunks.len() {
         let bytes: Option<Vec<u8>> = .None
         let (tried, until): (Set<u64>, u64) = (Set.new(), std.sys.Clock.now() + RETURN)
@@ -429,7 +507,7 @@ priv fn pour(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, o: Order, 
             let quick = next.filter { h => !slow.contains(h) }
             let host = if quick.is_empty() { next[0] } else { quick[0] }
             let _ = tried.insert(host)
-            bytes = piece(w, o, host, ahead(copies, index, n), if next.len() > 1 { IMPATIENCE } else { PATIENCE })?
+            bytes = piece(w, o, host, ahead(copies, index, n, most), if next.len() > 1 { IMPATIENCE } else { PATIENCE })?
             if bytes is .None { let _ = slow.insert(host) }
             until = std.sys.Clock.now() + RETURN
         }
@@ -530,8 +608,9 @@ priv fn bring(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, o: Order,
     }
     samebox.parcel.begin_placing(w, o.id, items)?
     if o.peek { std.sys.Fs.create_dir_mode(into, 0o700)? }
+    if !o.peek && (w.with_mutex { mut x => samebox.world.find(x, o.box) }) is .Some(b) && samebox.service.turned_off(b, "$into/${samebox.state.leaf(o.path)}") { fail stop(OFF) }
     let to = samebox.parcel.put(staging, into, items)?
-    if o.peek && (w.with_mutex { mut x => find(x, o.box) }) is .None {
+    if o.peek && (w.with_mutex { mut x => open(x, o.box) }) is .None {
         clear(std.path.parent(o.into) ?? "", 0, o.box)
         fail stop("cancelled")
     }

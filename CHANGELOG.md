@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Look into a box without copying it to this computer: choose *Just look* when you join. Walk through its folders, search, open a file or save a copy, and sync the box later without a new code. In a terminal: `samebox look` and `samebox fetch`. See [the help](docs/help.md#look-into-a-box-without-copying-it)
+- Look into folders that are turned off on this computer and get single files out of them: *Look inside* in the settings of a box, or `samebox look Work Videos`. The folder stays off
 - Two or three devices on the same network can no longer keep everyone else from sending to this computer through "Nearby" for long. Each address now has its own small share of the tries. Someone who uses about ten addresses or more at once still can, see [SECURITY.md](SECURITY.md#what-is-not)
 
 ## 1.1.1

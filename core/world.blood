@@ -25,6 +25,7 @@ pub struct Link {
     pub queued: u64,
     pub out: Vec<samebox.engine.Job>,
     pub looks: bool = false,
+    pub peeked: Set<str> = Set.new(),
 }
 
 pub struct Live {
@@ -147,7 +148,13 @@ pub fn find(w: World, id: str) -> Option<samebox.config.Saved> {
 }
 
 pub fn put(mut w: World, b: samebox.config.Saved) {
-    for i in 0..w.config.boxes.len() { if w.config.boxes[i].id == b.id { w.config.boxes[i] = b.clone(); w.dirty = true; return } }
+    for i in 0..w.config.boxes.len() {
+        if w.config.boxes[i].id != b.id { continue }
+        if w.config.boxes[i].skip != b.skip { samebox.shelf.leave(mut w, b.id) }
+        w.config.boxes[i] = b.clone()
+        w.dirty = true
+        return
+    }
     w.config.boxes.push(b.clone())
     w.live.insert(b.id.clone(), Live.new())
     w.dirty = true
@@ -212,15 +219,18 @@ pub fn meet(mut w: World, link: Link) -> Option<u64> {
         if old.box != link.box || old.device != link.device || old.looks != link.looks || old.closing { continue }
         if old.instance == link.instance && old.ours == ours_first && link.ours != ours_first { return .None }
         alter(mut w, conn) { mut l => l.closing = true }
+        samebox.shelf.part(mut w, conn)
     }
     let conn = next_id(mut w)
     w.links.insert(conn, link.clone())
+    samebox.shelf.join(mut w, conn, link)
     tell(mut w, link.box, if link.looks { .Looks { conn } } else { .Joined { conn, device: link.device.clone(), name: link.name.clone() } })
     .Some(conn)
 }
 
 pub fn leave(mut w: World, conn: u64) {
     let .Some(l) = w.links.remove(conn) else { return }
+    samebox.shelf.part(mut w, conn)
     tell(mut w, l.box, .Left { conn })
 }
 

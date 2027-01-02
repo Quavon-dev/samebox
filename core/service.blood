@@ -405,7 +405,7 @@ priv fn place(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, path: str
 }
 
 priv fn take_in(mut x: samebox.world.World, b: samebox.config.Saved) -> str needs { std.sys.Fs } {
-    leave(mut x, b.id)
+    if samebox.shelf.find(x, b.id) is .Some(_) { leave(mut x, b.id) }
     samebox.world.put(mut x, samebox.config.Saved { era: if samebox.world.find(x, b.id) is .Some(now) { now.era } else { b.era }, ..b.clone() })
     samebox.world.save(mut x)
     x.trouble.lookup("settings") ?? ""
@@ -649,10 +649,22 @@ priv fn existing(folder: str) -> str needs { std.sys.Fs } {
 
 priv fn real(folder: str) -> str needs { std.sys.Fs } { samebox.config.slashes((try std.sys.Fs.resolve(existing(folder))).ok() ?? folder) }
 
+fn turned_off(b: samebox.config.Saved, path: str) -> bool needs { std.sys.Fs } {
+    let there = existing(path)
+    let at = "${real(path)}${path[there.len()..path.len()]}"
+    loop {
+        let above = std.path.parent(at) ?? ""
+        if above.is_empty() || above == at { return false }
+        if same_folder(above, b.path) { return samebox.state.under(b.skip, samebox.state.leaf(at)) || b.skip.any({ f => same_folder(at, "${b.path}/$f") }) }
+        at = above
+    }
+}
+
 priv fn note(boxes: Vec<samebox.config.Saved>, folder: str) -> str needs { std.sys.Fs } {
     if !samebox.config.is_full(folder) { return "" }
     let at = real(folder)
     if hidden(folder) || hidden(at) { return "" }
+    if boxes.any({ b => turned_off(b, folder) }) { return "This folder is turned off here, so nothing in it is synced." }
     if boxes.any({ b => within(at, b.path) }) { return "This folder is synced. What you receive here also goes to your other computers." }
     if (try std.sys.Fs.resolve(folder)).is_ok() && boxes.any({ b => within(b.path, at) }) { return "One of your synced folders is inside this one. What you receive here stays on this computer." }
     ""
@@ -819,7 +831,13 @@ priv fn obey(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, errands: s
         }
         "files" | "fetch" | "unlook" => {
             let now = std.sys.Clock.now()
-            let .Some(b) = w.with_mutex { mut x => samebox.shelf.find(x, a.box) } else { fail No { why: "there is no such box" } }
+            let (found, here) = w.with_mutex { mut x => (samebox.shelf.find(x, a.box), samebox.world.find(x, a.box)) }
+            let .Some(b) = if found is .Some(_) { found } else { here } else { fail No { why: "there is no such box" } }
+            if here is .Some(_) {
+                if a.verb == "unlook" { fail No { why: "this box is synced here" } }
+                if b.skip.is_empty() { fail No { why: "no folder of ${b.name} is turned off; all of it is on this computer" } }
+                if !a.path.is_empty() && !samebox.state.under(b.skip, a.path) { fail No { why: "${a.path.split("/")[0]} is not a folder that is turned off in ${b.name}" } }
+            }
             if !a.path.is_empty() && !samebox.state.safe_path(a.path) { fail No { why: "that is not the name of something in a box" } }
             if a.verb == "unlook" {
                 let trouble = w.with_mutex { mut x => leave(mut x, b.id); samebox.world.save(mut x); x.trouble.lookup("settings") ?? "" }
@@ -834,10 +852,13 @@ priv fn obey(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, errands: s
                 r.page = samebox.shelf.page(w, b.id, a.path, search, from, now)
                 return
             }
-            if a.path.is_empty() { fail No { why: "choose a file or folder; to get everything, sync the box here" } }
+            if a.path.is_empty() { fail No { why: if here is .Some(_) { "choose a file or folder; to get everything, turn the folder on" } else { "choose a file or folder; to get everything, sync the box here" } } }
+            if b.paused { fail No { why: samebox.shelf.PAUSED } }
             let t = samebox.control.Transfer { id: fresh_ticket(w), sending: false, state: "waiting", name: samebox.state.leaf(a.path), look: true }
             let peek = a.value.is_empty()
+            if !peek && here is .Some(_) && turned_off(b, "${a.value}/${samebox.state.leaf(a.path)}") { fail No { why: samebox.shelf.OFF } }
             let into = if peek { "${w.with_mutex { mut x => x.facts.home.clone() }}/opened" } else { landing(w, a.value)? }
+            if !peek && here is .Some(_) && turned_off(b, "$into/${samebox.state.leaf(a.path)}") { fail No { why: samebox.shelf.OFF } }
             if peek { std.sys.Fs.make_dir_all(into)? }
             if !(w.with_mutex { mut x => samebox.shelf.care(mut x, b.id, now); samebox.shelf.order(mut x, samebox.shelf.Order { id: t.id, box: b.id, path: a.path.clone(), into, peek }, t) }) { fail No { why: "too many things are arriving at once; try again in a moment" } }
             let _ = bells.try_send(true)
@@ -893,6 +914,7 @@ priv fn obey(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, errands: s
                 samebox.world.save(mut x)
             }
             forget_seen(w, b.id)
+            samebox.shelf.clear(w.with_mutex { mut x => x.facts.home.clone() }, wall(), b.id)
         }
         "reset" => {
             let fresh = blank(std.enc.hex_str(std.sys.Random.bytes(32)?), b.name, b.path, b.device)
@@ -904,6 +926,7 @@ priv fn obey(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, errands: s
             w.with_mutex { mut x => samebox.world.part(mut x, b.id); x.config.boxes.retain { o => o.id != b.id }; x.pairings.retain { p => p.box != b.id }; let _ = x.live.remove(b.id) }
             keep(w, fresh)?
             forget_seen(w, b.id)
+            samebox.shelf.clear(w.with_mutex { mut x => x.facts.home.clone() }, wall(), b.id)
             r.value = fresh.id.clone()
         }
         "history" => {

@@ -31,7 +31,7 @@ test "only pieces we asked for are taken, and each only once" {
     })
     let w = std.sync.Shared.new_mutex<samebox.world.World>(move world)
     defer std.sync.Shared.release_mutex(move w)
-    assert (try wanted(w, 7, "q")).is_err() && (try wanted(w, 7, "p")).is_ok() && (try wanted(w, 7, "p")).is_err()
+    assert (try wanted(w, 7, "q", [])).is_err() && (try wanted(w, 7, "p", [])).is_ok() && (try wanted(w, 7, "p", [])).is_err()
 }
 
 test "a box that another samebox looks after is left alone until it is free" {
@@ -342,4 +342,39 @@ priv fn open(x: samebox.world.World) -> Vec<bool> { [l.ours for l in x.links.val
 
 priv fn guest(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, listener: std.os.Fd) needs { std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let _: Option<()> = try { let fd = std.sys.Net.accept(listener)?; defer std.sys.Net.close_quiet(move fd); receive_guest(w, fd) }
+}
+
+test "a piece that syncing and looking both want is asked for once and reaches both" {
+    let world = samebox.world.World.new(samebox.world.Facts { home: "/h", user: "/u", search: 1, unit: "" }, samebox.config.Config { device: "aaaaaaaaaaaaaaaa", name: "me", boxes: [] }, "5555555555555555")
+    world.links.insert(7, samebox.world.Link { box: "one", device: "b", name: "b", address: "", instance: "i", ours: false, closing: false, ready: true, left_files: 0, left_bytes: 0, owed: 0, asked: Set.new(), queued: 0, out: [] })
+    world.guests.insert(7, samebox.shelf.Guest { box: "one", device: "b", name: "b", instance: "i", address: "" })
+    let w = std.sync.Shared.new_mutex<samebox.world.World>(move world)
+    defer std.sync.Shared.release_mutex(move w)
+    for (syncing_first, cancelled, there) in [(true, false, true), (false, false, true), (false, true, true), (true, true, true), (true, false, false), (false, true, false)] {
+        let bytes: Vec<u8> = if there { [1u8] } else { [] }
+        w.with_mutex { mut x =>
+            samebox.shelf.alter(mut x, 7) { mut g => g.wish = ["p"]; g.due = Set.new(); let _ = g.due.insert("p"); g.got = Map.new() }
+            if syncing_first { assert claim(mut x, 7, ["p"]) == ["p"] && samebox.shelf.ask(mut x, 7).is_empty() } else { assert samebox.shelf.ask(mut x, 7) == ["p"] && claim(mut x, 7, ["p", "q"]) == ["q"] }
+            if cancelled { samebox.shelf.alter(mut x, 7) { mut g => g.due = Set.new() } }
+        }
+        let before = w.with_mutex { mut x => if x.guests.get_view(7) is .Some(g) { g.answers } else { 0 } }
+        assert wanted(w, 7, "p", bytes)?
+        assert w.with_mutex({ mut x => if x.guests.get_view(7) is .Some(g) { g.got.lookup("p") } else { Option<Vec<u8>>.None } }) == (if cancelled { Option<Vec<u8>>.None } else { .Some(bytes.clone()) })
+        if !syncing_first { assert wanted(w, 7, "q", bytes)? }
+        assert w.with_mutex({ mut x => if x.guests.get_view(7) is .Some(g) { g.answers } else { 0 } }) == before + (if syncing_first { 1 } else { 2 })
+        assert (try wanted(w, 7, "p", bytes)).is_err()
+    }
+    w.with_mutex { mut x =>
+        samebox.shelf.alter(mut x, 7) { mut g => g.wish = ["p"]; g.due = Set.new(); let _ = g.due.insert("p") }
+        assert samebox.shelf.ask(mut x, 7) == ["p"]
+        samebox.shelf.alter(mut x, 7) { mut g => g.due = Set.new() }
+    }
+    assert !wanted(w, 7, "p", [1u8])? && (try wanted(w, 7, "p", [1u8])).is_err()
+    w.with_mutex { mut x =>
+        let many: Vec<str> = ["$n" for n in 0..40]
+        samebox.shelf.alter(mut x, 7) { mut g => g.wish = many.clone(); g.due = Set.new(); for p in many { let _ = g.due.insert(p.clone()) } }
+        assert samebox.shelf.ask(mut x, 7).len() == 32 && samebox.shelf.ask(mut x, 7).is_empty()
+    }
+    assert !wanted(w, 7, "3", [1u8])?
+    assert w.with_mutex({ mut x => samebox.shelf.ask(mut x, 7) }) == ["32"]
 }
