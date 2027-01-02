@@ -125,7 +125,7 @@ fn sample(name: str) -> Model {
             m.transfers = [
                 samebox.control.Transfer { id: 5, sending: true, state: "comparing", name: "Beach.jpg", with: "Galaxy S20+", files: 1, bytes: 4_100_000, near: true, code: "4805" },
                 samebox.control.Transfer { id: 4, sending: true, state: "waiting", name: "Contracts", files: 12, bytes: 9_400_000 },
-                samebox.control.Transfer { id: 3, sending: true, state: "moving", name: "Holiday in the mountains.mov", with: "Studio", files: 1, bytes: 2_400_000_000, moved: 1_310_000_000 },
+                samebox.control.Transfer { id: 3, sending: true, state: "moving", name: "Holiday in the mountains.mov", with: "Studio", files: 1, bytes: 2_400_000_000, moved: 1_310_000_000, speed: 86_000_000, took: 15 },
                 samebox.control.Transfer { id: 2, sending: false, state: "done", name: "Scans", with: "ThinkPad", files: 48, bytes: 310_000_000, moved: 310_000_000, path: "/home/sample/Downloads/Scans" },
                 samebox.control.Transfer { id: 1, sending: false, state: "failed", name: "", why: "the other computer was not found; check that both are on the same network" },
             ]

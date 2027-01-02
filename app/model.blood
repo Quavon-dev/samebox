@@ -198,6 +198,8 @@ priv fn incoming(mut m: Model, asked: Vec<samebox.control.Transfer>) {
 
 fn Model.asked(m: Model) -> bool { m.incoming.state == "asking" }
 
+fn away(m: Model, id: u64) -> bool { m.transfers.any { t => t.id == id && t.away() } }
+
 priv fn show_code(mut m: Model, id: u64) {
     let .Some(o) = m.offers.lookup(id) else { return }
     m.offer = id
@@ -417,7 +419,7 @@ fn update(mut m: Model, move msg: Msg) {
         .Picked { want, paths } => picked(mut m, want, paths)
         .Get => get(mut m)
         .ShowCode { id } => show_code(mut m, id)
-        .Phone { id } => if m.offers.lookup(id) is .Some(o) && !o.links.is_empty() {
+        .Phone { id } => if m.offers.lookup(id) is .Some(o) && !o.links.is_empty() && !away(m, id) {
             show_code(mut m, id)
         } else if !m.busy {
             m.busy = true
@@ -566,7 +568,7 @@ priv fn take_transfers(mut m: Model, move all: Vec<samebox.control.Transfer>) {
         }
         if t.over() { let _ = m.offers.remove(t.id) }
         else if t.state != "waiting" { if m.offers.lookup(t.id) is .Some(o) { m.offers.insert(t.id, Offer { until: m.now + samebox.parcel.CODE_TIME, ..o }) } }
-        if (m.sheet == .Offer || m.sheet == .Phone) && t.id == m.offer && (t.state != "waiting" || !t.with.is_empty()) { m.sheet = .None }
+        if (m.sheet == .Offer || m.sheet == .Phone) && t.id == m.offer && !t.away() && (t.state != "waiting" || !t.with.is_empty()) { m.sheet = .None }
     }
 }
 
@@ -624,7 +626,7 @@ fn receive(mut m: Model, move about: About, move reply: samebox.control.Reply) {
             if reply.transfers.is_empty() { return }
             let new = reply.transfers[0].id
             m.offers.insert(new, Offer { code: if m.offers.lookup(new) is .Some(o) { o.code } else { "" }, until: reply.until, links: reply.links.clone() })
-            if if id == 0 { m.sheet == .None && m.page == .Send } else { m.sheet == .Offer && m.offer == id } { show_code(mut m, new) }
+            if if id == 0 { m.sheet == .None && m.page == .Send } else { (m.sheet == .Offer && m.offer == id) || (m.sheet == .None && away(m, id)) } { show_code(mut m, new) }
             ask_transfers(mut m)
         }
         .Get => {

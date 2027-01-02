@@ -272,6 +272,18 @@ priv fn old_events(home: str) -> Vec<samebox.control.Event> needs { std.sys.Fs }
     got ?? []
 }
 
+priv fn time_transfers(mut x: samebox.world.World, now: i64) {
+    for id in x.transfers.keys() {
+        let .Some(t) = x.transfers.lookup(id) else { continue }
+        if t.state != "moving" { continue }
+        let p = x.paces.lookup(id) ?? samebox.world.Pace {}
+        samebox.parcel.pace(mut t, mut p, now)
+        x.transfers.insert(id, t)
+        x.paces.insert(id, p)
+    }
+    for id in x.paces.keys() { if !(x.transfers.get_view(id) is .Some(t) && !t.over()) { let _ = x.paces.remove(id) } }
+}
+
 priv fn manage(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, starts: std.sync.Channel<str>, calls: std.sync.Channel<samebox.node.Target>)
     needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let measured = std.sys.Clock.now()
@@ -296,6 +308,7 @@ priv fn manage(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, starts: 
                         l.counted = l.moved
                     }
                 }
+                time_transfers(mut x, samebox.near.ticks())
             }
             x.closing
         }
@@ -618,7 +631,7 @@ priv fn phone(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, path: str
         samebox.phone.No { why } => { if given == 0 { w.with_mutex { mut x => let _ = x.transfers.remove(id) } }; fail No { why } }
         _ => ?,
     }
-    r.until = wall() + samebox.parcel.CODE_TIME
+    r.until = w.with_mutex { mut x => if x.visits.get_view(id) is .Some(v) { v.until } else { 0 } }
     r.transfers = w.with_mutex { mut x => if x.transfers.lookup(id) is .Some(t) { [t] } else { [] } }
 }
 

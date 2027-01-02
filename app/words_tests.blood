@@ -141,6 +141,20 @@ test "a transfer says where it stands" {
     assert transfer_text(t) == "Stopped: Übung.pdf changed after it was chosen."
 }
 
+test "a transfer says how fast it is, how long it took and what is left" {
+    let t = samebox.control.Transfer { id: 1, sending: true, state: "moving", name: "film.mov", with: "Studio", files: 1, bytes: 2_400_000_000, moved: 1_300_000_000, speed: 86_000_000, took: 15 }
+    assert transfer_text(t) == "1.3 GB of 2.4 GB to Studio, 86 MB/s, took 15 s, 13 s left"
+    assert transfer_text(samebox.control.Transfer { took: 0, ..t.clone() }) == "1.3 GB of 2.4 GB to Studio, 86 MB/s, 13 s left"
+    assert transfer_text(samebox.control.Transfer { speed: 0, ..t.clone() }) == "1.3 GB of 2.4 GB to Studio, took 15 s"
+    let gone = samebox.control.Transfer { speed: 0, phone: true, with: "iPhone", ..t.clone() }
+    assert transfer_text(gone) == "1.3 GB of 2.4 GB to iPhone. Waiting for it to go on."
+    let done = samebox.control.Transfer { state: "done", took: 28, ..t.clone() }
+    assert transfer_text(done) == "1 file, 2.4 GB, went to Studio, in 28 s"
+    assert transfer_text(samebox.control.Transfer { near: true, sending: false, ..done.clone() }) == "Arrived from Studio, in 28 s"
+    assert transfer_text(samebox.control.Transfer { unsure: true, ..done.clone() }) == "Probably arrived. Studio did not confirm it, so please check there."
+    assert transfer_text(samebox.control.Transfer { texts: 1, files: 0, ..done }) == "1 text arrived from Studio"
+}
+
 test "a text is shown in short, an address in full" {
     let t = samebox.control.Text { id: 1, from: "a", at: 0, size: 3, start: "a\nb" }
     assert glimpse(t) == "a\nb"

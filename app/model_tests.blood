@@ -321,6 +321,38 @@ test "chosen files get a code that stays at hand until the other computer uses i
     assert m.sheet == .None && m.offers.is_empty()
 }
 
+test "the code comes back while a phone is away, and the sheet closes when it goes on" {
+    let m = ready(["work"])
+    update(mut m, .Phone { id: 0 })
+    let t = samebox.control.Transfer { sending: false, phone: true, ..sending(8, "waiting") }
+    let r = moved([t.clone()])
+    r.until = 700
+    r.links = ["http://192.168.0.12:47322/#aa"]
+    receive(mut m, .Phone { id: 0 }, r.clone())
+    let gone = samebox.control.Transfer { state: "moving", with: "iPhone", moved: 5, took: 3, ..t }
+    receive(mut m, .Transfers, moved([samebox.control.Transfer { speed: 1, ..gone.clone() }]))
+    assert m.sheet == .None
+    receive(mut m, .Transfers, moved([gone.clone()]))
+    update(mut m, .Phone { id: 8 })
+    assert m.sheet == .None && m.busy
+    receive(mut m, .Phone { id: 8 }, samebox.control.Reply { until: 90_000, links: ["http://10.0.0.5:47322/#aa"], ..r })
+    assert m.code == "http://10.0.0.5:47322/#aa" && m.until == 90_000
+    receive(mut m, .Transfers, moved([gone.clone()]))
+    assert m.sheet == .Phone && m.offer == 8
+    receive(mut m, .Transfers, moved([samebox.control.Transfer { speed: 1, ..gone }]))
+    assert m.sheet == .None
+}
+
+test "the code of a phone that is away comes back in a window that never showed it" {
+    let m = ready(["work"])
+    receive(mut m, .Transfers, moved([samebox.control.Transfer { sending: false, phone: true, with: "iPhone", moved: 5, took: 3, ..sending(8, "moving") }]))
+    update(mut m, .Phone { id: 8 })
+    let r = moved([samebox.control.Transfer { sending: false, phone: true, with: "iPhone", moved: 5, took: 3, ..sending(8, "moving") }])
+    r.links = ["http://192.168.0.12:47322/#aa"]
+    receive(mut m, .Phone { id: 8 }, r)
+    assert m.sheet == .Phone && m.offer == 8 && !m.busy
+}
+
 test "a late answer to sending leaves an open dialog alone" {
     let m = ready(["work"])
     update(mut m, .ShowSend)

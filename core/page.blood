@@ -20,6 +20,7 @@ label { position: relative }
 textarea { display: block; width: 100%; min-height: 7rem; margin: 1.25rem 0 .75rem; padding: .8rem; border: 1px solid var(--line); border-radius: .8rem; background: var(--card); color: var(--ink); font: inherit; resize: vertical }
 .button:disabled { opacity: .5 }
 #said { margin: .75rem 0 0; font-size: .9rem }
+#pace { margin: .5rem 0 0; font-size: .9rem; font-variant-numeric: tabular-nums }
 input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer }
 progress { width: 100%; height: .5rem; accent-color: var(--brand) }
 ul { list-style: none; margin: 0; padding: 0 }
@@ -39,6 +40,7 @@ li img { display: block; max-width: 100%; margin-bottom: .75rem; border-radius: 
 <p id="said" role="status">You can send several texts. Sending files ends this page.</p>
 </div>
 <progress id="bar" max="1" value="0" aria-label="Progress" hidden></progress>
+<p id="pace" hidden></p>
 <ul id="list"></ul>
 </main>
 <script>
@@ -50,6 +52,7 @@ const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, '0')).joi
 const unhex = word => Uint8Array.from(word.match(/../g) || [], two => parseInt(two, 16))
 const wait = time => new Promise(go => setTimeout(go, time))
 const size = n => { for (const [unit, name] of [[1e9, 'GB'], [1e6, 'MB'], [1e3, 'kB']]) if (n >= unit) return (n / unit).toFixed(1) + ' ' + name; return n + ' bytes' }
+const span = time => { const s = Math.ceil(time / 1000), m = Math.floor(s / 60); return s < 60 ? s + ' s' : m < 60 ? m + ' min' + (s % 60 ? ' ' + s % 60 + ' s' : '') : Math.floor(m / 60) + ' h' + (m % 60 ? ' ' + m % 60 + ' min' : '') }
 
 const START = [], ROUND = []
 for (let n = 2; ROUND.length < 64; n++) {
@@ -183,9 +186,68 @@ function open(key, bytes) {
 
 class Over extends Error {}
 const none = new Uint8Array(0)
-const me = phone(), tab = crypto.getRandomValues(new Uint8Array(8))
+let me = phone()
+const tab = crypto.getRandomValues(new Uint8Array(8))
 const secret = hmac(unhex(location.hash.slice(1)), 'samebox phone v1', none)
-let steady = ''
+const code = hex(hmac(secret, 'kept', none)).slice(0, 32), DAY = 86400000
+let steady = '', first = null, last = null, running = null, lost = 0
+
+const store = Promise.race([wait(3000), new Promise(go => {
+  try {
+    const asked = indexedDB.open('samebox', 1)
+    asked.onupgradeneeded = () => asked.result.createObjectStore('answers')
+    asked.onsuccess = () => go(asked.result)
+    asked.onerror = () => go(null)
+  } catch { go(null) }
+})])
+
+async function shelf(mode, act, durability = 'default') {
+  const db = await store
+  if (!db) return null
+  return new Promise(go => {
+    try {
+      const job = db.transaction('answers', mode, { durability }), asked = act(job.objectStore('answers'))
+      job.oncomplete = () => go(asked.result)
+      job.onerror = job.onabort = () => go(null)
+    } catch { go(null) }
+  })
+}
+
+const all_of = (...start) => IDBKeyRange.bound(start, [...start, []])
+const keep = (index, at, answer) => shelf('readwrite', box => { box.put({ ...first, time: Date.now() }, [code, -1, 0]); return box.put(answer, [code, index, at]) })
+const forget = (...start) => shelf('readwrite', box => box.delete(all_of(...start)))
+
+async function kept(index, at) {
+  const old = await shelf('readonly', box => box.get([code, index, at]))
+  const plain = old && open(hmac(secret, 'answer', old.salt), old.sealed)
+  return plain ? plain.subarray(1) : null
+}
+
+async function remember() {
+  const old = await shelf('readonly', box => box.get(['phone']))
+  if (old) me = old; else await shelf('readwrite', box => box.put(me, ['phone']), 'strict')
+}
+
+async function tidy() {
+  for (const [owner, index] of await shelf('readonly', box => box.getAllKeys()) || []) {
+    if (index !== -1) continue
+    const hello = await shelf('readonly', box => box.get([owner, -1, 0]))
+    if (hello && Math.abs(Date.now() - hello.time) > DAY) await forget(owner)
+  }
+}
+
+function meter(total, from) {
+  const clock = () => performance.now() - lost, began = clock(), marks = [[began, from]]
+  const took = () => clock() - began
+  const line = done => {
+    const now = clock()
+    marks.push([now, done])
+    while (marks.length > 2 && now - marks[0][0] > 20000) marks.shift()
+    const speed = (done - marks[0][1]) / Math.max(1, now - marks[0][0]) * 1000
+    return size(done) + ' of ' + size(total) + (speed > 0 ? ', ' + size(Math.round(speed)) + '/s, took ' + span(took()) + (done < total ? ', ' + span((total - done) / speed * 1000) + ' left' : '') : '')
+  }
+  return { line, took }
+}
 
 function show(title, words, warn) {
   $('title').textContent = title
@@ -196,18 +258,26 @@ function show(title, words, warn) {
 async function once(kind, parts) {
   const salt = crypto.getRandomValues(new Uint8Array(16)), mark = hmac(secret, 'door', salt).slice(0, 16), stop = new AbortController()
   const timer = setTimeout(() => stop.abort(), kind === 'E' ? 180000 : 60000)
+  running = { stop, since: Date.now() }
   try {
     const answer = await fetch('/' + hex(salt) + hex(mark), { method: 'POST', body: seal(hmac(secret, 'ask', salt), text.encode(kind), me, tab, ...parts), signal: stop.signal, cache: 'no-store' })
     if (answer.status === 410) throw new Over('This code is no longer valid. Show a new one on the computer.')
-    const plain = open(hmac(secret, 'answer', salt), new Uint8Array(await answer.arrayBuffer()))
+    const sealed = new Uint8Array(await answer.arrayBuffer()), plain = open(hmac(secret, 'answer', salt), sealed)
     if (!plain) throw new Error('damaged')
     if (plain[0] === 88) throw new Over(untext.decode(plain.subarray(1)))
+    last = { salt, sealed, time: Date.now() }
     return plain[0] === 87 ? null : plain.subarray(1)
-  } finally { clearTimeout(timer) }
+  } finally { clearTimeout(timer); running = null }
 }
+
+const wake = () => { if (document.visibilityState === 'visible' && running && Date.now() - running.since > 5000) running.stop.abort() }
+document.addEventListener('visibilitychange', wake)
+addEventListener('online', wake)
+addEventListener('pageshow', wake)
 
 async function ask(kind, ...parts) {
   for (let turn = 0; ; turn++) {
+    const began = performance.now()
     try {
       const got = await once(kind, parts)
       if (turn > 2) $('words').textContent = steady
@@ -217,13 +287,24 @@ async function ask(kind, ...parts) {
       if (turn === 2) $('words').textContent = 'The computer does not answer. Either this code is over, or this phone is not on the same Wi-Fi. Trying again…'
     }
     await wait(Math.min(3000, 300 * (turn + 1)))
+    lost += performance.now() - began
   }
 }
 
 const tell = async (kind, thing) => JSON.parse(untext.decode(await ask(kind, text.encode(JSON.stringify(thing)))))
 const place = (index, at) => { const out = new DataView(new ArrayBuffer(16)); out.setUint32(0, index, true); out.setUint32(8, at % 4294967296, true); out.setUint32(12, Math.floor(at / 4294967296), true); return new Uint8Array(out.buffer) }
 
-async function give(name, files) {
+async function verify(index, file, held) {
+  const sums = []
+  for (let from = 0; from < held; from += PIECE) {
+    const piece = await file.slice(from, Math.min(held, from + PIECE)).arrayBuffer().catch(() => null)
+    if (!piece) await ask('Q', text.encode(file.name))
+    sums.push(sha256(new Uint8Array(piece)))
+  }
+  return JSON.parse(untext.decode(await ask('V', place(index, held), sha256(join(...sums))))).at
+}
+
+async function give(name, chosen) {
   $('choose').hidden = true
   $('send').hidden = true
   $('said').hidden = true
@@ -231,23 +312,32 @@ async function give(name, files) {
   $('bar').hidden = false
   steady = 'Keep this page open.'
   show('Sending to ' + name, steady)
-  const total = files.reduce((sum, file) => sum + file.size, 0)
-  let sent = 0
-  await tell('L', files.map(file => ({ name: file.name, size: file.size, modified: file.lastModified })))
+  const order = (a, b) => a < b ? -1 : a > b ? 1 : 0
+  const files = chosen.sort((a, b) => order(a.name, b.name) || a.size - b.size || a.lastModified - b.lastModified), total = files.reduce((sum, file) => sum + file.size, 0)
+  const held = await tell('L', files.map(file => ({ name: file.name, size: file.size, modified: file.lastModified }))), here = []
+  if (held.some(one => one.check)) $('words').textContent = 'Checking what has already arrived…'
+  for (const [index, { at, check }] of held.entries()) here.push(check ? await verify(index, files[index], at) : at)
+  $('words').textContent = steady
+  let sent = here.reduce((sum, at) => sum + at, 0)
+  const pace = meter(total, sent)
+  $('bar').value = total ? sent / total : 0
+  $('pace').hidden = false
   for (let index = 0; index < files.length; index++) {
     const file = files[index]
-    for (let at = 0; at < file.size;) {
+    for (let at = here[index]; at < file.size;) {
       const piece = await file.slice(at, at + PIECE).arrayBuffer().catch(() => null)
       if (!piece || !piece.byteLength) return ask('Q', text.encode(file.name))
       const next = JSON.parse(untext.decode(await ask('C', place(index, at), new Uint8Array(piece)))).at
       sent += next - at
       at = next
       $('bar').value = sent / total
+      $('pace').textContent = pace.line(sent)
     }
   }
   await ask('E')
   $('bar').hidden = true
-  show('Done', (files.length === 1 ? files[0].name + ' is' : files.length + ' files are') + ' on ' + name + '. You can close this page.')
+  $('pace').hidden = true
+  show('Done', (files.length === 1 ? files[0].name + ' is' : files.length + ' files are') + ' on ' + name + '. It took ' + span(pace.took()) + '. You can close this page.')
 }
 
 async function write(words, bytes) {
@@ -263,7 +353,7 @@ function kind_of(name) {
   return { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', heic: 'image/heic', webp: 'image/webp' }[end] || 'application/octet-stream'
 }
 
-async function get(index, item, words, button) {
+async function get(index, item, words, button, over) {
   button.hidden = true
   const bar = document.createElement('progress')
   bar.max = 1
@@ -271,26 +361,37 @@ async function get(index, item, words, button) {
   bar.setAttribute('aria-label', item.path)
   words.after(bar)
   const parts = []
-  for (let at = 0; at < item.size;) {
-    const piece = await ask('G', place(index, at))
-    parts.push(new Blob([piece]))
-    at += piece.length
-    bar.value = at / item.size
+  let at = 0
+  const add = piece => { parts.push(new Blob([piece])); at += piece.length; bar.value = at / item.size }
+  while (at < item.size) {
+    const piece = await kept(index, at)
+    if (!piece || !piece.length) break
+    add(piece)
+  }
+  if (over && at < item.size) { button.parentNode.remove(); return forget(code, index) }
+  const pace = meter(item.size, at)
+  while (at < item.size) {
+    const from = at, piece = await ask('G', place(index, at)), answer = last
+    add(piece)
+    words.textContent = pace.line(at)
+    await keep(index, from, answer)
   }
   const type = kind_of(item.path), link = document.createElement('a')
   link.href = URL.createObjectURL(new Blob(parts, { type }))
   link.download = item.path.slice(item.path.lastIndexOf('/') + 1)
   link.className = 'button'
   link.textContent = 'Save'
-  await ask('D', place(index, item.size))
+  link.onclick = () => { forget(code, index) }
+  if (!over) await ask('D', place(index, item.size))
   bar.remove()
+  words.textContent = size(item.size) + (over ? '' : ', took ' + span(pace.took()))
   if (type.startsWith('image/')) {
     const picture = document.createElement('img')
     picture.alt = ''
     picture.onerror = () => picture.remove()
     picture.src = link.href
     words.after(picture)
-    words.textContent = size(item.size) + '. Hold the picture to add it to your photos.'
+    words.textContent += '. Hold the picture to add it to your photos.'
   }
   button.replaceWith(link)
 }
@@ -298,6 +399,7 @@ async function get(index, item, words, button) {
 let queue = Promise.resolve()
 const failed = e => {
   $('bar').hidden = true
+  $('pace').hidden = true
   $('choose').hidden = true
   $('send').hidden = true
   $('said').hidden = true
@@ -306,11 +408,13 @@ const failed = e => {
 }
 const then = job => { queue = queue.then(job); queue.catch(failed) }
 
-function list(name, items) {
+async function list(name, items, over) {
+  const begun = new Set((await shelf('readonly', box => box.getAllKeys(all_of(code))) || []).map(key => key[1]))
   const total = items.reduce((sum, item) => sum + item.size, 0)
-  steady = 'Keep this page open until everything you want is saved.'
+  steady = over ? over + ' These files are still on this phone.' : 'Keep this page open until everything you want is saved.'
   show('From ' + name, steady)
   items.forEach((item, index) => {
+    if (over && !begun.has(index)) return
     const row = document.createElement('li'), title = document.createElement('b'), words = document.createElement('span'), button = document.createElement('button')
     title.textContent = item.path
     words.textContent = size(item.size)
@@ -318,8 +422,8 @@ function list(name, items) {
     button.textContent = 'Get'
     row.append(title, words, button)
     $('list').append(row)
-    const go = () => { button.disabled = true; then(() => get(index, item, words, button)) }
-    if (total <= SMALL) go(); else button.onclick = go
+    const go = () => { button.disabled = true; then(() => get(index, item, words, button, over)) }
+    if (total <= SMALL || begun.has(index)) go(); else button.onclick = go
   })
 }
 
@@ -332,8 +436,9 @@ function phone() {
 }
 
 const on = /iPhone/.test(navigator.userAgent) ? 'iPhone' : /iPad/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1) ? 'iPad' : /Android/.test(navigator.userAgent) ? 'Android phone' : 'Phone'
-let sending = ''
-$('files').onchange = e => { const files = Array.from(e.target.files); if (files.length && $('text').value && $('text').value !== sending && !confirm('The text in the box has not been sent. Sending files ends this page. Send the files anyway?')) { e.target.value = ''; return } if (files.length) then(() => give($('title').dataset.name, files)) }
+let sending = '', begun = []
+const sizes = files => files.map(file => file.size).sort((a, b) => a - b).join()
+$('files').onchange = e => { const files = Array.from(e.target.files); if (files.length && begun.length && sizes(files) !== sizes(begun) && !confirm('These are not the same files as before. Send them from the start?')) { e.target.value = ''; return } if (files.length && $('text').value && $('text').value !== sending && !confirm('The text in the box has not been sent. Sending files ends this page. Send the files anyway?')) { e.target.value = ''; return } if (files.length) then(() => give($('title').dataset.name, files)) }
 $('send').onclick = () => {
   const words = $('text').value, bytes = text.encode(words)
   if (!words) return
@@ -345,11 +450,27 @@ $('send').onclick = () => {
 }
 onhashchange = () => location.reload()
 then(async () => {
-  const hello = await tell('H', { name: on })
-  if (hello.sending) return list(hello.name, hello.items)
+  await remember()
+  await tidy()
+  let hello
+  try { hello = await tell('H', { name: on }) } catch (e) {
+    const old = e instanceof Over && await kept(-1, 0)
+    if (!old) throw e
+    const { name, items } = JSON.parse(untext.decode(old))
+    await list(name, items, e.message)
+    then(() => { if (!$('list').children.length) throw e })
+    return
+  }
+  if (hello.sending) { first = last; await keep(-1, 0, last); return list(hello.name, hello.items) }
   $('title').dataset.name = hello.name
   steady = 'It goes straight to that computer, encrypted.'
   show('Send to ' + hello.name, steady)
+  begun = hello.begun ? hello.items : []
+  if (begun.length) {
+    const names = begun.slice(0, 3).map(item => item.path).join(', ') + (begun.length > 3 ? ' and ' + (begun.length - 3) + ' more' : '')
+    show('Go on sending to ' + hello.name, 'Choose the same ' + (begun.length === 1 ? 'file' : begun.length + ' files') + ' again: ' + names + '. Sending goes on where it stopped.')
+    $('choose').firstChild.data = 'Choose the same again'
+  }
   $('choose').hidden = false
   $('note').hidden = hello.begun
 })

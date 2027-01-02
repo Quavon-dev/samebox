@@ -116,13 +116,14 @@ fn seen(c: samebox.control.Computer, now: i64, same: bool) -> str {
 
 fn transfer_text(t: samebox.control.Transfer) -> str {
     let who = if t.with.is_empty() { "the other computer" } else { t.with.clone() }
+    let after = if t.took == 0 { "" } else { ", in ${samebox.control.span(t.took)}" }
     match t.state {
         "asking" => "Waiting for your answer."
         "comparing" => "$who accepted. Does it show the code ${t.code} too?"
         "waiting" => if t.queued { "Waiting for another copy to finish." } else if t.texts > 0 { "${samebox.texts.count(t.texts)} arrived from $who. It can send more." } else if t.near { "Waiting for $who to accept.${if t.code.is_empty() { "" } else { " Code: ${t.code}." }}" } else if t.phone && t.with.is_empty() { "Waiting for a phone to scan the code." } else if t.phone && !t.sending { "Waiting for a choice on the ${t.with}." } else if t.sending { "Waiting for the other computer.${if t.links == 0 { "" } else if t.links == 1 { " One link is left out." } else { " ${grouped(t.links)} links are left out." }}" } else { "Looking for the other computer." }
-        "moving" => "${size(t.moved)} of ${size(t.bytes)} ${if t.sending { "to" } else { "from" }} $who"
+        "moving" => "${size(t.moved)} of ${size(t.bytes)} ${if t.sending { "to" } else { "from" }} $who${if t.away() { ". Waiting for it to go on." } else { t.timing(size(t.speed)) }}"
         "placing" => if t.sending { "Waiting for $who to confirm." } else { "Putting everything in place." }
-        "done" => if t.unsure { "Probably arrived. $who did not confirm it, so please check there." } else if t.only_texts() { "${samebox.texts.count(t.texts)} arrived from $who" } else if t.near && !t.sending { "Arrived from $who" } else { "${files(t.files)}, ${size(t.bytes)}, ${if t.sending { "went to" } else { "arrived from" }} $who" }
+        "done" => if t.unsure { "Probably arrived. $who did not confirm it, so please check there." } else if t.only_texts() { "${samebox.texts.count(t.texts)} arrived from $who" } else if t.near && !t.sending { "Arrived from $who$after" } else { "${files(t.files)}, ${size(t.bytes)}, ${if t.sending { "went to" } else { "arrived from" }} $who$after" }
         "cancelled" => "Cancelled."
         _ => "Stopped: ${t.why}."
     }

@@ -186,11 +186,11 @@ priv fn phone(m: Model, l: Look, mut v: ui.View<Msg>) {
         time_left(m, l, mut v, over)
         button(mut v, l, "close", "Close", .Quiet, .Hug, .Close)
         if !over && m.links.len() > 1 { button(mut v, l, "next", "Not opening?", .Plain, .Hug, .NextLink) }
-        if !over && (if m.offers.lookup(m.offer) is .Some(o) { !o.code.is_empty() } else { false }) { button(mut v, l, "computer", "For a computer", .Plain, .Hug, .ShowTicket) }
+        if !over && !away(m, m.offer) && (if m.offers.lookup(m.offer) is .Some(o) { !o.code.is_empty() } else { false }) { button(mut v, l, "computer", "For a computer", .Plain, .Hug, .ShowTicket) }
     }
 }
 
-priv fn time_left(m: Model, l: Look, mut v: ui.View<Msg>, over: bool) { wide_text(mut v, "time", if m.code.is_empty() || over { "" } else { "Works once, for ${countdown(m.now, m.until)} more." }, font(12.5, ui.FACE_REGULAR), l.soft) }
+priv fn time_left(m: Model, l: Look, mut v: ui.View<Msg>, over: bool) { wide_text(mut v, "time", if m.code.is_empty() || over { "" } else if away(m, m.offer) { "Only the phone that began can go on." } else { "Works once, for ${countdown(m.now, m.until)} more." }, font(12.5, ui.FACE_REGULAR), l.soft) }
 
 priv fn copy(m: Model, l: Look, mut v: ui.View<Msg>) { button(mut v, l, "copy", if m.copied { "Copied" } else { "Copy code" }, .Plain, .Hug, .CopyCode) }
 

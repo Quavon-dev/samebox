@@ -260,13 +260,14 @@ priv fn typed(question: str) -> str needs { std.sys.Stdio } fails { std.sys.IoEr
 }
 
 priv fn progress(t: samebox.control.Transfer) -> str {
+    let after = if t.took == 0 { "" } else { ", in ${samebox.control.span(t.took)}" }
     match t.state {
         "waiting" => if t.queued { "… waiting for another copy to finish" } else if t.near { "… waiting for ${t.with} to accept${if t.code.is_empty() { "" } else { ", code ${t.code}" }}" } else if t.phone && t.with.is_empty() { "… waiting for a phone" } else if t.texts > 0 { "… ${samebox.texts.count(t.texts)} from ${t.with}; waiting for more" } else if t.phone && !t.sending { "… waiting for a choice on the ${t.with}" } else if t.sending { "… waiting for the other computer" } else { "… looking for the other computer" },
         "asking" => "… ${t.with} offers ${t.name} (${size(t.bytes)}), code ${t.code}",
         "comparing" => "… ${t.with} accepted, code ${t.code}",
-        "moving" => "${if t.sending { "↑" } else { "↓" }} ${t.name}, ${size(t.moved)} of ${size(t.bytes)}",
+        "moving" => "${if t.sending { "↑" } else { "↓" }} ${t.name}, ${size(t.moved)} of ${size(t.bytes)}${if t.away() { ". Waiting for it to go on." } else { t.timing(size(t.speed)) }}",
         "placing" => if t.sending { "… waiting for ${t.with} to confirm" } else { "… putting everything in place" },
-        "done" => if t.unsure { "? probably arrived; ${t.with} did not confirm it, so please check there" } else if t.only_texts() { "= ${samebox.texts.count(t.texts)} from ${t.with}; read with: samebox texts" } else if t.sending { "= ${t.with} has it" } else { "= ${t.name} from ${t.with} is in ${t.path}${if t.texts > 0 { "; read ${samebox.texts.count(t.texts)} with: samebox texts" } else { "" }}" },
+        "done" => if t.unsure { "? probably arrived; ${t.with} did not confirm it, so please check there" } else if t.only_texts() { "= ${samebox.texts.count(t.texts)} from ${t.with}; read with: samebox texts" } else if t.sending { "= ${t.with} has it$after" } else { "= ${t.name} from ${t.with} is in ${t.path}$after${if t.texts > 0 { "; read ${samebox.texts.count(t.texts)} with: samebox texts" } else { "" }}" },
         "cancelled" => "× cancelled",
         _ => "! ${t.why}",
     }
@@ -448,7 +449,7 @@ priv fn obey(home: str, args: Vec<str>)
                 err => { if !given.is_empty() { let _: Option<samebox.control.Reply> = try ask(home, "cancel", "", "", given) }; fail err }
             }
             let id = r.transfers[0].id
-            let how = "${squares(r.links[0])}\n\nScan this with the camera of a phone on the same Wi-Fi, or open:\n\n  ${r.links[0]}\n${if r.links.len() > 1 { "\nIf that does not open, try:\n\n  ${std.text.join(r.links.view_of()[1..r.links.len()].to_vec(), "\n  ")}\n" } else { "" }}\nIt is for one phone, for 10 minutes. Ctrl-C ${if texts { "ends" } else { "takes" }} it${if texts { "" } else { " back" }}."
+            let how = "${squares(r.links[0])}\n\nScan this with the camera of a phone on the same Wi-Fi, or open:\n\n  ${r.links[0]}\n${if r.links.len() > 1 { "\nIf that does not open, try:\n\n  ${std.text.join(r.links.view_of()[1..r.links.len()].to_vec(), "\n  ")}\n" } else { "" }}\nIt is for one phone, for 10 minutes${if texts { "" } else { ", or a day once files move" }}. Ctrl-C ${if texts { "ends" } else { "takes" }} it${if texts { "" } else { " back" }}."
             if texts { aside(how) } else { say(how) }
             accompany(home, id, texts)?
         }

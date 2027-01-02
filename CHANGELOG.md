@@ -4,6 +4,8 @@
 
 - Look into a box without copying it to this computer: choose *Just look* when you join. Walk through its folders, search, open a file or save a copy, and sync the box later without a new code. In a terminal: `samebox look` and `samebox fetch`. See [the help](docs/help.md#look-into-a-box-without-copying-it)
 - Two or three devices on the same network can no longer keep everyone else from sending to this computer through "Nearby" for long. Each address now has its own small share of the tries. Someone who uses about ten addresses or more at once still can, see [SECURITY.md](SECURITY.md#what-is-not)
+- A transfer with a phone by QR code goes on where it stopped after the phone was off or its page was closed. The computer waits for it for a day instead of ten minutes, and can show the code again. See [the help](docs/help.md#send-something-once)
+- Sending and receiving show how fast it goes, how long it took and how long it will take: in the window, in the terminal and on the page a phone opens
 
 ## 1.1.1
 

@@ -15,6 +15,8 @@ priv const KEPT: u64 = 50
 priv const DOORSTEP: i64 = 4
 priv const SEATS: u64 = 20
 priv const EACH: u64 = 6
+priv const WINDOW: i64 = 20
+priv const SILENCE: i64 = 60
 
 pub struct Stop { pub why: str, pub disk: bool = false, pub theirs: bool = false }
 
@@ -121,6 +123,29 @@ fn update(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64, f: |
         x.transfers.insert(id, t)
         true
     }
+}
+
+pub fn pace(mut t: samebox.control.Transfer, mut p: samebox.world.Pace, now: i64) {
+    let fresh = t.moved.saturating_sub(t.skipped)
+    if fresh == 0 && t.sending { p.marks = []; t.speed = 0; return }
+    if p.marks.is_empty() { p.marks = [(now - 1, 0)] }
+    if fresh < p.marks[p.marks.len() - 1].1 { p.marks = [(now, fresh)] }
+    let (at, had) = p.marks[p.marks.len() - 1]
+    if fresh == had {
+        if now - at > SILENCE { t.speed = 0 }
+        return
+    }
+    if now - at > SILENCE { p.marks = [(now - 1, had)] } else { t.took += (now - at).to_u64() }
+    t.took = std.num.max(t.took, 1)
+    p.marks.push((now, fresh))
+    while p.marks.len() > 2 && p.marks[1].0 <= now - WINDOW { p.marks.drop_front(1) }
+    t.speed = (fresh - p.marks[0].1) / std.num.max<i64>(1, now - p.marks[0].0).to_u64()
+}
+
+priv fn skip(mut t: samebox.control.Transfer, there: u64) {
+    let add = std.num.min(there, t.bytes - t.moved)
+    t.moved += add
+    t.skipped += add
 }
 
 pub fn expire(mut x: samebox.world.World, now: i64) {
@@ -256,7 +281,7 @@ priv fn claim(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64, 
 
 priv fn hand_over(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std.os.Fd, mut k: samebox.session.Keys, id: u64, p: samebox.world.Parcel, name: str)
     needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Timeout, samebox.session.Refused, Stop, Aside } {
-    let _ = update(w, id) { mut t => t.state = "moving"; t.with = name.clone(); t.moved = 0 }
+    let _ = update(w, id) { mut t => t.state = "moving"; t.with = name.clone(); t.phone = false; t.moved = 0; t.skipped = 0 }
     say(fd, mut k, 'O', std.json.encode(p.load.items))?
     let served: Map<u64, u64> = Map.new()
     loop {
@@ -269,7 +294,7 @@ priv fn hand_over(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: s
                 let times = served.lookup(index) ?? 0
                 if times == 2 { fail bad() }
                 served.insert(index, times + 1)
-                let _ = update(w, id) { mut t => t.moved = std.num.min(t.bytes, t.moved + from) }
+                let _ = update(w, id) { mut t => skip(mut t, from) }
                 pour(w, id, p.turn, fd, mut k, p.load.sources[index], p.load.items[index], from)?
             }
             'F' => {
@@ -336,7 +361,7 @@ priv fn request(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64
     let at = std.sys.Fs.size(fd) catch { std.sys.IoError { kind, .. } => fail disk(i.path, kind) }
     if at > i.size { at = 0; std.sys.Fs.truncate(fd, 0) catch { std.sys.IoError { kind, .. } => fail disk(i.path, kind) } }
     let sum = digest(w, id, 0, fd, at, from, mut k)?
-    let _ = update(w, id) { mut t => t.moved = std.num.min(t.bytes, t.moved + at) }
+    let _ = update(w, id) { mut t => skip(mut t, at) }
     say(from, mut k, 'G', wish(index, at))?
     Begun { at, sum }
 }
@@ -352,7 +377,7 @@ priv fn fill(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, id: u64, f
         if message[0] == 'E' && at == i.size && body.len == 32 {
             if !std.crypto.ct_eq(sum.finish(), body) {
                 std.sys.Fs.truncate(fd, 0) catch { std.sys.IoError { kind, .. } => fail disk(i.path, kind) }
-                let _ = update(w, id) { mut t => t.moved = t.moved.saturating_sub(i.size) }
+                let _ = update(w, id) { mut t => t.moved = t.moved.saturating_sub(i.size); t.skipped = std.num.min(t.skipped, t.moved) }
                 return false
             }
             let _ = try std.sys.set_file_mode(fd, (if i.private { 0o600 } else { 0o644 }) | (if i.exec { if i.private { 0o100 } else { 0o111 } } else { 0 }))
@@ -563,7 +588,7 @@ priv fn collect(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, fd: std
         if !acceptable(items) { fail bad() }
         if samebox.config.windows() { for i in items { if !samebox.state.windows_name(i.path) { fail Stop { why: "Windows cannot store a file called ${samebox.state.leaf(i.path)}" } } } }
         let (files, bytes) = weigh(items)
-        let _ = update(w, e.id) { mut t => t.state = "moving"; t.with = h.name.clone(); t.name = title(items); t.files = files; t.bytes = bytes; t.moved = 0 }
+        let _ = update(w, e.id) { mut t => t.state = "moving"; t.with = h.name.clone(); t.name = title(items); t.files = files; t.bytes = bytes; t.moved = 0; t.skipped = 0 }
         repack(staging, items) catch { std.sys.IoError { path, kind } => fail disk(path, kind) }
         let wanted: Vec<u64> = []
         for n in 0..items.len() { if !items[n].folder { wanted.push(n) } }

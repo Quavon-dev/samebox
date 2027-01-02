@@ -767,7 +767,8 @@ priv fn transfer_row(m: Model, t: samebox.control.Transfer, l: Look, room: f32, 
             wide_text(mut v, "state", transfer_text(t), font(12.0, ui.FACE_REGULAR), if t.state == "failed" { l.warn } else { l.soft })
             if t.state == "moving" { bar(mut v, l, "progress", if t.bytes == 0 { 0.0 } else { t.moved.to_f32() / t.bytes.to_f32() }, room - 240.0) }
         }
-        if t.state == "waiting" && t.with.is_empty() && m.offers.contains(t.id) { button(mut v, l, "code", "Show code", .Plain, .Hug, .ShowCode { id: t.id }) }
+        if t.away() { button(mut v, l, "code", "Show code", .Plain, .Hug, .Phone { id: t.id }) }
+        else if t.state == "waiting" && t.with.is_empty() && m.offers.contains(t.id) { button(mut v, l, "code", "Show code", .Plain, .Hug, .ShowCode { id: t.id }) }
         if t.state == "done" && !t.sending && !t.path.is_empty() { button(mut v, l, "show", "Show", .Plain, .Hug, .Reveal { path: t.path.clone() }) }
         if t.state == "comparing" { button(mut v, l, "same", "Yes, send", .Main, .Hug, .Same { id: t.id }) }
         if !t.over() && t.state != "placing" { button(mut v, l, "cancel", if t.only_texts() { "Finish" } else { "Cancel" }, .Quiet, .Hug, .Cancel { id: t.id }) }

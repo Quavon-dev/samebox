@@ -158,3 +158,155 @@ test "photos that arrived but cannot be put in place are kept" {
         }
     }
 }
+
+priv fn answered(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, kind: u8, tab: u8, body: [u8]) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    let message = std.bytes.Bytes.new()
+    message.push_byte(kind)
+    for _ in 0..16 { message.push_byte(1) }
+    for _ in 0..8 { message.push_byte(tab) }
+    message.push_bytes(body)
+    try { let said = respond(w, 1, message.view_of())?; std.text.from_utf8_lossy(said) } catch {
+        Ended { why } => why,
+        Wait { .. } => "wait",
+        samebox.parcel.Stop { why, .. } => why,
+        _ => "failed",
+    }
+}
+
+priv fn spoken(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, kind: u8, tab: u8, body: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } { answered(w, kind, tab, std.bytes.of_str(body)) }
+
+priv fn at(index: u64, from: u64, data: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u64_le(index)
+    out.push_u64_le(from)
+    out.push_str(data)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn desk(home: str, sending: bool, into: str) -> samebox.world.World needs { std.sys.Clock } {
+    let x = samebox.world.World.new(samebox.world.Facts { home: home.clone(), user: "/u", search: 1, unit: "" }, samebox.config.Config { device: "aaaaaaaaaaaaaaaa", name: "me", boxes: [] }, "5555555555555555")
+    x.visits.insert(1, samebox.world.Visit { key: [0u8; 32], until: samebox.parcel.wall() + samebox.parcel.CODE_TIME, sending, into: into.clone(), place: "" })
+    x.transfers.insert(1, samebox.control.Transfer { id: 1, sending, state: "waiting", name: "", phone: true })
+    x
+}
+
+priv fn lasts(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>) -> i64 needs { std.sys.Clock } { until(w) - samebox.parcel.wall() }
+
+priv fn end_at(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, from_now: i64) needs { std.sys.Clock } {
+    let then = samebox.parcel.wall() + from_now
+    w.with_mutex { mut x => alter(mut x, 1) { mut v => v.until = then } }
+}
+
+priv fn state(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>) -> samebox.control.Transfer { w.with_mutex { mut x => x.transfers.lookup(1) ?? samebox.control.Transfer { id: 0, sending: false, state: "", name: "" } } }
+
+priv fn chosen(size: u64, modified: i64) -> str { "[{\"name\":\"a.bin\",\"size\":$size,\"modified\":$modified},{\"name\":\"b.bin\",\"size\":4,\"modified\":1}]" }
+
+priv fn held(at: u64, check: bool, other: u64) -> str { "[{\"at\":$at,\"check\":$check},{\"at\":$other,\"check\":false}]" }
+
+priv fn proof(from: u64, data: str) -> Vec<u8> {
+    let out = at(0, from, "")
+    out.push_bytes(std.crypto.sha256(std.crypto.sha256(std.bytes.of_str(data))))
+    out
+}
+
+test "a phone that was off finds its transfer for a day, and then or once it is over the code closes" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let home = t.path().clone()
+        let w = std.sync.Shared.new_mutex<samebox.world.World>(desk(home, false, home))
+        defer std.sync.Shared.release_mutex(move w)
+        assert spoken(w, 'H', 1, "{\"name\":\"iPhone\"}").contains("\"begun\":false") && lasts(w) <= samebox.parcel.CODE_TIME
+        assert spoken(w, 'L', 1, chosen(4, 1)) == held(0, false, 0) && lasts(w) <= samebox.parcel.CODE_TIME
+        assert answered(w, 'C', 1, at(0, 0, "ab")) == "{\"at\":2}" && lasts(w) > AWAY - 60
+        end_at(w, 100)
+        dismiss(w)
+        assert until(w) > 0 && state(w).state == "moving"
+        end_at(w, -1)
+        dismiss(w)
+        assert until(w) == 0 && state(w).state == "failed" && std.sys.Fs.list(home)?.all({ e => !e.name.ends_with(".partial") })
+    }
+}
+
+test "a finished visit closes soon and a cancelled one is cleaned at once" {
+    provide { std.sys.Host } {
+        for end in ["done", "cancelled"] {
+            let t = std.r#test.TempDir.new()?
+            defer std.r#test.TempDir.close_quiet(move t)
+            let home = t.path().clone()
+            let w = std.sync.Shared.new_mutex<samebox.world.World>(desk(home, false, home))
+            defer std.sync.Shared.release_mutex(move w)
+            assert spoken(w, 'H', 1, "{\"name\":\"iPhone\"}") != "" && spoken(w, 'L', 1, chosen(4, 1)) == held(0, false, 0)
+            assert answered(w, 'C', 1, at(0, 0, "ab")) == "{\"at\":2}"
+            if end == "done" { w.with_mutex { mut x => if x.transfers.lookup(1) is .Some(s) { s.state = "done"; x.transfers.insert(1, s) } } } else { assert w.with_mutex { mut x => samebox.parcel.cancel(mut x, 1) } }
+            dismiss(w)
+            assert lasts(w) <= samebox.parcel.CODE_TIME && std.sys.Fs.list(home)?.all({ e => !e.name.ends_with(".partial") })
+        }
+    }
+}
+
+test "a phone that chooses the same files again goes on, and only an edited one starts over" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let home = t.path().clone()
+        let w = std.sync.Shared.new_mutex<samebox.world.World>(desk(home, false, home))
+        defer std.sync.Shared.release_mutex(move w)
+        assert spoken(w, 'H', 1, "{\"name\":\"iPhone\"}").contains("\"items\":[]")
+        assert spoken(w, 'L', 1, chosen(4, 1)) == held(0, false, 0) && answered(w, 'C', 1, at(0, 0, "ab")) == "{\"at\":2}" && answered(w, 'C', 1, at(1, 0, "xy")) == "{\"at\":2}"
+        assert spoken(w, 'L', 1, chosen(4, 1)) == held(2, false, 2) && state(w).moved == 4
+        let hello = spoken(w, 'H', 2, "{\"name\":\"iPhone\"}")
+        assert hello.contains("\"items\":[{\"path\":\"a.bin\",\"size\":4},") && hello.contains("\"begun\":true")
+        assert spoken(w, 'L', 2, chosen(4, 9)) == held(2, true, 2) && spoken(w, 'L', 2, chosen(4, 9)) == held(2, true, 2)
+        assert answered(w, 'C', 2, at(0, 2, "cd")) == LOST && answered(w, 'V', 2, at(0, 2, "short")) == LOST
+        assert answered(w, 'V', 2, proof(2, "ab")) == "{\"at\":2}" && spoken(w, 'L', 2, chosen(4, 9)) == held(2, false, 2)
+        assert spoken(w, 'L', 2, chosen(4, 10)) == held(2, true, 2)
+        assert answered(w, 'V', 2, proof(2, "aX")) == "{\"at\":0}" && answered(w, 'V', 2, proof(2, "aX")) == "{\"at\":0}" && state(w).moved == 2
+        assert spoken(w, 'L', 2, chosen(4, 10)) == held(0, false, 2) && answered(w, 'C', 2, at(0, 0, "aXcd")) == "{\"at\":4}"
+        let place = w.with_mutex { mut x => if x.visits.get_view(1) is .Some(v) { v.place.clone() } else { "" } }
+        assert std.sys.Fs.read_text("$place/0")? == "aXcd"
+        assert spoken(w, 'L', 2, chosen(5, 10)) == held(0, false, 0) && !std.sys.Fs.exists("$place/0")? && state(w).moved == 0
+    }
+}
+
+test "the code of a phone that has begun can be shown again, and is still the same" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        if samebox.node.locals().is_empty() { return }
+        let w = std.sync.Shared.new_mutex<samebox.world.World>(samebox.world.World.new(samebox.world.Facts { home: "/h", user: "/u", search: 1, unit: "" }, samebox.config.Config { device: "aaaaaaaaaaaaaaaa", name: "me", boxes: [] }, "5555555555555555"))
+        defer std.sync.Shared.release_mutex(move w)
+        w.with_mutex { mut x => x.phone_port = 9; x.transfers.insert(1, samebox.control.Transfer { id: 1, sending: false, state: "waiting", name: "", phone: true }) }
+        let first = invite(w, 1, "/none")?
+        w.with_mutex { mut x => if x.transfers.lookup(1) is .Some(t) { t.state = "moving"; x.transfers.insert(1, t) } }
+        assert invite(w, 1, "/none")? != first
+        first = invite(w, 1, "/none")?
+        w.with_mutex { mut x => alter(mut x, 1) { mut v => v.phone = "p"; v.got = [7] }; if x.transfers.lookup(1) is .Some(t) { t.state = "moving"; x.transfers.insert(1, t) } }
+        assert invite(w, 1, "")? == first
+        w.with_mutex { mut x => if x.visits.get_view(1) is .Some(v) { assert v.phone == "p" && v.got == [7] && !v.sending } else { assert false } }
+        end_at(w, -1)
+        let late: Option<Vec<str>> = try invite(w, 1, "")
+        assert late is .None
+    }
+}
+
+test "a phone that lost its pieces is counted from where it asks, and still finishes after a reload" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let home = t.path().clone()
+        std.sys.Fs.write("$home/big", std.bytes.of_str(std.text.repeat("x", 5_000_000)))?
+        let load = samebox.parcel.gather(["$home/big"])?
+        let x = desk(home, true, "")
+        x.parcels.insert(1, samebox.world.Parcel { key: [0u8; 32], until: samebox.parcel.wall() + samebox.parcel.CODE_TIME, device: "", load })
+        x.transfers.insert(1, samebox.control.Transfer { id: 1, sending: true, state: "waiting", name: "big", files: 1, bytes: 5_000_000, phone: true })
+        let w = std.sync.Shared.new_mutex<samebox.world.World>(move x)
+        defer std.sync.Shared.release_mutex(move w)
+        assert spoken(w, 'H', 1, "{\"name\":\"iPhone\"}") != ""
+        assert answered(w, 'G', 1, at(0, 0, "")).len() == PIECE && state(w).moved == PIECE && lasts(w) > AWAY - 60
+        w.with_mutex { mut x => samebox.parcel.expire(mut x, samebox.parcel.wall() + 3600) }
+        assert state(w).state == "moving"
+        assert answered(w, 'G', 1, at(0, PIECE, "")).len() == 5_000_000 - PIECE && state(w).moved == 5_000_000
+        assert spoken(w, 'H', 2, "{\"name\":\"iPhone\"}") != ""
+        assert answered(w, 'G', 2, at(0, 0, "")).len() == PIECE && state(w).moved == PIECE
+        assert answered(w, 'D', 2, at(0, 0, "")) == "" && state(w).state == "done" && state(w).moved == 5_000_000
+    }
+}
