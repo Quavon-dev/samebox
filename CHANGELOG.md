@@ -5,6 +5,7 @@
 - With three or more computers, a conflict that you had just solved could come back, for example when one of them was switched off meanwhile. Once all of them have this version, new conflicts normally stay solved. No file was lost by this
 - A saved old version could be missing if the same file was replaced twice, by solving a conflict or bringing back an old version, at exactly the same clock value. The clocks used here count in steps of a microsecond or less, so this is very unlikely; it was found in a simulation whose clock stands still
 - After receiving files, a hidden folder called `.samebox-….partial` could still be in the target folder, on Windows above all if another program held a file open. Samebox now removes it before it says that the files are there, and tries for about two seconds
+- If the same file was on two of your computers and only one of them kept it private, so that other users of the computer cannot read it, it could stay readable for them on the others. Samebox now makes it private on all macOS and Linux computers with this version, also where this has happened already, unless it may not change the file
 
 ## 1.1.0
 
