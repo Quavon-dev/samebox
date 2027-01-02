@@ -74,7 +74,12 @@ pub struct Visit {
     pub busy: bool = false,
     pub tab: str = "",
     pub told: Vec<str> = [],
+    pub chosen: str = "",
+    pub unsure: Vec<bool> = [],
+    pub secret: str = "",
 }
+
+pub struct Pace { pub marks: Vec<(i64, u64)> = [] }
 
 pub struct Try { pub next: u64, pub wait: u64, pub device: str, pub idle: bool = false }
 
@@ -104,6 +109,7 @@ pub struct World {
     pub notes: Map<str, str> = Map.new(),
     pub noted_for: Vec<str> = [],
     pub transfers: Map<u64, samebox.control.Transfer>,
+    pub paces: Map<u64, Pace> = Map.new(),
     pub near: samebox.near.State,
     pub visits: Map<u64, Visit>,
     pub phone_port: u16,

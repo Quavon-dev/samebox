@@ -61,6 +61,9 @@ pub struct Transfer {
     pub code: str = "",
     pub texts: u64 = 0,
     pub unsure: bool = false,
+    pub speed: u64 = 0,
+    pub took: u64 = 0,
+    pub skipped: u64 = 0,
 }
 
 @derive(std.Json)
@@ -72,6 +75,19 @@ pub struct Near { pub id: str, pub name: str, pub kind: u8 }
 pub fn Transfer.over(t: Transfer) -> bool { t.state == "done" || t.state == "failed" || t.state == "cancelled" }
 
 pub fn Transfer.only_texts(t: Transfer) -> bool { t.texts > 0 && t.files == 0 && t.path.is_empty() }
+
+pub fn Transfer.away(t: Transfer) -> bool { t.phone && t.state == "moving" && t.speed == 0 && t.took > 0 }
+
+pub fn Transfer.left(t: Transfer) -> u64 { if t.speed == 0 { 0 } else { (t.bytes.saturating_sub(t.moved) + t.speed - 1) / t.speed } }
+
+pub fn Transfer.timing(t: Transfer, rate: str) -> str {
+    "${if t.speed == 0 { "" } else { ", $rate/s" }}${if t.took == 0 { "" } else { ", took ${span(t.took)}" }}${if t.left() == 0 { "" } else { ", ${span(t.left())} left" }}"
+}
+
+pub fn span(seconds: u64) -> str {
+    let (big, rest, one, two) = if seconds < 3600 { (seconds / 60, seconds % 60, "min", "s") } else { (seconds / 3600, seconds % 3600 / 60, "h", "min") }
+    if seconds < 60 { "$seconds s" } else if rest == 0 { "$big $one" } else { "$big $one $rest $two" }
+}
 
 @derive(std.Json)
 pub struct Ask { pub verb: str, pub box: str, pub path: str, pub value: str, pub pass: str = "" }

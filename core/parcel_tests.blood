@@ -50,6 +50,53 @@ priv fn stands(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, turn: u6
 
 priv fn deadline(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>) -> i64 { w.with_mutex { mut x => if x.parcels.get_view(1) is .Some(p) { p.until } else { 0 } } }
 
+test "bytes that were already there are not speed, silence stops the clock and going backwards is no harm" {
+    let (t, p) = (samebox.control.Transfer { id: 1, sending: true, state: "moving", name: "n", bytes: 1_000_000 }, samebox.world.Pace {})
+    pace(mut t, mut p, 100)
+    assert t.speed == 0 && t.took == 0
+    skip(mut t, 500_000)
+    assert t.moved == 500_000 && t.skipped == 500_000
+    pace(mut t, mut p, 150)
+    t.moved = 600_000
+    pace(mut t, mut p, 151)
+    assert t.speed == 100_000 && t.took == 1 && t.left() == 4
+    for now in 152..212i64 { pace(mut t, mut p, now) }
+    assert t.speed == 100_000 && t.took == 1
+    pace(mut t, mut p, 212)
+    assert t.speed == 0 && t.took == 1
+    t.moved = 700_000
+    pace(mut t, mut p, 290)
+    assert t.speed == 100_000 && t.took == 1
+    t.moved = 800_000
+    pace(mut t, mut p, 292)
+    assert t.speed == 66_666 && t.took == 3
+    t.moved = 600_000
+    pace(mut t, mut p, 293)
+    assert t.took == 3
+    t.moved = 700_000
+    pace(mut t, mut p, 294)
+    assert t.speed == 100_000 && t.took == 4
+    for now in 295..350i64 { t.moved += 1000; pace(mut t, mut p, now) }
+    assert t.speed == 1000 && t.took == 59 && p.marks.len() <= 22
+}
+
+test "a phone on a slow network is timed right, and one that stops after its first piece is away" {
+    let (t, p) = (samebox.control.Transfer { id: 1, sending: false, phone: true, state: "moving", name: "n", bytes: 40_000_000 }, samebox.world.Pace {})
+    for now in 100..220i64 {
+        if now >= 130 && (now - 100) % 30 == 0 { t.moved += 3_000_000 }
+        pace(mut t, mut p, now)
+        assert !t.away() && (now < 130 || t.speed > 90_000 && t.speed <= 100_000)
+    }
+    assert t.took == 91
+    let (one, q) = (samebox.control.Transfer { id: 2, sending: true, phone: true, state: "moving", name: "n", bytes: 40_000_000, moved: 4_000_000 }, samebox.world.Pace {})
+    for now in 100..161i64 { pace(mut one, mut q, now); assert one.speed == 4_000_000 && one.took == 1 && !one.away() }
+    pace(mut one, mut q, 161)
+    assert one.away()
+    let (late, r) = (samebox.control.Transfer { id: 3, sending: false, phone: true, state: "moving", name: "n", bytes: 40_000_000 }, samebox.world.Pace {})
+    for now in 100..300i64 { if now == 190 { late.moved = 4_000_000 }; pace(mut late, mut r, now) }
+    assert late.took == 1 && late.away()
+}
+
 test "an old connection cannot end a newer one, and only one computer gets the files" {
     let x = world()
     x.parcels.insert(1, samebox.world.Parcel { key: [0u8; 32], until: 100, device: "", load: Load { items: [], sources: [], links: 0 } })

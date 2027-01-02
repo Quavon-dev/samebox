@@ -8,7 +8,7 @@ Run `samebox doctor` on both. The usual reasons:
 
 - **They are on different networks.** Guest Wi-Fi often keeps devices apart. Use the same network, or [an address](#reach-a-computer-outside-your-network).
 - **macOS blocks the local network.** Open System Settings, Privacy & Security, Local Network, and switch Samebox on. If you started it from a terminal, the terminal needs the switch.
-- **A firewall is in the way.** On Windows, [allow Samebox](#samebox-on-windows). Samebox uses TCP port 47320 for files and UDP port 47321 to find other computers. A phone uses TCP port 47322, which is open only from showing a QR code until ten minutes after its last use. Devices nearby are found through UDP port 5353, and they send to a TCP port that changes, so allow the program and not single ports.
+- **A firewall is in the way.** On Windows, [allow Samebox](#samebox-on-windows). Samebox uses TCP port 47320 for files and UDP port 47321 to find other computers. A phone uses TCP port 47322, which is open only from showing a QR code until ten minutes after its last use, or up to a day while a phone that has begun is away. Devices nearby are found through UDP port 5353, and they send to a TCP port that changes, so allow the program and not single ports.
 - **The code is old.** It works once and for ten minutes. Make a new one.
 
 ## Reach a computer outside your network
@@ -34,6 +34,8 @@ The iPhone app, which for now you have to [build yourself](../CONTRIBUTING.md#th
 With any other phone, use the QR code. To send to it, pick the files and choose "For a phone". To get photos or files from it, choose "From a phone". Scan the code with the phone's camera and open the link; there is nothing to install. The phone must be on the same Wi-Fi as the computer. If the page does not open, press "Not opening?" to try the computer's next address, check the firewall, and switch off a VPN on the phone. Guest networks often keep devices apart.
 
 On an iPhone, "Save" puts a file in the Files app. To add a picture to Photos, hold it and choose "Save to Photos". A phone can take up to 500 files at once, each up to 2 GB; large ones may be too much for its browser. Keep the page open and the phone unlocked until it is done.
+
+If the phone loses the Wi-Fi or is switched off in the middle, the computer waits for it for a day. Open the page again on the same phone and in the same browser, or scan the code again: *Show code* is back next to the transfer. Files for the phone go on by themselves. For files from the phone, the page asks you to choose the same ones again, because a browser may not open them by itself, and goes on where it stopped. This does not work in a private window, after restarting Samebox on the computer, when the computer has another address than before, or under *Nearby*, where Quick Share always begins a file from the start.
 
 If files arrive from a phone or a device nearby but cannot be put into your folder, for example because the folder can no longer be changed, Samebox on the computer keeps them and says where.
 

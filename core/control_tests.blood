@@ -20,3 +20,16 @@ test "on Windows the settings stay inside the own profile" {
         assert fine is .Some(_)
     }
 }
+
+test "a transfer from an older program reads without the new fields, and says what is left" {
+    let t = std.json.decode<Transfer>("{\"id\":1,\"sending\":true,\"state\":\"moving\",\"name\":\"n\",\"bytes\":1000,\"moved\":100}")?
+    assert t.speed == 0 && t.took == 0 && t.skipped == 0 && t.left() == 0
+    assert Transfer { speed: 100, ..t.clone() }.left() == 9 && Transfer { speed: 899, ..t.clone() }.left() == 2 && Transfer { speed: 900, ..t }.left() == 1
+    for (seconds, said) in [(0u64, "0 s"), (45, "45 s"), (60, "1 min"), (185, "3 min 5 s"), (3600, "1 h"), (7800, "2 h 10 min"), (7859, "2 h 10 min")] { assert span(seconds) == said }
+}
+
+test "only a phone that began and then stopped is away" {
+    let t = Transfer { id: 1, sending: false, state: "moving", name: "n", phone: true, bytes: 10, moved: 5, took: 2 }
+    assert t.away() && Transfer { moved: 10, ..t.clone() }.away()
+    for other in [Transfer { speed: 1, ..t.clone() }, Transfer { took: 0, ..t.clone() }, Transfer { phone: false, ..t.clone() }, Transfer { state: "done", ..t }] { assert !other.away() }
+}

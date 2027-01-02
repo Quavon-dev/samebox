@@ -446,7 +446,8 @@ priv fn by_phone(d: samebox.tools.rig.Computer)
     told(link, 1, 'H', "{\"name\":\"iPhone\"}", 'K', "\"begun\":false")?
     told(link, 2, 'H', "{\"name\":\"iPhone\"}", 'X', "Another phone")?
     told(link, 2, 'L', "[]", 'X', "Another phone")?
-    told(link, 1, 'L', "[{\"name\":\"image.jpg\",\"size\":${photo.len()},\"modified\":1700000000000},{\"name\":\"../image.jpg\",\"size\":0,\"modified\":0}]", 'K', "")?
+    let chosen = "[{\"name\":\"image.jpg\",\"size\":${photo.len()},\"modified\":1700000000000},{\"name\":\"../image.jpg\",\"size\":0,\"modified\":0}]"
+    told(link, 1, 'L', chosen, 'K', "[{\"at\":0,\"check\":false},{\"at\":0,\"check\":false}]")?
     told(link, 1, 'E', "", 'X', "did not understand")?
     told(link, 1, 'C', place(0, 5, "x"), 'X', "did not understand")?
     told(link, 1, 'C', place(2, 0, "x"), 'X', "did not understand")?
@@ -455,9 +456,14 @@ priv fn by_phone(d: samebox.tools.rig.Computer)
     told(link, 1, 'C', place(0, 0, photo.view_of()[0..half]), 'K', "$half")?
     check(transfer(d, id)?.moved == half, "a repeated piece was counted twice")?
     told(link, 1, 'C', place(0, half, photo), 'X', "did not understand")?
-    told(link, 1, 'C', place(0, half, photo.view_of()[half..photo.len()]), 'K', "${photo.len()}")?
+    check(d.ask("phone", "", "", "$id")?.links[0] == link, "the code of a phone that is away is not shown again")?
     told(link, 17, 'H', "{\"name\":\"iPhone\"}", 'K', "\"begun\":true")?
+    told(link, 17, 'L', chosen, 'K', "[{\"at\":$half,\"check\":false},")?
+    told(link, 17, 'L', chosen.replace("1700000000000", "1700000009000"), 'K', "[{\"at\":$half,\"check\":true},")?
+    told(link, 17, 'C', place(0, half, "x"), 'X', "did not understand")?
+    told(link, 17, 'V', place(0, half, std.crypto.sha256(std.crypto.sha256(photo.view_of()[0..half]))), 'K', "$half")?
     told(link, 1, 'C', place(1, 0, ""), 'X', "newer tab")?
+    told(link, 17, 'C', place(0, half, photo.view_of()[half..photo.len()]), 'K', "${photo.len()}")?
     told(link, 17, 'E', "", 'K', "")?
     told(link, 17, 'E', "", 'K', "")?
     check(transfer(d, id)?.state == "done" && transfer(d, id)?.with == "iPhone", "the photos did not arrive")?
@@ -499,13 +505,17 @@ priv fn by_phone(d: samebox.tools.rig.Computer)
     check(sign == 'K' && samebox.store.hash(first) == samebox.store.hash(photo), "a phone got a different photo")?
     told(out, 2, 'G', place(0, 0, ""), 'X', "Another phone")?
     told(out, 2, 'D', place(0, 0, ""), 'X', "Another phone")?
-    told(out, 1, 'G', place(1, 0, ""), 'K', "read me")?
-    told(out, 1, 'G', place(2, 0, ""), 'X', "did not understand")?
-    told(out, 1, 'D', place(0, 0, ""), 'K', "")?
+    told(out, 17, 'H', "{\"name\":\"Android phone\"}", 'K', "\"Trip/photo.jpg\"")?
+    told(out, 1, 'G', place(1, 0, ""), 'X', "newer tab")?
+    let (more, rest) = samebox.tools.rig.scan(out, 17, 'G', place(0, photo.len() / 2, ""))?
+    check(more == 'K' && samebox.store.hash(rest) == samebox.store.hash(photo.view_of()[photo.len() / 2..photo.len()].to_vec()), "a phone did not get the rest of a photo")?
+    told(out, 17, 'G', place(1, 0, ""), 'K', "read me")?
+    told(out, 17, 'G', place(2, 0, ""), 'X', "did not understand")?
+    told(out, 17, 'D', place(0, 0, ""), 'K', "")?
     check(transfer(d, gone)?.state == "moving", "a phone was done too early")?
-    told(out, 1, 'D', place(1, 0, ""), 'K', "")?
+    told(out, 17, 'D', place(1, 0, ""), 'K', "")?
     check(transfer(d, gone)?.state == "done", "the computer does not know that the phone has everything")?
-    told(out, 1, 'G', place(1, 0, ""), 'X', "This is over")?
+    told(out, 17, 'G', place(1, 0, ""), 'X', "This is over")?
 
     say("taking a code for a phone back leaves nothing behind")
     let back = d.ask("phone", "", into, "")?
