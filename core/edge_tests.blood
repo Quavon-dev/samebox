@@ -132,6 +132,20 @@ test "a file edited here while it became a folder there keeps both" {
 
 priv fn hostile(path: str) -> samebox.state.Entry { samebox.state.Entry { path: path.clone(), clock: [], chunks: [], size: 0, deleted: false, exec: false, modified: 0 } }
 
+test "of two offers that differ only in their marks every computer takes the same one" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        for first in [true, false] {
+            let n = boot(["/a"])?
+            for conn in 2..4u64 {
+                on(mut n.engines[0], .Joined { conn, device: "$conn", name: "computer $conn" })?
+                on(mut n.engines[0], .Index { conn, entries: [samebox.state.Entry { clock: [samebox.state.Tick { device: samebox.state.COPY, count: 1 }], chunks: [samebox.store.hash("x")], size: 1, exec: (conn == 2) == first, ..hostile("copy") }] })?
+            }
+            let .Some(o) = best(mut n.engines[0], "copy") else { assert false; return }
+            assert o.entry.exec
+        }
+    }
+}
+
 test "an entry that leaves no room for this computer is refused" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed } {
         let n = pair("/a", "/b")?
@@ -264,7 +278,7 @@ test "a save between preparing and swapping wins over the incoming version" {
         let entry = samebox.state.Entry { clock, size: 8, chunks: [piece], ..old }
         for late in [true, false] {
             let dirs: Set<str> = Set.new()
-            let ready = samebox.store.prepare(f, Map.new(), entry, false, 0, mut dirs)?
+            let ready = samebox.store.prepare(mut f, Map.new(), entry, false, 0, mut dirs)?
             if late { put("/a", "n.txt", "saved just now")? }
             let placed = try { samebox.store.place(f, mut ready, mut dirs)?; true } catch { samebox.store.Busy {} => false, std.sys.IoError { .. } => false }
             assert placed != late
@@ -333,7 +347,7 @@ test "a file that cannot be replaced is saved in the history once, not at every 
         for _ in 0..5 {
             std.sys.Clock.sleep(std.time.seconds(1))
             let dirs: Set<str> = Set.new()
-            let _ = samebox.store.prepare(f, Map.new(), entry, false, 0, mut dirs)?
+            let _ = samebox.store.prepare(mut f, Map.new(), entry, false, 0, mut dirs)?
         }
         assert samebox.store.versions("/a")?.len() == 1
     }
@@ -462,6 +476,79 @@ test "a private file stays private on every computer" {
     }
 }
 
+test "a file that one of two computers calls private arrives private" {
+    if samebox.config.windows() { return }
+    provide { std.sys.Host } {
+        for (first, apart, split) in [(true, false, false), (false, false, false), (true, true, false), (false, true, false), (true, true, true), (false, true, true)] {
+            let t = std.r#test.TempDir.new()?
+            defer std.r#test.TempDir.close_quiet(move t)
+            let root = "${t.path()}/a"
+            let n = boot([root.clone()])?
+            let piece = samebox.store.put_chunk(root, std.bytes.of_str("x"))?
+            for conn in 2..4u64 {
+                on(mut n.engines[0], .Joined { conn, device: "$conn", name: "computer $conn" })?
+                on(mut n.engines[0], .Stored { conn, piece: piece.clone() })?
+            }
+            for conn in 2..4u64 {
+                on(mut n.engines[0], .Index { conn, entries: [samebox.state.Entry { clock: [samebox.state.Tick { device: if split { "$conn" } else { "c" }, count: 1 }], chunks: [piece.clone()], size: 1, private: (conn == 2) == first, ..hostile("f") }] })?
+                if apart { let _ = tick(mut n.engines[0], conn * 1_000_000_000)? }
+            }
+            for at in 5..8u64 { let _ = tick(mut n.engines[0], at * 1_000_000_000)? }
+            let st = std.sys.Fs.lstat("$root/f")?
+            let kept = samebox.store.entries(n.engines[0].folder)[0].clone()
+            assert st.mode & 0o777 == 0o600 && kept.private && kept.clock.len() == if split { 2 } else { 1 } && visible(root)?.len() == 1
+        }
+    }
+}
+
+test "equal copies become private in place when one of them is" {
+    if samebox.config.windows() { return }
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let n = boot(["${t.path()}/a", "${t.path()}/b", "${t.path()}/c"])?
+        for (root, mode) in [(n.roots[0].clone(), 0o640u32), (n.roots[1].clone(), 0o600), (n.roots[2].clone(), 0o755)] {
+            for name in ["key", "tool"] {
+                let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$root/$name"), .CreateNew, 0o600)?
+                defer std.sys.Fs.close_quiet(move fd)
+                std.sys.Fs.write_all(fd, "secret")?
+                std.sys.set_file_mode(fd, if name == "key" { mode & 0o666 } else { mode | 0o100 })?
+            }
+        }
+        let before = [std.sys.Fs.lstat("$r/$name")?.inode for (r, name) in [(n.roots[0].clone(), "key"), (n.roots[2].clone(), "tool")]]
+        let _ = look(mut n)?
+        for root in n.roots {
+            assert std.sys.Fs.lstat("$root/key")?.mode & 0o777 == 0o600 && std.sys.Fs.lstat("$root/tool")?.mode & 0o777 == 0o700
+            assert visible(root)?.len() == 2 && samebox.store.versions(root)?.is_empty()
+        }
+        assert before == [std.sys.Fs.lstat("$r/$name")?.inode for (r, name) in [(n.roots[0].clone(), "key"), (n.roots[2].clone(), "tool")]]
+        for e in n.engines { assert samebox.store.entries(e.folder).all({ e => e.private }) }
+        assert settle(mut n)? == 0
+        let was = known(n, 0, "key")
+        {
+            let fd = std.sys.Fs.open("${n.roots[0]}/key", .ReadNonBlockNoFollow)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.set_file_mode(fd, 0o644)?
+        }
+        let st = std.sys.Fs.lstat("${n.roots[0]}/key")?
+        samebox.store.remember(mut n.engines[0].folder, was.clone(), st.modified.ns, st.inode, false)
+        let _ = look(mut n)?
+        assert std.sys.Fs.lstat("${n.roots[0]}/key")?.mode & 0o777 == 0o600 && known(n, 0, "key").clock == was.clock
+        samebox.store.remember(mut n.engines[0].folder, known(n, 0, "key"), 1, st.inode, false)
+        {
+            let fd = std.sys.Fs.open("${n.roots[0]}/key", .Append)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.write_all(fd, "!")?
+            std.sys.set_file_mode(fd, 0o644)?
+        }
+        on(mut n.engines[0], .Changed { scope: samebox.store.Scope.all() })?
+        let _ = tick(mut n.engines[0], n.now)?
+        assert std.sys.Fs.lstat("${n.roots[0]}/key")?.mode & 0o777 == 0o600
+        let _ = look(mut n)?
+        assert known(n, 0, "key").private && samebox.state.order(known(n, 2, "key").clock, known(n, 0, "key").clock) is .Same && samebox.state.order(known(n, 0, "key").clock, was.clock) is .Newer
+    }
+}
+
 test "a file made private or shared later becomes so on every computer" {
     if samebox.config.windows() { return }
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Fixed } {
@@ -546,10 +633,10 @@ test "an old version counts its days from when it was really replaced" {
         let old = samebox.store.entries(f)[0].clone()
         let entry = samebox.state.Entry { clock: samebox.state.bump(old.clock, "right"), size: 8, chunks: [piece], ..old }
         let dirs: Set<str> = Set.new()
-        let _ = samebox.store.prepare(f, Map.new(), entry, false, 0, mut dirs)?
+        let _ = samebox.store.prepare(mut f, Map.new(), entry, false, 0, mut dirs)?
         std.sys.Clock.sleep(std.time.seconds(1000))
         let before = std.sys.Clock.wall().ns
-        let _ = samebox.store.prepare(f, Map.new(), entry, false, 0, mut dirs)?
+        let _ = samebox.store.prepare(mut f, Map.new(), entry, false, 0, mut dirs)?
         let _ = samebox.store.prune("/a", before)?
         assert samebox.store.versions("/a")?.len() == 1
     }

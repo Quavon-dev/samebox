@@ -492,13 +492,18 @@ fn open_staging(notes: str, note: str, path: str) needs { std.sys.Fs } fails { s
     let _ = try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(std.path.parent(path) ?? "/"))
 }
 
-fn drop_note(note: str) needs { std.sys.Fs } {
-    let .Some(path) = noted(note) else { return }
+fn drop_note(note: str) -> bool needs { std.sys.Fs } {
+    let .Some(path) = noted(note) else { return false }
     if !path.is_empty() {
-        if !(std.sys.Fs.exists(std.path.parent(path) ?? "/") ?? false) { return }
-        if (std.sys.Fs.exists(path) ?? true) && (try std.sys.Fs.remove_tree(path)).is_err() { return }
+        if !(std.sys.Fs.exists(std.path.parent(path) ?? "/") ?? false) { return true }
+        if (std.sys.Fs.exists(path) ?? true) && (try std.sys.Fs.remove_tree(path)).is_err() { return false }
     }
     let _ = try std.sys.Fs.remove(note)
+    true
+}
+
+fn clear_away(note: str) needs { std.sys.Fs, std.sys.Clock } {
+    for _ in 0..20 { if drop_note(note) { return }; std.sys.Clock.sleep(std.time.millis(100)) }
 }
 
 fn rescue(note: str, folder: str, had: u64, why: str) -> Stop needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
@@ -528,7 +533,7 @@ pub fn tidy(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>) needs { std
         if (!old && samebox.near.complete(place) != .Some(true)) || !(w.with_mutex { mut x => x.receiving.insert(e.name.clone()) }) { continue }
         match samebox.near.complete(place) {
             .Some(true) => if samebox.near.recover(w, note, place) && (std.sys.Fs.exists(note) ?? true) { continue },
-            .Some(false) => if old { drop_note(note) },
+            .Some(false) => if old { let _ = drop_note(note) },
             .None => {}
         }
         w.with_mutex { mut x => let _ = x.receiving.remove(e.name) }
@@ -660,6 +665,7 @@ pub fn fetch(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, e: Errand)
         build(place, items)?
         begin_placing(w, e.id, items)?
         let to = put(place, e.into, items)?
+        clear_away("$notes/$name")
         let _ = update(w, e.id) { mut t => t.state = "done"; t.moved = t.bytes; t.path = to.clone() }
         ""
     } catch {
@@ -667,7 +673,7 @@ pub fn fetch(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, e: Errand)
         std.sys.IoError { path, kind } => disk(path, kind).why,
         std.os.Errno { .. } => "no secure random numbers available",
     }
-    if why == "samebox is stopping" { return }
-    if !why.is_empty() && (safe || whole(w, e.id, place)) { why = "$why; the files are safe, use the same code again within an hour" } else { drop_note("$notes/$name") }
+    if why.is_empty() || why == "samebox is stopping" { return }
+    if safe || whole(w, e.id, place) { why = "$why; the files are safe, use the same code again within an hour" } else { clear_away("$notes/$name") }
     let _ = update(w, e.id) { mut t => t.state = "failed"; t.why = why.clone() }
 }

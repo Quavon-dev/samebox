@@ -44,6 +44,7 @@ test "a text cannot command a terminal, and a pipe gets it as it came" {
 test "files that came with texts say where both are" {
     let t = samebox.control.Transfer { id: 1, sending: false, state: "done", name: "Text and the file a.bin", with: "X", path: "/d/a.bin", texts: 1 }
     assert progress(t) == "= Text and the file a.bin from X is in /d/a.bin; read 1 text with: samebox texts"
+    assert progress(samebox.control.Transfer { sending: true, texts: 0, unsure: true, ..t }) == "? probably arrived; X did not confirm it, so please check there"
 }
 
 priv fn reply_with(door: std.os.Fd, replies: Vec<samebox.control.Reply>) needs { std.sys.Net } fails { std.sys.IoError } {

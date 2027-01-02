@@ -251,7 +251,7 @@ priv fn sheet(mut v: ui.View<Msg>, l: Look, key: str, title: str, closes: bool, 
 
 priv fn sending(m: Model, s: Sending, l: Look, mut v: ui.View<Msg>) {
     let count = if s.paths.len() == 1 { "1 item" } else { "${s.paths.len()} items" }
-    let title = match s.step { .Picking => if m.preparing { "Preparing…" } else if s.to.is_empty() { "What do you want to send?" } else { "Send to ${s.to}" }, .Choosing => "Send $count", .Connecting => "Connecting to ${s.to}…", .Waiting => "Accept on ${s.to}", .Sending => "Sending to ${s.to}…", .Sent => "Sent to ${s.to}", .Failed | .Off => "Not sent" }
+    let title = match s.step { .Picking => if m.preparing { "Preparing…" } else if s.to.is_empty() { "What do you want to send?" } else { "Send to ${s.to}" }, .Choosing => "Send $count", .Connecting => "Connecting to ${s.to}…", .Waiting => "Accept on ${s.to}", .Sending => "Sending to ${s.to}…", .Sent => if s.note.is_empty() { "Sent to ${s.to}" } else { "Probably sent to ${s.to}" }, .Failed | .Off => "Not sent" }
     sheet(mut v, l, "sending", title, true, m.sharing || s.step == .Choosing) { mut v =>
         match s.step {
             .Off => {}
@@ -274,15 +274,18 @@ priv fn sending(m: Model, s: Sending, l: Look, mut v: ui.View<Msg>) {
                 button(mut v, l, "close", "Cancel", .Plain, .Fill, .Close)
             }
             .Connecting | .Sending => {
-                if s.step == .Sending { bar_of(mut v, l, s.part, std.num.min<f32>(v.vp().w - 24.0, 440.0) - 40.0); words(mut v, "open", "${s.part} % sent. Keep Samebox open and the screen on.", font(14.0, ui.FACE_REGULAR), l.soft) }
-                button(mut v, l, "close", "Cancel", .Plain, .Fill, .Close)
+                if s.step == .Sending { bar_of(mut v, l, s.part, std.num.min<f32>(v.vp().w - 24.0, 440.0) - 40.0); words(mut v, "open", if s.part == 100 { "Waiting for ${s.to} to confirm. If you close this, the files may still arrive." } else { "${s.part} % sent. Keep Samebox open and the screen on." }, font(14.0, ui.FACE_REGULAR), l.soft) }
+                button(mut v, l, "close", if s.step == .Sending && s.part == 100 { "Close" } else { "Cancel" }, .Plain, .Fill, .Close)
             }
             .Waiting => {
                 words(mut v, "same", "Does the other device show this code? So far it only knows the names and sizes.", font(14.0, ui.FACE_REGULAR), l.soft)
                 words(mut v, "code", s.note, ui.Font.aligned(36.0, ui.FACE_SEMIBOLD, .Center), l.ink)
                 pair(mut v, l, "Cancel", .Close, "Yes, send", .Sure)
             }
-            .Sent => button(mut v, l, "close", "Done", .Main, .Fill, .Close)
+            .Sent => {
+                if !s.note.is_empty() { words(mut v, "why", s.note, font(16.0, ui.FACE_REGULAR), l.ink) }
+                button(mut v, l, "close", "Done", .Main, .Fill, .Close)
+            }
             .Failed => {
                 words(mut v, "why", s.note, font(16.0, ui.FACE_REGULAR), l.ink)
                 pair(mut v, l, "Close", .Close, "Try again", .Again)

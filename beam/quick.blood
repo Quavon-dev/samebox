@@ -51,11 +51,11 @@ priv fn offline(kind: u64, field: u32, move body: Vec<u8>) -> Vec<u8> {
     put([(1, .N { it: 1 }), (2, .B { it: put([(1, .N { it: kind }), (field, .B { it: body })]) })])
 }
 
-priv fn write(fd: std.os.Fd, b: [u8]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.tasks.Timeout } {
+priv fn write(fd: std.os.Fd, b: [u8], end: i64 = std.i64.MAX) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.tasks.Timeout } {
     let out = std.bytes.Bytes.new()
     for turn in 0..4u32 { out.push_byte(((b.len >> (24 - 8 * turn)) & 255).to_u8()) }
     out.push_bytes(b)
-    samebeam.wire.send(fd, out.view_of())?
+    samebeam.wire.send(fd, out.view_of(), end)?
 }
 
 priv fn exactly(fd: std.os.Fd, size: u64, end: i64) -> std.bytes.Bytes needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.tasks.Timeout, Broken } {
@@ -226,9 +226,9 @@ priv fn greet(fd: std.os.Fd, me: str, kind: u8) -> Peer needs { std.sys.Net, std
     joined(dh, first, second.view_of(), false, "")?
 }
 
-priv fn tell(fd: std.os.Fd, out: std.sync.Mutex<Lane>, frame: [u8]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, std.tasks.Timeout, std.os.Errno, Broken } {
+priv fn tell(fd: std.os.Fd, out: std.sync.Mutex<Lane>, frame: [u8], end: i64 = std.i64.MAX) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, std.tasks.Timeout, std.os.Errno, Broken } {
     let start = std.sys.Random.bytes(16)?
-    std.sync.Mutex.with(out) { mut lane => write(fd, wrap(mut lane, start, frame)?)? }
+    std.sync.Mutex.with(out) { mut lane => write(fd, wrap(mut lane, start, frame)?, end)? }
 }
 
 priv fn piece(id: u64, kind: u64, total: u64, at: u64, last: bool, body: [u8], path: str) -> Vec<u8> {
@@ -260,7 +260,10 @@ priv fn share(fd: std.os.Fd, out: std.sync.Mutex<Lane>, message: Vec<u8>) needs 
 priv fn beat(fd: std.os.Fd, out: std.sync.Mutex<Lane>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     loop {
         if (try std.tasks.sleep(std.time.seconds(5))).is_err() { return }
-        tell(fd, out, offline(5, 6, [])) catch { _ => return }
+        try {
+            let start = std.sys.Random.bytes(16)?
+            std.sync.Mutex.with(out) { mut lane => if samebeam.wire.free(fd) { write(fd, wrap(mut lane, start, offline(5, 6, []))?)? } }
+        } catch { _ => return }
     }
 }
 
@@ -568,7 +571,17 @@ priv fn cancelled(frame: [u8]) -> bool fails { Broken } {
     num(t, 1)? == 2 || num(bin(bin(bin(t, 3)?, 3)?, 2)?, 1)? == 6
 }
 
-priv fn give(fd: std.os.Fd, out: std.sync.Mutex<Lane>, move into: Lane, items: Vec<Item>, sure: () -> bool, went: u64 -> bool) needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.tasks.Timeout, std.os.Errno, Broken } {
+priv fn goodbye(frame: [u8]) -> bool { (try { num(bin(frame, 2)?, 1)? }) is .Ok(6) }
+
+priv fn calm(fd: std.os.Fd, mut into: Lane, end: i64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.tasks.Timeout, Broken } {
+    while samebeam.wire.waiting(fd) {
+        let f = unwrap(mut into, read(fd, end)?.view_of())?
+        if cancelled(f)? { fail Broken { why: "the other side cancelled" } }
+        if goodbye(f) { fail Broken { why: "the other side hung up" } }
+    }
+}
+
+priv fn give(fd: std.os.Fd, out: std.sync.Mutex<Lane>, move into: Lane, items: Vec<Item>, patience: i64, sure: () -> bool, went: u64 -> bool) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.tasks.Timeout, std.os.Errno, Broken } {
     let talk = Talk { into, parts: Map.new() }
     let ids: Vec<u64> = []
     let list: Vec<(u32, Part)> = []
@@ -599,8 +612,9 @@ priv fn give(fd: std.os.Fd, out: std.sync.Mutex<Lane>, move into: Lane, items: V
         }
     }
     if !sure() { cancel(fd, out); fail Broken { why: "the code was not confirmed" } }
-    let (sent, all, shown) = (0u64, 0u64, 0u64)
+    let (sent, all, shown, end, late) = (0u64, 0u64, 0u64, 0i64, false)
     for i in items { all = all.saturating_add(i.size) }
+    if all == 0 && !went(100) { cancel(fd, out); fail Broken { why: "cancelled" } }
     for n in 0..items.len() {
         let i = items[n]
         let file = std.sys.Fs.open(i.path, .Read)?
@@ -610,25 +624,27 @@ priv fn give(fd: std.os.Fd, out: std.sync.Mutex<Lane>, move into: Lane, items: V
             let b = std.bytes.Bytes.new()
             let got = std.sys.Fs.read_at(file, at, std.num.min(CHUNK, i.size - at), mut b) catch { std.sys.IoError { kind, .. } => fail std.sys.IoError { kind, path: i.path.clone() } }
             if got == 0 { fail Broken { why: "a file became shorter while sending" } }
-            while samebeam.wire.waiting(fd) { if cancelled(unwrap(mut talk.into, read(fd, samebeam.wire.within(PATIENCE))?.view_of())?)? { fail Broken { why: "the other side cancelled" } } }
+            calm(fd, mut talk.into, samebeam.wire.within(patience))?
             tell(fd, out, piece(ids[n], if i.text { 1 } else { 2 }, i.size, at, false, b.view_of(), i.name))?
             at += got
             sent += got
             if !step(sent, all, mut shown, went) { cancel(fd, out); fail Broken { why: "cancelled" } }
         }
-        tell(fd, out, piece(ids[n], if i.text { 1 } else { 2 }, i.size, at, true, [], i.name))?
+        if !late { end = samebeam.wire.within(patience + ((items.len() - n) / 100).to_i64()); late = sent == all }
+        calm(fd, mut talk.into, end)?
+        tell(fd, out, piece(ids[n], if i.text { 1 } else { 2 }, i.size, at, true, [], i.name), end)?
     }
-    let _: Option<()> = try tell(fd, out, offline(6, 7, []))
-    let end = samebeam.wire.within(15)
     loop {
         let m: Option<Vec<u8>> = try { unwrap(mut talk.into, read(fd, end)?.view_of())? }
-        let f = m ?? { return }
+        let f = m ?? { return false }
         if cancelled(f) ?? false { fail Broken { why: "the other side cancelled" } }
-        if (try { num(bin(f, 2)?, 1)? }) is .Ok(6) { return }
+        if goodbye(f) { return true }
     }
 }
 
-pub fn send(fd: std.os.Fd, me: str, kind: u8, items: Vec<Item>, sure: () -> bool, went: u64 -> bool, code: str -> ()) needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Fs, std.tasks.Tasks, std.sys.Clock } fails { std.sys.IoError, std.tasks.Timeout, std.os.Errno, Broken } {
+pub fn send(fd: std.os.Fd, me: str, kind: u8, items: Vec<Item>, sure: () -> bool, went: u64 -> bool, code: str -> ()) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Fs, std.tasks.Tasks, std.sys.Clock } fails { std.sys.IoError, std.tasks.Timeout, std.os.Errno, Broken } { deliver(fd, me, kind, items, PATIENCE, sure, went, code)? }
+
+priv fn deliver(fd: std.os.Fd, me: str, kind: u8, items: Vec<Item>, patience: i64, sure: () -> bool, went: u64 -> bool, code: str -> ()) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Fs, std.tasks.Tasks, std.sys.Clock } fails { std.sys.IoError, std.tasks.Timeout, std.os.Errno, Broken } {
     let p = greet(fd, me, kind)?
     code(p.pin)
     let out = std.sync.Mutex.new(p.out)
@@ -636,7 +652,7 @@ pub fn send(fd: std.os.Fd, me: str, kind: u8, items: Vec<Item>, sure: () -> bool
     scope {
         let heart = fork { beat(fd, out) }
         defer heart.cancel()
-        give(fd, out, p.into, items, sure, went)?
+        give(fd, out, p.into, items, patience, sure, went)?
     }
 }
 
@@ -683,7 +699,7 @@ test "files go from one side to the other, and nothing stays when the person say
         if !(std.os.target() is .Windows) { std.sys.Fs.write_atomic("$base/trip/Icon\r", [])?; let odd: Option<Vec<Item>> = try samebeam.quick.items(["$base/trip/Icon\r"], { _ => false }); assert odd is .None }
         if std.os.target() is .Windows { std.sys.Fs.write_atomic("$base/direct", big)? } else { std.sys.Fs.symlink("$base/a", "$base/direct")? }
         for i in samebeam.quick.items(["$base/trip", "$base/direct"], { n => n == "none" })? { items.push(i.clone()) }
-        for (case, end) in [("good", ""), ("refused", "refused"), ("stuck", "the other side cancelled"), ("unsure", "the code was not confirmed"), ("stopped", "cancelled"), ("left", "the other side cancelled"), ("early", "the other side cancelled"), ("empty", "the other side cancelled"), ("unreadable", base.clone()), ("blocked", "")] {
+        for (case, end) in [("good", "sent"), ("refused", "refused"), ("stuck", "the other side cancelled"), ("unsure", "the code was not confirmed"), ("stopped", "cancelled"), ("left", "the other side cancelled"), ("early", "the other side cancelled"), ("empty", "the other side cancelled"), ("unreadable", base.clone()), ("blocked", "sent")] {
             let (to, good) = ("$base/$case", case == "good")
             let marks = std.sync.Mutex.new(Vec<u64>.new())
             defer { let _ = std.sync.Mutex.into_inner(move marks) }
@@ -693,12 +709,13 @@ test "files go from one side to the other, and nothing stays when the person say
             let port = std.sys.Net.local_port(door)?
             scope {
                 let guest = fork {
-                    let why = ""
+                    let why = "sent"
                     try {
                         let fd = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, port), .None)?
                         defer std.sys.Net.close_quiet(move fd)
-                        send(fd, "Me", 3, sending, { => case != "unsure" }, { at => std.sync.Mutex.with(marks) { mut m => m.push(at) }; if case == "early" { std.sys.Clock.sleep(std.time.millis(40)) }; case != "stopped" || at < 50 }) { _ => }?
-                    } catch { Broken { why: said } => why = said, std.sys.IoError { path, .. } => why = path, _ => why = "lost" }
+                        let sure = send(fd, "Me", 3, sending, { => case != "unsure" }, { at => std.sync.Mutex.with(marks) { mut m => m.push(at) }; if case == "early" { std.sys.Clock.sleep(std.time.millis(40)) }; case != "stopped" || at < 50 }) { _ => }?
+                        if !sure { why = "not confirmed" }
+                    } catch { Broken { why: said } => why = said, std.sys.IoError { path, kind } => why = if path.is_empty() { "connection: ${kind.message()}" } else { path }, _ => why = "lost" }
                     why
                 }
                 let got: Option<Vec<str>> = try {
@@ -709,7 +726,7 @@ test "files go from one side to the other, and nothing stays when the person say
                 let sent = guest.join_ok()
                 let seen = std.sync.Mutex.with(marks) { mut m => m.clone() }
                 assert !good || (seen.count({ p => p == 100 }) == 2 && seen.len() > 6)
-                assert sent == end && got is .Some(_) == (good || case == "blocked")
+                assert "$case: $sent" == "$case: $end" && got is .Some(_) == (good || case == "blocked")
             }
             if good { assert std.sys.Fs.read("$to/ü.png")? == big && std.sys.Fs.read("$to/2 ü.png")?.is_empty() && std.sys.Fs.read_text("$to/trip/day 1/ü")? == "ab" && std.sys.Fs.read("$to/direct")? == big && std.sys.Fs.list("$to/trip")?.len() == 1 } else if case == "blocked" { assert std.sys.Fs.read("$to.part/direct")? == big && std.sys.Fs.exists("$to/own")? } else { assert (try std.sys.Fs.stat(to)).is_err() }
         }
@@ -717,15 +734,25 @@ test "files go from one side to the other, and nothing stays when the person say
 }
 
 
-priv fn changes(fd: std.os.Fd) needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock } fails { std.sys.IoError, std.tasks.Timeout, std.os.Errno, Broken } {
+priv fn ends(fd: std.os.Fd, how: str) needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock } fails { std.sys.IoError, std.tasks.Timeout, std.os.Errno, Broken } {
     let p = answer(fd)?
     let out = std.sync.Mutex.new(p.out)
     defer { let _ = std.sync.Mutex.into_inner(move out) }
     let talk = Talk { into: p.into, parts: Map.new() }
     let files = listed(meet(fd, out, mut talk)?)?
     share(fd, out, offline(2, 3, put([(1, .N { it: 1 })])))?
+    if how == "flood" { loop { tell(fd, out, offline(5, 6, []))? } }
+    if how == "early" || how == "empty" { tell(fd, out, offline(6, 7, []))? }
     loop { if hear(fd, mut talk, files, samebeam.wire.within(5))? is .Data { last, .. } { if last { break } } }
-    tell(fd, out, offline(3, 4, put([(1, .N { it: 2 })])))?
+    if how == "cancel" { tell(fd, out, offline(3, 4, put([(1, .N { it: 2 })])))? }
+    if how == "busy" { loop { tell(fd, out, offline(5, 6, []))? } }
+    if how == "noise" { write(fd, [1u8, 2, 3])? }
+    if how == "silent" { let _ = hear(fd, mut talk, files, samebeam.wire.within(10))? }
+    if how == "goodbye" {
+        let silent = false
+        try { let _ = hear(fd, mut talk, files, samebeam.wire.within(1))? } catch { std.tasks.Timeout { .. } => silent = true, _ => {} }
+        if silent { tell(fd, out, offline(6, 7, []))? }
+    }
     farewell(fd)
 }
 
@@ -760,7 +787,7 @@ test "unfinished messages share one limit" {
     }
 }
 
-test "a receiver that cancels after the last byte did not get the files" {
+test "files count as sent only when the receiver says goodbye after the last byte" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let path = "${std.sys.temp_dir()}/quick-${std.enc.hex_str(std.sys.Random.bytes(6)?)}"
         std.sys.Fs.write_atomic(path, "x")?
@@ -768,17 +795,20 @@ test "a receiver that cancels after the last byte did not get the files" {
         let door = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
         defer std.sys.Net.close_quiet(move door)
         let port = std.sys.Net.local_port(door)?
-        let why = ""
-        scope {
-            let host = fork { let _: Option<()> = try { let fd = std.sys.Net.accept(door)?; defer std.sys.Net.close_quiet(move fd); changes(fd)? } }
-            let _: Option<()> = try {
-                let fd = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, port), .None)?
-                defer std.sys.Net.close_quiet(move fd)
-                send(fd, "Me", 3, [Item { path: path.clone(), name: "x", size: 1 }], { => true }, { _ => true }) { _ => } catch { Broken { why: said } => why = said, _ => {} }
+        for (how, end) in [("goodbye", "sent"), ("close", "not confirmed"), ("cancel", "the other side cancelled"), ("early", "the other side hung up"), ("empty", "the other side hung up"), ("flood", "lost"), ("busy", "not confirmed"), ("noise", "not confirmed"), ("silent", "not confirmed")] {
+            let (why, began) = ("", std.sys.Clock.now())
+            scope {
+                let host = fork { let _: Option<()> = try { let fd = std.sys.Net.accept(door)?; defer std.sys.Net.close_quiet(move fd); ends(fd, how)? } }
+                try {
+                    let fd = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, port), .None)?
+                    defer std.sys.Net.close_quiet(move fd)
+                    let sure = deliver(fd, "Me", 3, [Item { path: path.clone(), name: "x", size: if how == "empty" { 0 } else { 1 } }], 2, { => std.sys.Clock.sleep(std.time.millis(200)); true }, { _ => true }) { _ => }?
+                    why = if sure { "sent" } else { "not confirmed" }
+                } catch { Broken { why: said } => why = said, _ => why = "lost" }
+                host.join_ok()
             }
-            host.join_ok()
+            assert (why == end || (how == "flood" && why == "not confirmed")) && std.sys.Clock.now() - began < 6_000_000_000
         }
-        assert why == "the other side cancelled"
     }
 }
 
@@ -805,7 +835,7 @@ priv fn handed(base: str, room: u64, items: Vec<Item>) -> (Vec<str>, Vec<str>, s
     let port = std.sys.Net.local_port(door)?
     let (texts, names, asked, saved): (Vec<str>, Vec<str>, str, bool) = ([], [], "", false)
     scope {
-        let guest = fork { let _: Option<()> = try { let fd = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, port), .None)?; defer std.sys.Net.close_quiet(move fd); send(fd, "Me", 1, items, { => true }, { _ => true }) { _ => }? } }
+        let guest = fork { let _: Option<()> = try { let fd = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, port), .None)?; defer std.sys.Net.close_quiet(move fd); let _ = send(fd, "Me", 1, items, { => true }, { _ => true }) { _ => }? } }
         let _: Option<()> = try {
             let fd = std.sys.Net.accept(door)?
             defer std.sys.Net.close_quiet(move fd)

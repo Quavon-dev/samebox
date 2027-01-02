@@ -496,7 +496,7 @@ pub fn clear(home: str, now: i64, box: str = "") needs { std.sys.Fs } {
     }
 }
 
-priv fn bring(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, o: Order, staging: str)
+priv fn bring(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, o: Order, note: str, staging: str)
     needs { samebeam.radio.Radio, std.sys.FsSys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError, samebox.parcel.Stop } {
     let (items, copies) = plan(ready(w, o)?, o.path)?
     if o.peek && (items.len() != 1 || items[0].folder) { fail stop("only a single file can be opened") }
@@ -511,6 +511,7 @@ priv fn bring(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, o: Order,
             if (try std.sys.Fs.lstat(into)) is .Err(std.sys.IoError { kind: .NotFound, .. }) { break }
             if !folder(into) || !untouched("$into/$name", parts) { continue }
             let _ = try std.sys.Fs.set_times(into, .Omit, .Now)
+            samebox.parcel.clear_away(note)
             let _ = samebox.parcel.update(w, o.id) { mut t => t.state = "done"; t.path = "$into/$name" }
             return
         }
@@ -534,6 +535,7 @@ priv fn bring(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, o: Order,
         clear(std.path.parent(o.into) ?? "", 0, o.box)
         fail stop("cancelled")
     }
+    samebox.parcel.clear_away(note)
     let _ = samebox.parcel.update(w, o.id) { mut t => t.state = "done"; t.path = to.clone() }
 }
 
@@ -545,13 +547,15 @@ pub fn fetch(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, o: Order) 
         let key = samebox.session.array32(std.sys.Random.bytes(32)?)
         note = samebox.parcel.note_name(key, o.into)
         w.with_mutex { mut x => let _ = x.receiving.insert(note.clone()) }
-        bring(w, o, samebox.parcel.staging(notes, samebox.parcel.Errand { id: o.id, key, address: "", into: o.into.clone() })?)?
+        bring(w, o, "$notes/$note", samebox.parcel.staging(notes, samebox.parcel.Errand { id: o.id, key, address: "", into: o.into.clone() })?)?
         ""
     } catch {
         samebox.parcel.Stop { why, .. } => why,
         std.sys.IoError { path, kind } => samebox.parcel.disk(path, kind).why,
         std.os.Errno { .. } => "no secure random numbers available",
     }
-    if !note.is_empty() { samebox.parcel.drop_note("$notes/$note") }
-    if !why.is_empty() { let _ = samebox.parcel.update(w, o.id) { mut t => t.state = "failed"; t.why = why.clone() } }
+    if !why.is_empty() {
+        if !note.is_empty() { samebox.parcel.clear_away("$notes/$note") }
+        let _ = samebox.parcel.update(w, o.id) { mut t => t.state = "failed"; t.why = why.clone() }
+    }
 }

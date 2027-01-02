@@ -1,6 +1,6 @@
 namespace samebox.control
 
-pub const VERSION: str = "1.0.1"
+pub const VERSION: str = "1.1.1"
 
 @derive(std.Json)
 pub struct Computer { pub id: str, pub name: str, pub address: str, pub online: bool, pub seen: i64, pub left: u64 }
@@ -60,6 +60,7 @@ pub struct Transfer {
     pub queued: bool = false,
     pub code: str = "",
     pub texts: u64 = 0,
+    pub unsure: bool = false,
 }
 
 @derive(std.Json)

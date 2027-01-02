@@ -241,3 +241,32 @@ test "somebody who only looks does not stop the call to that computer, and synci
         assert take_in(mut x, samebox.config.Saved { path: "/v", ..b.clone() }) == "" && x.config.looks.is_empty()
     }
 }
+
+test "an address is asked again although another computer answered there before" {
+    let b = samebox.config.Saved { known: [samebox.config.Known { device: "cccccccccccccccc", name: "c", address: "10.0.0.1:1", seen: 1 }], ..blank(std.enc.hex_str(Vec.filled<u8>(32, 1u8)), "Work", "/w", "0000000000000001") }
+    let x = samebox.world.World.new(samebox.world.Facts { home: "/h", user: "/u", search: 1, unit: "" }, samebox.config.Config { device: "aaaaaaaaaaaaaaaa", name: "me", boxes: [b.clone()] }, "5555555555555555")
+    samebox.world.change(mut x, b.id) { mut l => l.running = true }
+    x.tries.insert("${b.id} 10.0.0.1:1", samebox.world.Try { next: 0, wait: SECOND, device: "bbbbbbbbbbbbbbbb" })
+    let l = samebox.world.Link { box: b.id.clone(), device: "bbbbbbbbbbbbbbbb", name: "b", address: "10.0.0.3:1", instance: "9", ours: false, closing: false, ready: true, left_files: 0, left_bytes: 0, owed: 0, asked: Set.new(), queued: 0, out: [] }
+    x.links.insert(1, l.clone())
+    let (starts, calls): (Vec<str>, Vec<samebox.node.Target>) = ([], [])
+    for at in 5..3005 { plan(mut x, at * SECOND, mut starts, mut calls) }
+    assert calls.len() > 20 && calls.len() <= 50 && calls.all({ c => c.address == "10.0.0.1:1" && c.probe })
+    calls.clear()
+    let _ = x.links.remove(1)
+    plan(mut x, 3006 * SECOND, mut starts, mut calls)
+    assert calls.len() == 1 && !calls[0].probe
+    x.links.insert(1, samebox.world.Link { address: "10.0.0.1:1", ..l })
+    for at in 3007..4000 { plan(mut x, at * SECOND, mut starts, mut calls) }
+    assert calls.len() == 1 && starts.is_empty()
+    for i in 2..12 { x.tries.insert("${b.id} 10.0.0.$i:1", samebox.world.Try { next: 0, wait: SECOND, device: "bbbbbbbbbbbbbbbb" }) }
+    x.config.boxes = [samebox.config.Saved { addresses: ["10.0.0.$i:1" for i in 2..12], ..b }]
+    let (asked, last): (Set<str>, u64) = (Set.new(), 0)
+    for at in 20_000..20_650 {
+        calls.clear()
+        plan(mut x, at * (SECOND / 5), mut starts, mut calls)
+        assert calls.len() <= 1 && (calls.is_empty() || at >= last + 5)
+        for c in calls { asked.insert(c.address.clone()); last = at }
+    }
+    assert asked.len() == 10
+}

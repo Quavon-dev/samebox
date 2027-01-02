@@ -117,6 +117,7 @@ pub struct World {
     pub led: Map<u64, str> = Map.new(),
     pub tries: Map<str, Try>,
     pub lines: Map<u64, str> = Map.new(),
+    pub probed: u64 = 0,
     pub seeking: Vec<[u8; 32]>,
     pub sought: Map<str, Vec<str>>,
     pub looking: u64,

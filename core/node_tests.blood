@@ -124,14 +124,6 @@ test "a worker notes a new name at once, takes another when others know more, an
     }
 }
 
-priv fn door(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, listener: std.os.Fd) needs { std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
-    let _: Option<()> = try {
-        let fd = std.sys.Net.accept(listener)?
-        defer std.sys.Net.close_quiet(move fd)
-        receive_guest(w, fd)
-    }
-}
-
 priv fn knock(at: std.sys.SocketAddr, key: [u8; 32], kind: u8) needs { std.os.Libc, std.sys.Net, std.sys.Random, std.tasks.Tasks } {
     let _: Option<()> = try {
         let fd = std.sys.Net.connect(at, .None)?
@@ -158,7 +150,7 @@ test "a computer that only looks is never remembered and may not send lists or m
         let kinds: Vec<u8> = ['K', 'I', 'M']
         for kind in kinds {
             scope {
-                let hosting = fork { door(w, listener) }
+                let hosting = fork { guest(w, listener) }
                 knock(at, samebox.config.key_of(b), kind)
                 let _ = hosting.join_ok()
             }
@@ -190,7 +182,7 @@ test "a code remembers the computer that joins with it, and not one that only lo
             let (w, me) = (std.sync.Shared.new_mutex<samebox.world.World>(move host), std.sync.Shared.new_mutex<samebox.world.World>(bare("me", [])))
             defer { std.sync.Shared.release_mutex(move w); std.sync.Shared.release_mutex(move me) }
             scope {
-                let hosting = fork { door(w, listener) }
+                let hosting = fork { guest(w, listener) }
                 let taken: Option<Taken> = try take(me, at, key, looks)
                 let _ = hosting.join_ok()
                 assert taken is .Some(t) && t.key == b.key
@@ -206,14 +198,16 @@ test "a computer that was called cannot say that it only looks" {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
-        let w = std.sync.Shared.new_mutex<samebox.world.World>(bare("host", [b.clone()]))
-        defer std.sync.Shared.release_mutex(move w)
-        scope {
-            let called = fork { pretend(listener, samebox.config.key_of(b)) }
-            dial(w, Target { box: "b", address: "127.0.0.1:$port" })
-            let _ = called.join_ok()
+        for probe in [false, true] {
+            let w = std.sync.Shared.new_mutex<samebox.world.World>(bare("host", [b.clone()]))
+            defer std.sync.Shared.release_mutex(move w)
+            scope {
+                let called = fork { pretend(listener, samebox.config.key_of(b)) }
+                dial(w, Target { box: "b", address: "127.0.0.1:$port", probe })
+                let _ = called.join_ok()
+            }
+            w.with_mutex { mut x => assert x.links.is_empty() && x.tries.is_empty() }
         }
-        w.with_mutex { mut x => assert x.links.is_empty() && x.tries.is_empty() }
     }
 }
 
@@ -225,4 +219,127 @@ priv fn pretend(listener: std.os.Fd, key: [u8; 32]) needs { std.os.Libc, std.sys
         let _ = greet(fd, mut k, Hello { instance: "9999999999999999", device: "aaaaaaaaaaaaaaaa", name: "me", port: 1, addresses: [], version: "x", looks: true })?
         let _ = samebox.session.recv(fd, mut k.recv)?
     }
+}
+
+priv fn linked_to(instance: str, device: str, other: str) -> std.sync.Shared<std.sync.Mutex<samebox.world.World>> {
+    let b = samebox.config.Saved { id: "b", name: "Box", path: "/b", key: std.enc.hex_str(Vec.filled<u8>(32, 1u8)), device: "left", begun: true, paused: false, keep_days: 0, limit: 0, addresses: [], known: [] }
+    let x = samebox.world.World.new(samebox.world.Facts { home: "/h", user: "/u", search: 1, unit: "" }, samebox.config.Config { device: device.clone(), name: "n", boxes: [b] }, instance)
+    x.port = 1
+    samebox.world.change(mut x, "b") { mut l => l.running = true }
+    x.links.insert(7, samebox.world.Link {
+        box: "b", device: if device == "aaaaaaaaaaaaaaaa" { "bbbbbbbbbbbbbbbb" } else { "aaaaaaaaaaaaaaaa" }, name: "o", address: "10.0.0.3:1", instance: other.clone(), ours: false, closing: false, ready: true, left_files: 0, left_bytes: 0, owed: 0, asked: Set.new(), queued: 0, out: [],
+    })
+    std.sync.Shared.new_mutex<samebox.world.World>(move x)
+}
+
+priv fn undisturbed(x: samebox.world.World) -> bool { x.links.len() == 1 && x.links.values().all({ l => !l.closing }) && x.live.get_view("b") is .Some(l) && l.inbox.is_empty() }
+
+test "calling a connected computer at another address does not disturb the connection" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        for (mine, theirs) in [("1111111111111111", "2222222222222222"), ("2222222222222222", "1111111111111111")] {
+            let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+            defer std.sys.Net.close_quiet(move listener)
+            let at = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+            let (me, host) = (linked_to(mine, "aaaaaaaaaaaaaaaa", theirs), linked_to(theirs, "bbbbbbbbbbbbbbbb", mine))
+            defer { std.sync.Shared.release_mutex(move me); std.sync.Shared.release_mutex(move host) }
+            scope {
+                let called = fork { guest(host, listener) }
+                dial(me, Target { box: "b", address: at.clone(), probe: true })
+                called.join_ok()
+            }
+            host.with_mutex { mut x => assert undisturbed(x) }
+            me.with_mutex { mut x => assert undisturbed(x) && x.tries.get_view("b $at") is .Some(t) && t.device == "bbbbbbbbbbbbbbbb" }
+        }
+    }
+}
+
+test "a call to an address that is not known yet replaces a connection that may be dead" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let at = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        let (me, host) = (linked_to("1111111111111111", "aaaaaaaaaaaaaaaa", "2222222222222222"), linked_to("2222222222222222", "bbbbbbbbbbbbbbbb", "1111111111111111"))
+        defer { std.sync.Shared.release_mutex(move me); std.sync.Shared.release_mutex(move host) }
+        let replaced = false
+        scope {
+            let called = fork { guest(host, listener) }
+            let calling = fork { dial(me, Target { box: "b", address: at.clone() }) }
+            for _ in 0..300 {
+                replaced = (me.with_mutex { mut x => x.last > 0 && x.links.get_view(7) is .Some(l) && l.closing }) && (host.with_mutex { mut x => x.last > 0 })
+                if replaced { break }
+                std.sys.Clock.sleep(std.time.millis(10))
+            }
+            me.with_mutex { mut x => samebox.world.part(mut x, "b") }
+            host.with_mutex { mut x => samebox.world.part(mut x, "b") }
+            called.join_ok()
+            calling.join_ok()
+        }
+        assert replaced
+    }
+}
+
+test "a computer that only looks here is still called to sync" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let at = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        let (me, host) = (linked_to("1111111111111111", "aaaaaaaaaaaaaaaa", "2222222222222222"), linked_to("2222222222222222", "bbbbbbbbbbbbbbbb", "1111111111111111"))
+        defer { std.sync.Shared.release_mutex(move me); std.sync.Shared.release_mutex(move host) }
+        me.with_mutex { mut x => samebox.world.alter(mut x, 7) { mut l => l.looks = true } }
+        host.with_mutex { mut x => let _ = x.links.remove(7) }
+        let linked = false
+        scope {
+            let called = fork { guest(host, listener) }
+            let calling = fork { dial(me, Target { box: "b", address: at.clone(), probe: true }) }
+            for _ in 0..300 {
+                linked = me.with_mutex { mut x => x.links.values().any({ l => l.ours }) && x.links.get_view(7) is .Some(l) && !l.closing }
+                if linked { break }
+                std.sys.Clock.sleep(std.time.millis(10))
+            }
+            me.with_mutex { mut x => samebox.world.part(mut x, "b") }
+            host.with_mutex { mut x => samebox.world.part(mut x, "b") }
+            called.join_ok()
+            calling.join_ok()
+        }
+        assert linked
+    }
+}
+
+test "two computers that call each other at once keep one connection" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        for _ in 0..5 {
+            let one = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+            defer std.sys.Net.close_quiet(move one)
+            let two = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+            defer std.sys.Net.close_quiet(move two)
+            let (to_one, to_two) = ("127.0.0.1:${std.sys.Net.local_port(one)?}", "127.0.0.1:${std.sys.Net.local_port(two)?}")
+            let (me, host) = (linked_to("1111111111111111", "aaaaaaaaaaaaaaaa", "2222222222222222"), linked_to("2222222222222222", "bbbbbbbbbbbbbbbb", "1111111111111111"))
+            defer { std.sync.Shared.release_mutex(move me); std.sync.Shared.release_mutex(move host) }
+            me.with_mutex { mut x => let _ = x.links.remove(7) }
+            host.with_mutex { mut x => let _ = x.links.remove(7) }
+            let same = false
+            scope {
+                let at_one = fork { guest(me, one) }
+                let at_two = fork { guest(host, two) }
+                let from_one = fork { dial(me, Target { box: "b", address: to_two.clone() }) }
+                let from_two = fork { dial(host, Target { box: "b", address: to_one.clone() }) }
+                std.sys.Clock.sleep(std.time.millis(600))
+                let (here, there) = (me.with_mutex({ mut x => open(x) }), host.with_mutex({ mut x => open(x) }))
+                same = here.len() == 1 && there.len() == 1 && here[0] != there[0]
+                me.with_mutex { mut x => samebox.world.part(mut x, "b") }
+                host.with_mutex { mut x => samebox.world.part(mut x, "b") }
+                at_one.join_ok()
+                at_two.join_ok()
+                from_one.join_ok()
+                from_two.join_ok()
+            }
+            assert same
+        }
+    }
+}
+
+priv fn open(x: samebox.world.World) -> Vec<bool> { [l.ours for l in x.links.values() if !l.closing] }
+
+priv fn guest(w: std.sync.Shared<std.sync.Mutex<samebox.world.World>>, listener: std.os.Fd) needs { std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let _: Option<()> = try { let fd = std.sys.Net.accept(listener)?; defer std.sys.Net.close_quiet(move fd); receive_guest(w, fd) }
 }

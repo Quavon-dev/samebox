@@ -134,6 +134,8 @@ test "a transfer says where it stands" {
     t.sending = false
     t.state = "done"
     assert transfer_text(t) == "1 file, 2 MB, arrived from Studio"
+    assert transfer_text(samebox.control.Transfer { sending: true, state: "placing", ..t.clone() }) == "Waiting for Studio to confirm."
+    assert transfer_text(samebox.control.Transfer { sending: true, unsure: true, ..t.clone() }) == "Probably arrived. Studio did not confirm it, so please check there."
     t.state = "failed"
     t.why = "Übung.pdf changed after it was chosen"
     assert transfer_text(t) == "Stopped: Übung.pdf changed after it was chosen."

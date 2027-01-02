@@ -94,7 +94,8 @@ priv fn play(a: samebox.tools.rig.Computer, b: samebox.tools.rig.Computer, c: sa
     check(both.contains("plan from a") && both.contains("plan from b"), "a version got lost: ${both[0]} / ${both[1]}")?
     let _ = c.say(["resolve", "Box", copies[0].clone(), "keep"])?
     settled("resolved", all)?
-    check(text(a.file("plan.txt")) == both[1] && !std.sys.Fs.exists(a.file(copies[0]))?, "the kept copy did not take the place of the original")?
+    let (now, back) = (text(a.file("plan.txt")), std.sys.Fs.exists(a.file(copies[0]))?)
+    check(now == both[1] && !back, "the kept copy did not take the place of the original: $now instead of ${both[1]}, the copy is still there: $back")?
 
     say("ignored files stay at home")
     write(a.file(".sameboxignore"), "build/\n*.log\n")?
@@ -254,6 +255,11 @@ priv fn meet(d: samebox.tools.rig.Computer, e: samebox.tools.rig.Computer)
     settled("found", [d.clone(), e.clone()])?
 }
 
+priv fn exactly(folder: str, count: u64, why: str) needs { std.sys.Fs } fails { std.sys.IoError, samebox.tools.rig.Broken } {
+    let all = names(folder)?
+    check(all.len() == count, "$why: ${std.text.join(all, ", ")}")?
+}
+
 priv fn names(folder: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.list(folder)?.map { e => e.name.clone() } }
 
 priv fn announce(a: samebox.tools.rig.Computer) needs { std.sys.Process, std.sys.Net, std.sys.Clock } fails { std.sys.IoError, samebox.tools.rig.Broken } {
@@ -309,7 +315,7 @@ priv fn hand_over(d: samebox.tools.rig.Computer, e: samebox.tools.rig.Computer, 
     check(samebox.tools.rig.tree("$out/Trip")? == samebox.tools.rig.tree("$into/Trip")?, "the folder arrived different")?
     check(!links || std.sys.Fs.stat("$into/Trip/diary.txt")?.mode & 0o777 == 0o600, "a private file can be read by others")?
     check(text("$into/note.txt") == "mine" && text("$into/note 2.txt") == "read me", "a file was overwritten")?
-    check(std.sys.Fs.list(into)?.len() == 3, "something was left behind")?
+    exactly(into, 3, "something was left behind")?
     if std.os.target() is .MacOs {
         let look = std.sys.command("/usr/bin/xattr")
         look.args = ["-p", "com.apple.quarantine", "$into/Trip/run.sh"]
@@ -368,7 +374,7 @@ priv fn hand_over(d: samebox.tools.rig.Computer, e: samebox.tools.rig.Computer, 
     check(half > 0, "nothing was kept to carry on from")?
     fetched(e, three.value, into, d.address())?
     check(samebox.store.hash(std.sys.Fs.read("$out/film.mov")?) == samebox.store.hash(std.sys.Fs.read("$into/film.mov")?), "the film arrived different")?
-    check(std.sys.Fs.list(into)?.len() == 4, "something was left behind after the crash")?
+    exactly(into, 4, "something was left behind after the crash")?
 
     say("a file that changes after it was chosen is not sent")
     let four = offer(d, ["$out/note.txt"])?
@@ -556,8 +562,10 @@ priv fn nearby(d: samebox.tools.rig.Computer, e: samebox.tools.rig.Computer)
     let _ = d.ask("accept", "", "", "$one")?
     ended(e, question.id, "done")?
     ended(d, one, "done")?
+    check(!transfer(d, one)?.unsure, "the sender did not hear that everything arrived")?
     check(samebox.tools.rig.tree("$out/Trip")? == samebox.tools.rig.tree("$into/Trip")?, "the folder arrived different")?
-    check(text("$into/note.txt") == "mine" && text("$into/note 2.txt") == "read me" && std.sys.Fs.list(into)?.len() == 3, "a file was overwritten or something was left behind")?
+    check(text("$into/note.txt") == "mine" && text("$into/note 2.txt") == "read me", "a file was overwritten")?
+    exactly(into, 3, "something was left behind")?
 
     say("a declined offer leaves nothing, and the next one has to wait")
     let two = d.ask("give", "", to, std.json.encode<Vec<str>>(["$out/note.txt"]))?.transfers[0].id

@@ -34,10 +34,10 @@ test "a question ends once, by an answer, by time or when it is taken back" {
         let x = world()
         for (id, state, yes, over, ends, pause) in [(1u64, "asking", false, false, "asking", false), (2, "asking", true, false, "moving", false), (3, "asking", true, true, "moving", false), (4, "cancelled", true, false, "cancelled", true), (5, "asking", false, true, "cancelled", true)] {
             x.near = State { asking: id, asker: "7" }
-            x.transfers.insert(id, samebox.control.Transfer { id, sending: false, state: state.clone(), name: "" })
+            x.transfers.insert(id, samebox.control.Transfer { id, sending: false, state: state.clone(), name: "the file the file a.jpg" })
             if yes { let _ = x.near.accepted.insert(id) }
             let said = settle(mut x, id, over)
-            assert x.transfers.get_view(id) is .Some(t) && t.state == ends
+            assert x.transfers.get_view(id) is .Some(t) && t.state == ends && t.name == if ends == "asking" { "the file the file a.jpg" } else { "the file a.jpg" }
             assert (said is .None) == (ends == "asking") && (said ?? false) == (ends == "moving")
             assert (x.near.asking == 0) == (ends != "asking") && x.near.crowd.shy.contains("7") == pause && x.near.crowd.quiet <= ticks()
         }
@@ -130,7 +130,7 @@ test "files that arrived are kept when their folder cannot get its final name" {
             let why = ""
             let to = put_away("$notes/n", staging, into) catch { samebox.parcel.Stop { why: said, .. } => { why = said; "" } }
             assert why.starts_with("the files arrived and are in $staging/in.part. The reason: ") == blocked && to.is_empty() == blocked
-            samebox.parcel.drop_note("$notes/n")
+            let _ = samebox.parcel.drop_note("$notes/n")
             assert std.sys.Fs.read_text(if blocked { "$staging/in.part/a" } else { "$into/a" })? == "a"
         }
     }
@@ -186,7 +186,7 @@ priv fn live(base: str) -> Live needs { std.sys.Net, std.sys.Poll, std.sys.Fs, s
         try {
             let fd = std.sys.Net.connect(to, .None)?
             defer std.sys.Net.close_quiet(move fd)
-            samebeam.quick.send(fd, "Me", 1, items, { => true }, { _ => true }) { _ => }?
+            let _ = samebeam.quick.send(fd, "Me", 1, items, { => true }, { _ => true }) { _ => }?
             cancelled = w.with_mutex { mut y => samebox.parcel.cancel(mut y, 1) }
         } catch { samebeam.quick.Broken { why } => told = why, _ => told = "?" }
         host.join_ok()
@@ -211,6 +211,42 @@ test "a cancel after the sender was told does not take the files away" {
             } else {
                 assert got.how.state == "done" && got.how.path == "$into/a" && std.sys.Fs.read_text("$into/a")? == "a" && std.sys.Fs.list(into)?.len() == 1
             }
+        }
+    }
+}
+
+test "what a device nearby did not confirm is not called sent" {
+    provide { std.sys.Host, std.tasks.PoolTasks, samebeam.mdns.Ether } {
+        for (confirmed, body) in [(true, "a"), (false, "a"), (true, "")] {
+            let t = std.r#test.TempDir.new()?
+            defer std.r#test.TempDir.close_quiet(move t)
+            let base = t.path().clone()
+            std.sys.Fs.write("$base/a", std.bytes.of_str(body))?
+            let items = samebeam.quick.items(["$base/a"], { _ => false })?
+            let door = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+            defer std.sys.Net.close_quiet(move door)
+            let x = world()
+            x.near.spots.push(Spot { id: "s", name: "S", kind: 1, at: [std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, std.sys.Net.local_port(door)?)], seen: 0 })
+            x.transfers.insert(1, samebox.control.Transfer { id: 1, sending: true, state: "waiting", name: "a", near: true, bytes: 1 })
+            let w = std.sync.Shared.new_mutex<samebox.world.World>(move x)
+            defer std.sync.Shared.release_mutex(move w)
+            let gifts = std.sync.Channel.new<Gift>(1)
+            defer std.sync.Channel.release(move gifts)
+            scope {
+                let host = fork { let _: Option<()> = try {
+                    let fd = std.sys.Net.accept(door)?
+                    defer std.sys.Net.close_quiet(move fd)
+                    let _ = samebeam.quick.receive(fd, "$base/b", { _, _, _, _ => true }, { part => if part == 100 { let _ = w.with_mutex({ mut y => samebox.parcel.cancel(mut y, 1) }); if !confirmed { samebeam.mdns.cut(fd) } }; true }) { _ => }?
+                } }
+                let user = fork { while !(w.with_mutex { mut y => if y.transfers.lookup(1) is .Some(t) { t.state == "comparing" } else { true } }) { std.sys.Clock.sleep(std.time.millis(20)) }; let _ = samebox.parcel.update(w, 1) { mut t => t.state = "moving" } }
+                let _ = gifts.send(Gift { id: 1, to: "s", items })
+                gifts.close()
+                give(w, gifts)
+                user.join_ok()
+                host.join_ok()
+            }
+            let how = w.with_mutex { mut y => y.transfers.lookup(1) ?? samebox.control.Transfer { id: 0, sending: true, state: "", name: "" } }
+            assert how.state == "done" && how.unsure == !confirmed && how.moved == 1 && std.sys.Fs.read_text("$base/b/a")? == body
         }
     }
 }
@@ -333,6 +369,26 @@ test "files that others could have changed stay where they are, and the window s
             assert std.sys.Fs.exists("$staging/in/a")?
         }
     }
+}
+
+test "a folder that something still holds open is removed a moment later" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let (staging, notes) = ("${t.path()}/.samebox-00.partial", "${t.path()}/notes")
+        samebox.parcel.open_staging(notes, "$notes/n", staging)?
+        for n in 0..3 { std.sys.Fs.write("${t.path()}/held-$n", [])? }
+        provide { Held() } { samebox.parcel.clear_away("$notes/n") }
+        assert !std.sys.Fs.exists(staging)? && std.sys.Fs.list(t.path())?.len() == 1 && std.sys.Fs.list(notes)?.is_empty()
+    }
+}
+
+layer Held(): std.sys.Fs needs { std.sys.Fs } {
+    fn remove_tree(path: str) fails { std.sys.IoError } {
+        for n in 0..3 { let hold = "${std.path.parent(path) ?? ""}/held-$n"; if std.sys.Fs.exists(hold)? { std.sys.Fs.remove(hold)?; fail std.sys.io(.Denied, path) } }
+        std.sys.Fs.remove_tree(path)?
+    }
+    ..
 }
 
 layer Shaky(code: i32): std.sys.Fs needs { std.sys.Fs } {
