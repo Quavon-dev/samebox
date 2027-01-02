@@ -70,7 +70,7 @@ pub fn wins(left: Entry, right: Entry) -> bool {
     if left.deleted != right.deleted { return !left.deleted }
     if left.folder != right.folder { return !left.folder }
     let (one, two) = (std.text.join(left.chunks, ""), std.text.join(right.chunks, ""))
-    one > two || (one == two && left.exec && !right.exec)
+    one > two || (one == two && (if left.exec == right.exec { left.private && !right.private } else { left.exec }))
 }
 
 pub fn decide(local: Entry, remote: Entry) -> Step {

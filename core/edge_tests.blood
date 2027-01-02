@@ -476,6 +476,79 @@ test "a private file stays private on every computer" {
     }
 }
 
+test "a file that one of two computers calls private arrives private" {
+    if samebox.config.windows() { return }
+    provide { std.sys.Host } {
+        for (first, apart, split) in [(true, false, false), (false, false, false), (true, true, false), (false, true, false), (true, true, true), (false, true, true)] {
+            let t = std.r#test.TempDir.new()?
+            defer std.r#test.TempDir.close_quiet(move t)
+            let root = "${t.path()}/a"
+            let n = boot([root.clone()])?
+            let piece = samebox.store.put_chunk(root, std.bytes.of_str("x"))?
+            for conn in 2..4u64 {
+                on(mut n.engines[0], .Joined { conn, device: "$conn", name: "computer $conn" })?
+                on(mut n.engines[0], .Stored { conn, piece: piece.clone() })?
+            }
+            for conn in 2..4u64 {
+                on(mut n.engines[0], .Index { conn, entries: [samebox.state.Entry { clock: [samebox.state.Tick { device: if split { "$conn" } else { "c" }, count: 1 }], chunks: [piece.clone()], size: 1, private: (conn == 2) == first, ..hostile("f") }] })?
+                if apart { let _ = tick(mut n.engines[0], conn * 1_000_000_000)? }
+            }
+            for at in 5..8u64 { let _ = tick(mut n.engines[0], at * 1_000_000_000)? }
+            let st = std.sys.Fs.lstat("$root/f")?
+            let kept = samebox.store.entries(n.engines[0].folder)[0].clone()
+            assert st.mode & 0o777 == 0o600 && kept.private && kept.clock.len() == if split { 2 } else { 1 } && visible(root)?.len() == 1
+        }
+    }
+}
+
+test "equal copies become private in place when one of them is" {
+    if samebox.config.windows() { return }
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let n = boot(["${t.path()}/a", "${t.path()}/b", "${t.path()}/c"])?
+        for (root, mode) in [(n.roots[0].clone(), 0o640u32), (n.roots[1].clone(), 0o600), (n.roots[2].clone(), 0o755)] {
+            for name in ["key", "tool"] {
+                let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$root/$name"), .CreateNew, 0o600)?
+                defer std.sys.Fs.close_quiet(move fd)
+                std.sys.Fs.write_all(fd, "secret")?
+                std.sys.set_file_mode(fd, if name == "key" { mode & 0o666 } else { mode | 0o100 })?
+            }
+        }
+        let before = [std.sys.Fs.lstat("$r/$name")?.inode for (r, name) in [(n.roots[0].clone(), "key"), (n.roots[2].clone(), "tool")]]
+        let _ = look(mut n)?
+        for root in n.roots {
+            assert std.sys.Fs.lstat("$root/key")?.mode & 0o777 == 0o600 && std.sys.Fs.lstat("$root/tool")?.mode & 0o777 == 0o700
+            assert visible(root)?.len() == 2 && samebox.store.versions(root)?.is_empty()
+        }
+        assert before == [std.sys.Fs.lstat("$r/$name")?.inode for (r, name) in [(n.roots[0].clone(), "key"), (n.roots[2].clone(), "tool")]]
+        for e in n.engines { assert samebox.store.entries(e.folder).all({ e => e.private }) }
+        assert settle(mut n)? == 0
+        let was = known(n, 0, "key")
+        {
+            let fd = std.sys.Fs.open("${n.roots[0]}/key", .ReadNonBlockNoFollow)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.set_file_mode(fd, 0o644)?
+        }
+        let st = std.sys.Fs.lstat("${n.roots[0]}/key")?
+        samebox.store.remember(mut n.engines[0].folder, was.clone(), st.modified.ns, st.inode, false)
+        let _ = look(mut n)?
+        assert std.sys.Fs.lstat("${n.roots[0]}/key")?.mode & 0o777 == 0o600 && known(n, 0, "key").clock == was.clock
+        samebox.store.remember(mut n.engines[0].folder, known(n, 0, "key"), 1, st.inode, false)
+        {
+            let fd = std.sys.Fs.open("${n.roots[0]}/key", .Append)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.write_all(fd, "!")?
+            std.sys.set_file_mode(fd, 0o644)?
+        }
+        on(mut n.engines[0], .Changed { scope: samebox.store.Scope.all() })?
+        let _ = tick(mut n.engines[0], n.now)?
+        assert std.sys.Fs.lstat("${n.roots[0]}/key")?.mode & 0o777 == 0o600
+        let _ = look(mut n)?
+        assert known(n, 0, "key").private && samebox.state.order(known(n, 2, "key").clock, known(n, 0, "key").clock) is .Same && samebox.state.order(known(n, 0, "key").clock, was.clock) is .Newer
+    }
+}
+
 test "a file made private or shared later becomes so on every computer" {
     if samebox.config.windows() { return }
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Fixed } {

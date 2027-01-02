@@ -174,7 +174,7 @@ priv fn offer(mut e: Engine, path: str, offers: Vec<Offer>) {
 
 priv fn ours(e: Engine, path: str) -> u64 { if e.folder.files.get_view(path) is .Some(t) { samebox.state.count_of(t.entry.clock, e.folder.device) } else { 0 } }
 
-priv fn consider(mut e: Engine, conn: u64, r: samebox.state.Entry) {
+priv fn consider(mut e: Engine, conn: u64, r: samebox.state.Entry) needs { std.sys.Fs } {
     if samebox.store.outside(e.folder, r.path, r.folder) || e.folder.refused.contains(r.path) { return }
     if samebox.state.count_of(r.clock, e.folder.device) > ours(e, r.path) { e.outrun = true }
     if samebox.config.windows() && !samebox.state.windows_name(r.path) {
