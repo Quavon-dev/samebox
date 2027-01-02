@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- On Windows, if the other device cancelled while you were sending to a device nearby, Samebox could say that the connection was lost instead of that the other side cancelled
+
 ## 1.1.1
 
 - Sending to a device nearby says that the files went there only after that device has confirmed it. If it just ends the connection or does not confirm within about a minute, Samebox says that they probably arrived and asks you to check there. What a phone confirms is the end of the transfer, see [the help](docs/help.md#send-something-once). A window from before this version, still open after the update, shows such a transfer as arrived
