@@ -142,7 +142,7 @@ test "photos that arrived but cannot be put in place are kept" {
         let why = ""
         put_away("$notes/n", samebox.world.Visit { key: [1u8; 32], until: 0, sending: false, into: into.clone(), place: staging.clone(), items, got: [1] }) catch { samebox.parcel.Stop { why: said, .. } => { why = said; "" } }
         assert why.starts_with("the files arrived and are in $staging/tree. The reason: ")
-        samebox.parcel.drop_note("$notes/n")
+        let _ = samebox.parcel.drop_note("$notes/n")
         assert std.sys.Fs.read_text("$staging/tree/a.jpg")? == "x"
         samebox.parcel.open_staging(notes, "$notes/m", "$staging-2")?
         std.sys.Fs.make_dir_all("$staging-2/0")?
